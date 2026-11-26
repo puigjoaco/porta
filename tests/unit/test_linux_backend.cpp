@@ -1471,3 +1471,17 @@ TEST_F(LinuxBackendTest, PlatformRuntimeReportsUnavailableDeviceCreationWhenNode
     EXPECT_EQ(mouse.status.code(), lvh::ErrorCode::backend_unavailable);
   }
 }
+
+TEST_F(LinuxBackendTest, UnicodeHexFallbackTerminatesWithSpaceAndNeverReturn) {
+  const auto events = lvh::detail::test::linux_unicode_hex_events("ñ");
+  ASSERT_EQ(events.size(), 12U);
+  EXPECT_EQ(events.front().key_code, 0xA2);
+  EXPECT_TRUE(events.front().pressed);
+  EXPECT_EQ(events[events.size() - 2].key_code, 0x20);
+  EXPECT_TRUE(events[events.size() - 2].pressed);
+  EXPECT_EQ(events.back().key_code, 0x20);
+  EXPECT_FALSE(events.back().pressed);
+  for (const auto &event : events) {
+    EXPECT_NE(event.key_code, 0x0D);
+  }
+}

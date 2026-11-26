@@ -1354,6 +1354,13 @@ namespace lvh::detail::test {
    *
    * @return Submit status.
    */
+  /**
+   * @brief Capture the actual Linux Unicode-hex sequence without sending any kernel input.
+   * @param text UTF-8 text to encode through the production fallback.
+   * @return Complete press/release events, including its non-Return terminator.
+   */
+  std::vector<KeyboardEvent> linux_unicode_hex_events(const std::string &text);
+
   OperationStatus linux_uinput_keyboard_type_text_fake_success();
 
   /**

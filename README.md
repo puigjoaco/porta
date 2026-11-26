@@ -205,3 +205,10 @@ for the authoritative repository path and artifact assignments.
 |          | [End-User Gamepad Guide](docs/end-user-gamepad-guide.md) |
 
 </div>
+
+## Linux text fallback
+
+The Linux uinput and XTest Unicode fallback uses Ctrl+Shift+U, hexadecimal digits, then
+Space. It never appends Return: unsupported applications must not receive an accidental
+form submission or shell execution. Support remains application-dependent; consumers on
+KWin can use privileged keysym injection instead when available.

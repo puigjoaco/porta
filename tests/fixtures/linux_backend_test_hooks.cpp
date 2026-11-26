@@ -2726,6 +2726,15 @@ namespace lvh::detail::test {
     return keyboard.submit({.key_code = 0x41, .pressed = true});
   }
 
+  std::vector<KeyboardEvent> linux_unicode_hex_events(const std::string &text) {
+    std::vector<KeyboardEvent> events;
+    type_text_with_unicode_hex(text, [&](const KeyboardEvent &event) {
+      events.push_back(event);
+      return OperationStatus::success();
+    });
+    return events;
+  }
+
   OperationStatus linux_uinput_keyboard_type_text_fake_success() {
     LinuxTestSyscalls syscalls;
     syscalls.override_write = true;

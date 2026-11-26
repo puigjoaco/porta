@@ -1266,8 +1266,8 @@ namespace lvh::detail {
         {.key_code = 0xA2, .pressed = false},
       }};
       static constexpr std::array<KeyboardEvent, 2> unicode_hex_suffix {{
-        {.key_code = 0x0D, .pressed = true},
-        {.key_code = 0x0D, .pressed = false},
+        {.key_code = 0x20, .pressed = true},
+        {.key_code = 0x20, .pressed = false},
       }};
 
       for (const auto codepoint : decode_utf8(text)) {
