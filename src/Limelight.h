@@ -1017,6 +1017,20 @@ uint32_t LiGetHostFeatureFlags(void);
 // Available only after successful connection negotiation with an advertising host.
 // timestamp is the capture clock in 48 kHz samples; sequence increments per packet.
 // A zero-length frame releases the host source. Stop/join senders before LiStopConnection.
+/**
+ * @brief Check negotiated phone camera support (Sunshine and control-v2 only).
+ * @return True if the connected host supports camera v1.
+ */
+bool LiSupportsCamera(void);
+/**
+ * @brief Send one bounded camera v1 chunk on encrypted, unreliable control.
+ * @param packet Complete 24-byte little-endian header and at most 768 data bytes.
+ * @param length Packet length; stop is exactly 24 bytes.
+ * @return Zero on success, LI_ERR_UNSUPPORTED without negotiation, or -1 on failure.
+ * Stop and join capture before stopping the native connection.
+ */
+int LiSendCameraChunk(const unsigned char* packet, int length);
+
 bool LiSupportsMicrophone(void);
 int LiSendMicrophoneFrame(const unsigned char* opus, int length, uint32_t sequence, uint64_t timestamp);
 

@@ -1,4 +1,5 @@
 #include "MicrophoneProtocol.h"
+#include "CameraProtocol.h"
 #include "Limelight-internal.h"
 
 // This is a private header, but it just contains some time macros
@@ -704,7 +705,8 @@ static bool sendMessageEnet(short ptype, short paylen, const void* payload, uint
     if (encryptedControlStream) {
         PNVCTL_ENCRYPTED_PACKET_HEADER encPacket;
         PNVCTL_ENET_PACKET_HEADER_V2 packet;
-        char tempBuffer[1100]; // Includes bounded 20 ms microphone Opus frames.
+        char tempBuffer[1100]; // Bounded reverse-media chunks.
+        if (paylen < 0 || sizeof(*packet) + (size_t)paylen >= sizeof(tempBuffer)) return false;
 
         enetPacket = enet_packet_create(NULL,
                                         sizeof(*encPacket) + AES_GCM_TAG_LENGTH + sizeof(*packet) + paylen,
@@ -1705,6 +1707,19 @@ int LiSendMicrophoneFrame(const unsigned char* opus, int length, uint32_t sequen
     if (packetLength < 0 || stopping || peer == NULL) return -1;
     return sendMessageAndForget(0x5505, (short)packetLength, packet,
                                 0x06, ENET_PACKET_FLAG_UNSEQUENCED, false) ? 0 : -1;
+}
+
+bool LiSupportsCamera(void) {
+    return IS_SUNSHINE() && CameraProtocolVersion == 1 && encryptedControlStream &&
+           (EncryptionFeaturesEnabled & SS_ENC_CONTROL_V2) != 0;
+}
+
+int LiSendCameraChunk(const unsigned char* packet, int length) {
+    if (!LiSupportsCamera()) return LI_ERR_UNSUPPORTED;
+    if (!validCameraChunk(packet, length) || stopping || peer == NULL) return -1;
+    // CTRL_CHANNEL_COUNT is 0x30; 0x06 is already allocated for reverse media.
+    return sendMessageAndForget(0x5506, (short)length, packet, 0x06,
+        ENET_PACKET_FLAG_UNSEQUENCED | ENET_PACKET_FLAG_UNRELIABLE_FRAGMENT, false) ? 0 : -1;
 }
 
 int sendInputPacketOnControlStream(unsigned char* data, int length, uint8_t channelId, uint32_t flags, bool moreData) {
