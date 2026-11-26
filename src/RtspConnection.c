@@ -1,3 +1,4 @@
+#include "MicrophoneProtocol.h"
 #include "Limelight-internal.h"
 #include "Rtsp.h"
 
@@ -1145,6 +1146,9 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
         if (!parseSdpAttributeToUInt(response.payload, "x-ss-general.featureFlags", &SunshineFeatureFlags)) {
             SunshineFeatureFlags = 0;
         }
+
+        // An unknown or absent version keeps official servers unchanged.
+        MicrophoneProtocolVersion = microphoneVersionFromSdp(response.payload);
 
         // Look for the Sunshine encryption flags in the SDP attributes
         if (!parseSdpAttributeToUInt(response.payload, "x-ss-general.encryptionSupported", &EncryptionFeaturesSupported)) {

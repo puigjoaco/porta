@@ -1,3 +1,4 @@
+#include "MicrophoneProtocol.h"
 #include "Limelight-internal.h"
 
 // This is a private header, but it just contains some time macros
@@ -703,7 +704,7 @@ static bool sendMessageEnet(short ptype, short paylen, const void* payload, uint
     if (encryptedControlStream) {
         PNVCTL_ENCRYPTED_PACKET_HEADER encPacket;
         PNVCTL_ENET_PACKET_HEADER_V2 packet;
-        char tempBuffer[256];
+        char tempBuffer[1100]; // Includes bounded 20 ms microphone Opus frames.
 
         enetPacket = enet_packet_create(NULL,
                                         sizeof(*encPacket) + AES_GCM_TAG_LENGTH + sizeof(*packet) + paylen,
@@ -1690,6 +1691,22 @@ int stopControlStream(void) {
 }
 
 // Called by the input stream to send a packet for Gen 5+ servers
+// Caller must stop/join capture before tearing down the connection, just like input.
+// Reuse the control cipher and its mutex-protected IV sequence. Never send raw audio.
+bool LiSupportsMicrophone(void) {
+    return IS_SUNSHINE() && MicrophoneProtocolVersion == 1 && encryptedControlStream &&
+           (EncryptionFeaturesEnabled & SS_ENC_CONTROL_V2) != 0;
+}
+
+int LiSendMicrophoneFrame(const unsigned char* opus, int length, uint32_t sequence, uint64_t timestamp) {
+    unsigned char packet[1040];
+    if (!LiSupportsMicrophone()) return LI_ERR_UNSUPPORTED;
+    int packetLength = buildMicrophoneFrame(packet, opus, length, sequence, timestamp);
+    if (packetLength < 0 || stopping || peer == NULL) return -1;
+    return sendMessageAndForget(0x5505, (short)packetLength, packet,
+                                0x06, ENET_PACKET_FLAG_UNSEQUENCED, false) ? 0 : -1;
+}
+
 int sendInputPacketOnControlStream(unsigned char* data, int length, uint8_t channelId, uint32_t flags, bool moreData) {
     LC_ASSERT(AppVersionQuad[0] >= 5);
 

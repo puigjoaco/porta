@@ -1013,6 +1013,13 @@ void LiRequestIdrFrame(void);
 #define LI_FF_CONTROLLER_TOUCH_EVENTS 0x02 // LiSendControllerTouchEvent() supported
 uint32_t LiGetHostFeatureFlags(void);
 
+// Phone microphone extension v1: 48 kHz mono Opus, exactly 20 ms per frame.
+// Available only after successful connection negotiation with an advertising host.
+// timestamp is the capture clock in 48 kHz samples; sequence increments per packet.
+// A zero-length frame releases the host source. Stop/join senders before LiStopConnection.
+bool LiSupportsMicrophone(void);
+int LiSendMicrophoneFrame(const unsigned char* opus, int length, uint32_t sequence, uint64_t timestamp);
+
 #ifdef __cplusplus
 }
 #endif

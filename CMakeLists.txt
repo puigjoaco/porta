@@ -117,3 +117,11 @@ target_include_directories(moonlight-common-c SYSTEM PRIVATE
 )
 
 target_compile_definitions(moonlight-common-c PRIVATE HAS_SOCKLEN_T)
+
+option(BUILD_MICROPHONE_TESTS "Build standalone microphone extension framing/negotiation tests" OFF)
+if(BUILD_MICROPHONE_TESTS)
+  enable_testing()
+  add_executable(test_microphone_protocol tests/microphone_protocol.c)
+  target_include_directories(test_microphone_protocol PRIVATE src)
+  add_test(NAME microphone_protocol COMMAND test_microphone_protocol)
+endif()
