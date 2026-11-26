@@ -57,10 +57,12 @@ extern uint32_t EncryptionFeaturesEnabled;
 #define CTRL_CHANNEL_GENERIC      0x00
 #define CTRL_CHANNEL_URGENT       0x01 // IDR, LTR ACK and RFI
 #define CTRL_CHANNEL_KEYBOARD     0x02
-#define CTRL_CHANNEL_MOUSE        0x03
+#define CTRL_CHANNEL_MOUSE        CTRL_CHANNEL_KEYBOARD
 #define CTRL_CHANNEL_PEN          0x04
 #define CTRL_CHANNEL_TOUCH        0x05
-#define CTRL_CHANNEL_UTF8         0x06
+// Text and one-shot clicks may interleave mouse events, ASCII, UTF-8 and modifiers.
+// ENet orders only within a channel, so all of these must share the keyboard path.
+#define CTRL_CHANNEL_UTF8         CTRL_CHANNEL_KEYBOARD
 #define CTRL_CHANNEL_GAMEPAD_BASE 0x10 // 0x10 to 0x1F by controller index
 #define CTRL_CHANNEL_SENSOR_BASE  0x20 // 0x20 to 0x2F by controller index
 #define CTRL_CHANNEL_COUNT        0x30

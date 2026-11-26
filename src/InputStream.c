@@ -1,5 +1,9 @@
 #include "Limelight-internal.h"
 
+#if CTRL_CHANNEL_UTF8 != CTRL_CHANNEL_KEYBOARD || CTRL_CHANNEL_MOUSE != CTRL_CHANNEL_KEYBOARD
+#error Text, keyboard strokes and modifier transitions require one ordered ENet channel
+#endif
+
 static SOCKET inputSock = INVALID_SOCKET;
 static unsigned char currentAesIv[16];
 static bool initialized;
