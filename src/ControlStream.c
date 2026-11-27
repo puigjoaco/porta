@@ -1,6 +1,7 @@
 #include "MicrophoneProtocol.h"
 #include "CameraProtocol.h"
 #include "Limelight-internal.h"
+#include "MicrophoneTransport.h"
 
 // This is a private header, but it just contains some time macros
 #include <enet/time.h>
@@ -1855,6 +1856,10 @@ int startControlStream(void) {
             else {
                 return LastSocketFail();
             }
+        }
+
+        if (LiSupportsMicrophone()) {
+            configureMicrophoneTransport(peer);
         }
 
         // Ensure the connect verify ACK is sent immediately
