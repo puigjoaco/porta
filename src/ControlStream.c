@@ -1,10 +1,13 @@
 #include "MicrophoneProtocol.h"
 #include "CameraProtocol.h"
+#include "ResizeProtocol.h"
 #include "Limelight-internal.h"
 #include "MicrophoneTransport.h"
 
 // This is a private header, but it just contains some time macros
 #include <enet/time.h>
+
+#define RESIZE_RESULT_TYPE 0x5508
 
 #ifndef MIN
 #define MIN(x, y) ((x) < (y) ? (x) : (y))
@@ -49,6 +52,11 @@ typedef struct _QUEUED_FRAME_FEC_STATUS {
 typedef struct _QUEUED_ASYNC_CALLBACK {
     int typeIndex;
     union {
+        struct {
+            uint32_t sequence;
+            uint8_t status;
+            uint16_t width, height;
+        } resizeResult;
         struct {
             uint16_t controllerNumber;
             uint16_t lowFreqRumble;
@@ -913,6 +921,11 @@ static void asyncCallbackThreadFunc(void* context) {
 
     while (LbqWaitForQueueElement(&asyncCallbackQueue, (void**)&queuedCb) == LBQ_SUCCESS) {
         switch (queuedCb->typeIndex) {
+        case RESIZE_RESULT_TYPE:
+            ListenerCallbacks.resizeResult(queuedCb->data.resizeResult.sequence,
+                    queuedCb->data.resizeResult.status, queuedCb->data.resizeResult.width,
+                    queuedCb->data.resizeResult.height);
+            break;
         case IDX_RUMBLE_DATA:
             // Look for another rumble packet to batch with
             while (LbqPeekQueueElement(&asyncCallbackQueue, (void**)&nextCb) == LBQ_SUCCESS) {
@@ -1025,7 +1038,8 @@ static void asyncCallbackThreadFunc(void* context) {
 }
 
 static bool needsAsyncCallback(unsigned short packetType) {
-    return packetType == packetTypes[IDX_RUMBLE_DATA] ||
+    return packetType == RESIZE_RESULT_TYPE ||
+           packetType == packetTypes[IDX_RUMBLE_DATA] ||
            packetType == packetTypes[IDX_RUMBLE_TRIGGER_DATA] ||
            packetType == packetTypes[IDX_SET_MOTION_EVENT] ||
            packetType == packetTypes[IDX_SET_RGB_LED] ||
@@ -1047,7 +1061,18 @@ static void queueAsyncCallback(PNVCTL_ENET_PACKET_HEADER_V1 ctlHdr, int packetLe
 
     BbInitializeWrappedBuffer(&bb, (char*)ctlHdr, sizeof(*ctlHdr), packetLength - sizeof(*ctlHdr), BYTE_ORDER_LITTLE);
 
-    if (ctlHdr->type == packetTypes[IDX_RUMBLE_DATA]) {
+    if (ctlHdr->type == RESIZE_RESULT_TYPE) {
+        // Resize is accepted only through the negotiated encrypted v13 transport.
+        if (!LiSupportsResize() || !parseResizeResult((const unsigned char*)(ctlHdr + 1),
+                packetLength - (int)sizeof(*ctlHdr), &queuedCb->data.resizeResult.sequence,
+                &queuedCb->data.resizeResult.status, &queuedCb->data.resizeResult.width,
+                &queuedCb->data.resizeResult.height)) {
+            free(queuedCb);
+            return;
+        }
+        queuedCb->typeIndex = RESIZE_RESULT_TYPE;
+    }
+    else if (ctlHdr->type == packetTypes[IDX_RUMBLE_DATA]) {
         BbAdvanceBuffer(&bb, 4);
 
         BbGet16(&bb, &queuedCb->data.rumble.controllerNumber);
@@ -1691,6 +1716,19 @@ int stopControlStream(void) {
     }
 
     return 0;
+}
+
+bool LiSupportsResize(void) {
+    return IS_SUNSHINE() && ResizeProtocolVersion == 1 && encryptedControlStream &&
+           APP_VERSION_AT_LEAST(7, 1, 431) && (EncryptionFeaturesEnabled & SS_ENC_CONTROL_V2) != 0;
+}
+
+int LiSendResizeRequest(uint32_t sequence, uint16_t width, uint16_t height) {
+    unsigned char packet[8];
+    if (!LiSupportsResize()) return LI_ERR_UNSUPPORTED;
+    if (!buildResizeRequest(packet, sequence, width, height) || stopping || peer == NULL) return -1;
+    Limelog("Resize request seq=%u %ux%u\n", sequence, width, height);
+    return sendMessageEnet(0x5507, sizeof(packet), packet, 0, ENET_PACKET_FLAG_RELIABLE, false) ? 0 : -1;
 }
 
 // Called by the input stream to send a packet for Gen 5+ servers

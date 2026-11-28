@@ -483,6 +483,9 @@ typedef void(*ConnListenerSetAdaptiveTriggers)(uint16_t controllerNumber, uint8_
 // This callback is invoked to set a controller's RGB LED (if present).
 typedef void(*ConnListenerSetControllerLED)(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t b);
 
+// Invoked asynchronously for an encrypted Sunshine resize result.
+typedef void(*ConnListenerResizeResult)(uint32_t sequence, uint8_t status, uint16_t width, uint16_t height);
+
 typedef struct _CONNECTION_LISTENER_CALLBACKS {
     ConnListenerStageStarting stageStarting;
     ConnListenerStageComplete stageComplete;
@@ -497,6 +500,7 @@ typedef struct _CONNECTION_LISTENER_CALLBACKS {
     ConnListenerSetMotionEventState setMotionEventState;
     ConnListenerSetControllerLED setControllerLED;
     ConnListenerSetAdaptiveTriggers setAdaptiveTriggers;
+    ConnListenerResizeResult resizeResult;
 } CONNECTION_LISTENER_CALLBACKS, *PCONNECTION_LISTENER_CALLBACKS;
 
 // Use this function to zero the connection callbacks when allocated on the stack or heap
@@ -1030,6 +1034,10 @@ bool LiSupportsCamera(void);
  * Stop and join capture before stopping the native connection.
  */
 int LiSendCameraChunk(const unsigned char* packet, int length);
+
+// Reliable in-session resize, available only with Sunshine resize v1 and control v2 encryption.
+bool LiSupportsResize(void);
+int LiSendResizeRequest(uint32_t sequence, uint16_t width, uint16_t height);
 
 bool LiSupportsMicrophone(void);
 int LiSendMicrophoneFrame(const unsigned char* opus, int length, uint32_t sequence, uint64_t timestamp);
