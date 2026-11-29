@@ -41,6 +41,7 @@ namespace video {
     int chromaSamplingType;  ///< Chroma sampling type: 0 = 4:2:0, 1 = 4:4:4.
     int enableIntraRefresh;  ///< Intra refresh setting: 0 = disabled, 1 = enabled.
     int virtual_display_scale = 0;  ///< Optional per-client scale percentage; zero uses host configuration.
+    std::shared_ptr<platf::display_recovery_t> display_recovery;  ///< Session-owned late-compositor attempt; probes leave empty.
     bool client_stream = false;  ///< True only for real capture, never encoder capability probes.
     std::shared_ptr<stream_resize::state_t> resize;  ///< Session-local Porta resize mailbox; probes leave it empty.
   };

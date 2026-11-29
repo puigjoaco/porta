@@ -1221,8 +1221,8 @@ namespace pipewire {
         "supportInformation",
         nullptr,
         G_VARIANT_TYPE("(s)"),
-        G_DBUS_CALL_FLAGS_NONE,
-        -1,
+        G_DBUS_CALL_FLAGS_NO_AUTO_START,
+        1000,
         nullptr,
         nullptr
       );

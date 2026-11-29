@@ -77,7 +77,9 @@ namespace wl {
 
       interface.listen(display.registry());
 
-      display.roundtrip();
+      if (!display.roundtrip()) {
+        return -1;
+      }
 
       if (!interface[wl::interface_t::XDG_OUTPUT]) {
         BOOST_LOG(error) << "[wlgrab] Missing Wayland wire for xdg_output"sv;
@@ -94,7 +96,9 @@ namespace wl {
       for (auto &m : interface.monitors) {
         m->listen(interface.output_manager);
       }
-      display.roundtrip();
+      if (!display.roundtrip()) {
+        return -1;
+      }
 
       auto monitor = interface.monitors[0].get();
 
@@ -539,7 +543,9 @@ namespace platf {
     wl::interface_t interface;
     interface.listen(display.registry());
 
-    display.roundtrip();
+    if (!display.roundtrip()) {
+      return {};
+    }
 
     if (!interface[wl::interface_t::XDG_OUTPUT]) {
       BOOST_LOG(warning) << "[wlgrab] Missing Wayland wire for xdg_output"sv;
@@ -558,7 +564,9 @@ namespace platf {
       monitor->listen(interface.output_manager);
     }
 
-    display.roundtrip();
+    if (!display.roundtrip()) {
+      return {};
+    }
 
     BOOST_LOG(info) << "[wlgrab] -------- Start of Wayland monitor list --------"sv;
 

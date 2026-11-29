@@ -86,8 +86,47 @@ namespace wl {
     return 0;
   }
 
-  void display_t::roundtrip() {
-    wl_display_roundtrip(display_internal.get());
+  bool display_t::roundtrip() {
+    return roundtrip(display_internal.get());
+  }
+
+  bool display_t::roundtrip(wl_display *display) {
+    bool done = false;
+    const wl_callback_listener listener {
+      .done = [](void *data, wl_callback *, uint32_t) {
+        *static_cast<bool *>(data) = true;
+      },
+    };
+    auto callback = wl_display_sync(display);
+    if (!callback) {
+      return false;
+    }
+    auto cleanup = util::fail_guard([&] {
+      wl_callback_destroy(callback);
+    });
+    wl_callback_add_listener(callback, &listener, &done);
+    const auto deadline = std::chrono::steady_clock::now() + 1s;
+    while (!done && std::chrono::steady_clock::now() < deadline) {
+      while (wl_display_prepare_read(display) != 0) {
+        if (wl_display_dispatch_pending(display) < 0) {
+          return false;
+        }
+        if (done) {
+          return true;
+        }
+      }
+      wl_display_flush(display);
+      pollfd descriptor {wl_display_get_fd(display), POLLIN, 0};
+      const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+      if (poll(&descriptor, 1, std::max<int64_t>(0, remaining.count())) <= 0 || !(descriptor.revents & POLLIN)) {
+        wl_display_cancel_read(display);
+        return false;
+      }
+      if (wl_display_read_events(display) < 0 || wl_display_dispatch_pending(display) < 0) {
+        return false;
+      }
+    }
+    return done;
   }
 
   /**
@@ -608,7 +647,9 @@ namespace wl {
     interface_t interface;
     interface.listen(display.registry());
 
-    display.roundtrip();
+    if (!display.roundtrip()) {
+      return {};
+    }
 
     if (!interface[interface_t::XDG_OUTPUT]) {
       BOOST_LOG(error) << "[wayland] Missing Wayland wire XDG_OUTPUT"sv;
@@ -619,7 +660,9 @@ namespace wl {
       monitor->listen(interface.output_manager);
     }
 
-    display.roundtrip();
+    if (!display.roundtrip()) {
+      return {};
+    }
 
     return std::move(interface.monitors);
   }

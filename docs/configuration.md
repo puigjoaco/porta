@@ -983,9 +983,11 @@ and refresh rate. Landscape and portrait (for example 1440×3120) are accepted.
 Requires KWin's screencast protocol, a local PipeWire connection and
 `kscreen-doctor`. Encoder probes create no virtual output. If KWin is unavailable
 (including before login), capture falls back to the configured backend, for
-example `capture = kms` with a physical `output_name`. Reconnect after logging
-in to switch a greeter stream to KWin. Failed virtual initialization restores
-exclusive state immediately before falling back.
+example `capture = kms` with a physical `output_name`. A greeter stream keeps
+capturing while waiting for the user's Wayland/KWin session (and Plasma layout
+in exclusive mode), then automatically attempts one switch on the same connection.
+If that attempt fails, physical capture continues; reconnect to try again.
+Failed virtual initialization restores exclusive state before falling back.
 
 On Linux builds with KMS support, an explicit `capture = kms` keeps the DRM
 worker's privileges even if startup display discovery fails. If no display and

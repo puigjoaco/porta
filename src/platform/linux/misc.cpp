@@ -1226,6 +1226,10 @@ namespace platf {
 #ifdef SUNSHINE_BUILD_KWIN
   bool kwin_available();
   std::vector<std::string> kwin_display_names();
+  /** @brief Watch the configured user's late compositor without changing its layout. */
+  void kwin_watch_compositor(const std::shared_ptr<display_recovery_t> &recovery, bool exclusive, bool unavailable);
+  /** @brief Check the configured user socket without contacting the compositor. */
+  bool kwin_user_endpoint_available();
   std::shared_ptr<display_t> kwin_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
 
   /**
@@ -1294,15 +1298,46 @@ namespace platf {
     return true;
   }
 
+#ifdef SUNSHINE_TESTS
+  namespace testing {
+    std::function<std::shared_ptr<display_t>()> fallback_display;  ///< Isolated substitute; never compiled into Sunshine.
+    std::atomic_bool reject_virtual = false;  ///< Exercise failed promotion without changing a live compositor.
+  }  // namespace testing
+#endif
+
   std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &requested_config) {
+#ifdef SUNSHINE_TESTS
+    if (testing::fallback_display && !requested_config.client_stream) {
+      return testing::fallback_display();
+    }
+#endif
 #ifdef SUNSHINE_BUILD_KWIN
     // Keep KMS available for startup probes and the greeter. Recheck Wayland on
     // every real capture so a service started before login can use Plasma later.
-    if (config::video.virtual_display && requested_config.client_stream) {
-      if (auto virtual_display = kwin_display(hwdevice_type, display_name, requested_config)) {
-        return virtual_display;
+    const auto recovery = requested_config.display_recovery;
+    const bool promote = recovery && recovery->consume();
+    if (config::video.virtual_display && requested_config.client_stream && (!recovery || !recovery->started() || recovery->succeeded() || promote)) {
+      const bool unavailable = !kwin_user_endpoint_available();
+  #ifdef SUNSHINE_TESTS
+      if (!testing::reject_virtual)
+  #endif
+      {
+        if (auto virtual_display = kwin_display(hwdevice_type, display_name, requested_config)) {
+          if (recovery) {
+            recovery->complete();
+          }
+          return virtual_display;
+        }
+      }
+      if (recovery && !promote) {
+        kwin_watch_compositor(recovery, config::video.virtual_display_mode == "exclusive", unavailable);
       }
       BOOST_LOG(warning) << "[kwingrab] Virtual output unavailable; falling back to configured capture backend"sv;
+    }
+#endif
+#ifdef SUNSHINE_TESTS
+    if (testing::fallback_display) {
+      return testing::fallback_display();
     }
 #endif
     // The fallback captures an existing output; never retry virtual creation.

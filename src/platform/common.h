@@ -5,12 +5,15 @@
 #pragma once
 
 // standard includes
+#include <atomic>
 #include <bitset>
+#include <condition_variable>
 #include <filesystem>
 #include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 
 // lib includes
 #include <boost/core/noncopyable.hpp>
@@ -672,6 +675,79 @@ namespace platf {
     timeout,  ///< Timeout
     interrupted,  ///< Capture was interrupted
     error  ///< Error
+  };
+
+  /**
+   * @brief Session-owned, single-attempt capture recovery, independent of display lifetime.
+   */
+  class display_recovery_t {
+  public:
+    /** @brief Readiness probe result; unavailable must precede ready to arm recovery. */
+    enum class readiness_e {
+      unavailable,
+      ready,
+      ineligible
+    };
+
+    /**
+     * @brief Start one cancellable watcher after a real virtual capture falls back.
+     * @param probe Bounded read-only probe, invoked only on the watcher thread.
+     */
+    void arm(std::function<readiness_e(std::stop_token)> probe) {
+      bool expected = false;
+      if (!armed.compare_exchange_strong(expected, true)) {
+        return;
+      }
+      worker = std::jthread([this, probe = std::move(probe)](std::stop_token stop) {
+        std::mutex mutex;
+        std::condition_variable_any changed;
+        std::unique_lock lock(mutex);
+        while (!stop.stop_requested()) {
+          const auto state = probe(stop);
+          if (state == readiness_e::ineligible) {
+            return;
+          }
+          if (state == readiness_e::ready) {
+            pending.store(true);
+            return;
+          }
+          changed.wait_for(lock, stop, 250ms, [] {
+            return false;
+          });
+        }
+      });
+    }
+
+    /** @brief Whether a sole capture may request its existing reinitialization path. */
+    bool ready() const {
+      return pending.load();
+    }
+
+    /** @brief Claim the one promotion attempt before creating a replacement display. */
+    bool consume() {
+      return pending.exchange(false);
+    }
+
+    /** @brief Record success so ordinary backend reinitialization may reopen the owned output. */
+    void complete() {
+      recovered.store(true);
+    }
+
+    /** @brief Whether a successful promotion may be reopened by normal capture recovery. */
+    bool succeeded() const {
+      return recovered.load();
+    }
+
+    /** @brief Suppress further virtual attempts while waiting or after promotion failure. */
+    bool started() const {
+      return armed.load();
+    }
+
+  private:
+    std::atomic_bool armed = false;  ///< Never reset when a display is recreated.
+    std::atomic_bool pending = false;  ///< Published once by the readiness worker.
+    std::atomic_bool recovered = false;  ///< Successful captures may reopen during normal reinit.
+    std::jthread worker;  ///< Requests stop and joins before atomic members are destroyed.
   };
 
   /**
