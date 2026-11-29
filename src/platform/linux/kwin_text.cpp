@@ -130,9 +130,10 @@ namespace kwin {
     /**
      * @brief Complete a display sync without an unbounded wait if the compositor stalls.
      * @param display Persistent connection shared by all keyboard and text events.
+     * @param stalled Set when the deadline passed on a healthy socket (compositor busy, e.g. a modeset).
      * @return True when all preceding requests have been processed.
      */
-    bool roundtrip(wl_display *display) {
+    bool roundtrip(wl_display *display, bool *stalled = nullptr) {
       bool done = false;
       auto *callback = wl_display_sync(display);
       if (!callback) {
@@ -156,8 +157,10 @@ namespace kwin {
         wl_display_flush(display);
         const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
         pollfd fd {wl_display_get_fd(display), POLLIN, 0};
-        if (remaining <= 0 || poll(&fd, 1, static_cast<int>(remaining)) <= 0 || !(fd.revents & POLLIN)) {
+        const int ready = remaining > 0 ? poll(&fd, 1, static_cast<int>(remaining)) : 0;
+        if (ready <= 0 || !(fd.revents & POLLIN)) {
           wl_display_cancel_read(display);
+          if (ready == 0 && stalled) *stalled = true;
           success = false;
           break;
         }
@@ -369,11 +372,7 @@ namespace kwin {
      * @return Sent on acknowledgment, unavailable on initial discovery failure, otherwise failed.
      */
     text_result connect() {
-      if (display) {
-        if (roundtrip(display)) return text_result::sent;
-        reset();
-        return text_result::failed;
-      }
+      if (display) return settle();
       if (attempted) return text_result::failed; // Pinned for the stream, even after compositor loss.
       attempted = true;
       display = wl_display_connect(nullptr);
@@ -388,11 +387,27 @@ namespace kwin {
         return text_result::unavailable;
       }
       org_kde_kwin_fake_input_authenticate(bound.input, "Sunshine", "Remote keyboard and text");
-      if (!roundtrip(display)) {
-        reset();
-        return text_result::failed;
-      }
-      return text_result::sent;
+      return settle();
+    }
+
+    /**
+     * @brief Acknowledge the requests queued on this connection.
+     * A stall keeps the healthy socket: KWin applies the queued requests once it is responsive
+     * again, so nothing is replayed. Only a lost socket ends the connection for the stream.
+     */
+    text_result settle() {
+      bool stalled = false;
+      if (roundtrip(display, &stalled)) return text_result::sent;
+      if (!stalled) reset();
+      return text_result::failed;
+    }
+
+    /**
+     * @brief Select the connection for one queued event without a prior acknowledgment.
+     * A release during a stall must still be queued, or the key/button would stay held.
+     */
+    text_result ready() {
+      return display ? text_result::sent : connect();
     }
     /**
      * @brief Queue one key request on the selected device.
@@ -419,7 +434,7 @@ namespace kwin {
 
   text_result keyboard::key(std::uint16_t virtual_key, bool pressed) {
     const std::lock_guard lock {state->mutex};
-    const auto connected = state->connect();
+    const auto connected = state->ready();
     if (connected != text_result::sent) return connected;
     const int code = evdev_key(virtual_key);
     if (code < 0) return text_result::failed;
@@ -427,35 +442,29 @@ namespace kwin {
     if (pressed) state->held.insert(code);
     else state->held.erase(code);
     // Acknowledges the actual key request, including releases, before the next event.
-    if (roundtrip(state->display)) return text_result::sent;
-    state->reset();
-    return text_result::failed;
+    return state->settle();
   }
 
   text_result keyboard::motion(double x, double y, bool absolute) {
     const std::lock_guard lock {state->mutex};
-    const auto connected = state->connect();
+    const auto connected = state->ready();
     if (connected != text_result::sent) return connected;
     if (absolute) org_kde_kwin_fake_input_pointer_motion_absolute(state->bound.input, wl_fixed_from_double(x), wl_fixed_from_double(y));
     else org_kde_kwin_fake_input_pointer_motion(state->bound.input, wl_fixed_from_double(x), wl_fixed_from_double(y));
-    if (roundtrip(state->display)) return text_result::sent;
-    state->reset();
-    return text_result::failed;
+    return state->settle();
   }
 
   text_result keyboard::button(unsigned button, bool pressed) {
     static constexpr unsigned codes[] {0, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_SIDE, BTN_EXTRA};
     if (button == 0 || button >= std::size(codes)) return text_result::failed;
     const std::lock_guard lock {state->mutex};
-    const auto connected = state->connect();
+    const auto connected = state->ready();
     if (connected != text_result::sent) return connected;
     const auto code = codes[button];
     org_kde_kwin_fake_input_button(state->bound.input, code, pressed ? WL_POINTER_BUTTON_STATE_PRESSED : WL_POINTER_BUTTON_STATE_RELEASED);
     if (pressed) state->buttons.insert(code);
     else state->buttons.erase(code);
-    if (roundtrip(state->display)) return text_result::sent;
-    state->reset();
-    return text_result::failed;
+    return state->settle();
   }
 
   text_result keyboard::scroll(int distance, bool horizontal) {
@@ -468,9 +477,7 @@ namespace kwin {
     // continuous axis trades that precision for correct Ctrl/Shift scrolling. Plain scroll stays uinput.
     const double value = (horizontal ? distance : -static_cast<double>(distance)) / 12.0;
     org_kde_kwin_fake_input_axis(state->bound.input, horizontal ? WL_POINTER_AXIS_HORIZONTAL_SCROLL : WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_double(value));
-    if (roundtrip(state->display)) return text_result::sent;
-    state->reset();
-    return text_result::failed;
+    return state->settle();
   }
 
   text_result keyboard::text(std::string_view text) {
