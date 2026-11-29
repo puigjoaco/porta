@@ -2398,6 +2398,10 @@ namespace stream {
       session.microphone.reset();
       session.camera.reset();
 
+#ifdef SUNSHINE_BUILD_KWIN
+      kwin::exclusive_t::instance().stream_stopped();
+#endif
+
       // If this is the last session, invoke the platform callbacks
       if (--running_sessions == 0) {
         bool revert_display_config {config::video.dd.config_revert_on_disconnect};
@@ -2449,6 +2453,10 @@ namespace stream {
       session.audio.peer.port(0);
 
       session.pingTimeout = std::chrono::steady_clock::now() + config::stream.ping_timeout;
+
+#ifdef SUNSHINE_BUILD_KWIN
+      kwin::exclusive_t::instance().stream_started(config::video.virtual_display_reduce_effects);
+#endif
 
       session.audioThread = std::jthread {audioThread, &session};
       session.videoThread = std::jthread {videoThread, &session};

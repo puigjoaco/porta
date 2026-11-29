@@ -140,6 +140,7 @@ namespace config {
     bool virtual_display;  ///< Create a client-sized KWin output for an actual stream, with KMS fallback.
     int virtual_display_scale;  ///< KWin virtual-output scale as a percentage (100 means native pixels).
     std::string virtual_display_mode;  ///< KWin output policy: extend or exclusive.
+    bool virtual_display_reduce_effects;  ///< Temporarily unload costly KWin effects while any stream is active.
     int virtual_display_restore_delay;  ///< Seconds to retain the exclusive output for a reconnect.
 
     /**

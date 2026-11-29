@@ -26,6 +26,13 @@ const config = ref(props.config)
         <div class="form-text">{{ $t('config.virtual_display_mode_desc') }}</div>
       </div>
 
+      <Checkbox class="mb-3"
+                id="virtual_display_reduce_effects"
+                locale-prefix="config"
+                v-model="config.virtual_display_reduce_effects"
+                default="true"
+      ></Checkbox>
+
       <div class="mb-3">
         <label for="virtual_display_restore_delay" class="form-label">{{ $t('config.virtual_display_restore_delay') }}</label>
         <input id="virtual_display_restore_delay" class="form-control" type="number" min="0" max="60" step="1"

@@ -705,5 +705,158 @@ assert.deepEqual(w.frameGeometry,normal,'later state exit must restore original 
             self.assertEqual(doctor.call_args.args[0], ["output.2.position.1736,0"])
 
 
+class EffectsTest(unittest.TestCase):
+    """Verify effect ownership and crash recovery without a compositor or config I/O."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.path = Path(self.directory.name) / "kwin-exclusive.json"
+        self.guardian = exclusive.Guardian(self.path, None)
+        self.loaded = set(exclusive.REDUCED_EFFECTS)
+        self.settings = {}
+        self.calls = []
+        for name, replacement in (("recovery_identity", lambda: IDENTITY),
+                                  ("effect_setting", lambda name: self.settings.get(name, "unset")),
+                                  ("effect_call", self.effect_call)):
+            patcher = patch.object(exclusive, name, replacement)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def effect_call(self, method, name):
+        """Model runtime effects and prove the durable record precedes mutations."""
+        self.calls.append((method, name))
+        if method == "isEffectLoaded":
+            return "true" if name in self.loaded else "false"
+        saved = json.loads(self.guardian.effects_path.read_text())
+        self.assertIn(name, saved["unloaded"])
+        if method == "unloadEffect":
+            self.loaded.discard(name)
+        elif method == "loadEffect":
+            self.loaded.add(name)
+            return "true"
+        else:
+            self.fail(method)
+
+    def test_multiple_sessions_keep_one_original_until_last_stops(self):
+        self.guardian.reduce_effects(1)
+        original = self.guardian.effects_path.read_bytes()
+        self.guardian.reduce_effects(2)
+        self.guardian.reduce_effects(1)
+        self.assertEqual(self.guardian.effects_path.read_bytes(), original)
+        self.assertFalse(self.loaded)
+        self.guardian.reduce_effects(0)
+        self.assertEqual(self.loaded, set(exclusive.REDUCED_EFFECTS))
+        self.assertEqual(sum(m == "unloadEffect" for m, _ in self.calls), 2)
+        self.assertEqual(sum(m == "loadEffect" for m, _ in self.calls), 2)
+        self.assertFalse(self.guardian.effects_path.exists())
+        self.assertFalse(self.path.exists())
+
+    def test_option_off_does_not_query_or_persist_effects(self):
+        self.guardian.reduce_effects(1, enabled=False)
+        self.assertEqual(self.calls, [])
+        self.assertFalse(self.guardian.effects_path.exists())
+
+    def test_only_initially_loaded_effects_are_owned(self):
+        self.loaded.remove("backgroundcontrast")
+        self.guardian.reduce_effects(1)
+        self.assertEqual(list(self.guardian.effects["unloaded"]), ["blur"])
+        self.guardian.restore_all()
+        self.assertEqual(self.loaded, {"blur"})
+        self.assertNotIn(("loadEffect", "backgroundcontrast"), self.calls)
+
+    def test_effects_already_loaded_by_user_are_not_reloaded(self):
+        self.guardian.reduce_effects(1)
+        self.loaded.add("blur")
+        self.guardian.restore_effects()
+        self.assertNotIn(("loadEffect", "blur"), self.calls)
+        self.assertIn(("loadEffect", "backgroundcontrast"), self.calls)
+
+    def test_user_explicit_disable_is_left_disabled(self):
+        self.guardian.reduce_effects(1)
+        self.settings["blur"] = "false"
+        self.guardian.restore_effects()
+        self.assertEqual(self.loaded, {"backgroundcontrast"})
+        self.assertNotIn(("loadEffect", "blur"), self.calls)
+        self.assertFalse(self.guardian.effects_path.exists())
+
+    def test_runtime_loaded_effect_with_initially_disabled_setting_is_restored(self):
+        self.settings["blur"] = "false"
+        self.guardian.reduce_effects(1)
+        self.guardian.restore_effects()
+        self.assertEqual(self.loaded, set(exclusive.REDUCED_EFFECTS))
+
+    def test_crash_record_is_recovered_on_next_start_even_with_option_off(self):
+        self.guardian.reduce_effects(1)
+        self.guardian = exclusive.Guardian(self.path, None)
+        self.guardian.recover_previous()
+        self.guardian.reduce_effects(1, enabled=False)
+        self.assertEqual(self.loaded, set(exclusive.REDUCED_EFFECTS))
+        self.assertFalse(self.guardian.effects_path.exists())
+
+    def test_foreign_session_is_archived_without_effect_calls(self):
+        self.guardian.reduce_effects(1)
+        self.guardian.effects["identity"] = {"boot": "old"}
+        exclusive.atomic_save(self.guardian.effects_path, self.guardian.effects)
+        self.calls.clear()
+        self.guardian.restore_effects()
+        self.assertFalse(self.loaded)
+        self.assertEqual(self.calls, [])
+        self.assertTrue(list(self.path.parent.glob("kwin-effects.stale-*.json")))
+
+    def test_intent_survives_kill_after_unload_and_before_readback(self):
+        real_call = self.effect_call
+        def interrupted(method, name):
+            result = real_call(method, name)
+            if method == "unloadEffect":
+                raise InterruptedError("simulated kill")
+            return result
+        with patch.object(exclusive, "effect_call", side_effect=interrupted):
+            with self.assertRaises(InterruptedError):
+                self.guardian.reduce_effects(1)
+        self.guardian = exclusive.Guardian(self.path, None)
+        self.guardian.recover_previous()
+        self.assertEqual(self.loaded, set(exclusive.REDUCED_EFFECTS))
+
+    def test_intent_before_unload_does_not_reload_an_already_loaded_effect(self):
+        with patch.object(exclusive, "effect_call", side_effect=lambda method, name:
+                          "true" if method == "isEffectLoaded" else (_ for _ in ()).throw(InterruptedError())):
+            with self.assertRaises(InterruptedError):
+                self.guardian.reduce_effects(1)
+        self.guardian = exclusive.Guardian(self.path, None)
+        self.calls.clear()
+        self.guardian.recover_previous()
+        self.assertFalse(any(method == "loadEffect" for method, _ in self.calls))
+
+    def test_failed_load_retains_only_pending_effect_and_retry_respects_new_user_state(self):
+        self.guardian.reduce_effects(1)
+        real_call = self.effect_call
+        def fail_blur(method, name):
+            return "false" if (method, name) == ("loadEffect", "blur") else real_call(method, name)
+        with patch.object(exclusive, "effect_call", side_effect=fail_blur):
+            with self.assertRaisesRegex(RuntimeError, "did not reload"):
+                self.guardian.restore_effects()
+        self.assertEqual(list(json.loads(self.guardian.effects_path.read_text())["unloaded"]), ["blur"])
+        self.loaded.add("blur")
+        self.calls.clear()
+        self.guardian = exclusive.Guardian(self.path, None)
+        self.guardian.recover_previous()
+        self.assertEqual(self.calls, [("isEffectLoaded", "blur")])
+
+    def test_effect_restore_runs_even_when_display_restore_fails(self):
+        self.guardian.reduce_effects(1)
+        with patch.object(self.guardian, "restore", side_effect=RuntimeError("display failed")):
+            with self.assertRaisesRegex(RuntimeError, "display failed"):
+                self.guardian.restore_all()
+        self.assertEqual(self.loaded, set(exclusive.REDUCED_EFFECTS))
+
+    def test_display_only_restore_does_not_release_active_effect_ownership(self):
+        self.guardian.reduce_effects(1)
+        self.guardian.restore()
+        self.assertFalse(self.loaded)
+        self.assertTrue(self.guardian.effects_path.exists())
+        self.guardian.restore_all()
+
+
 if __name__ == "__main__":
     unittest.main()

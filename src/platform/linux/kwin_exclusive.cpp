@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <csignal>
+#include <cstdlib>
 #include <nlohmann/json.hpp>
 #include <poll.h>
 #include <spawn.h>
@@ -44,6 +45,11 @@ namespace kwin {
   }
 
   bool exclusive_t::request(const std::string &command, std::chrono::milliseconds timeout) {
+#ifdef SUNSHINE_TESTS
+    if (channel < 0 && test_channel) {
+      channel = test_channel();
+    }
+#endif
     if (channel < 0) {
       int sockets[2];
       if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) < 0) {
@@ -121,7 +127,7 @@ namespace kwin {
   }
 
   bool exclusive_t::resize(const void *identity, const std::string &name) {
-    std::lock_guard lock(mutex);
+    std::scoped_lock lock(mutex, io_mutex);
     if (active != identity || stopping || immediate_restore || channel < 0) {
       return false;
     }
@@ -129,6 +135,11 @@ namespace kwin {
   }
 
   void exclusive_t::disconnect() {
+    // EOF restores effects too, including when display setup falls back to KMS.
+    effects_active = false;
+    if (stream_sessions && effects_enabled) {
+      effects_dirty = true;
+    }
     response_buffer.clear();
     if (channel >= 0) {
       close(channel);  // EOF asks the guardian to restore even after a timeout.
@@ -146,7 +157,7 @@ namespace kwin {
   }
 
   bool exclusive_t::begin(const void *identity, const std::string &name) {
-    std::lock_guard lock(mutex);
+    std::scoped_lock lock(mutex, io_mutex);
     if ((active && active != identity) || stopping) {
       return false;
     }
@@ -166,7 +177,7 @@ namespace kwin {
   }
 
   bool exclusive_t::prepare(const void *identity) {
-    std::lock_guard lock(mutex);
+    std::scoped_lock lock(mutex, io_mutex);
     if (active || parked || stopping) {
       return false;
     }
@@ -192,9 +203,21 @@ namespace kwin {
   }
 
   void exclusive_t::finish(std::shared_ptr<void> output, int delay) {
-    std::lock_guard lock(mutex);
+    std::unique_lock io_lock(io_mutex, std::defer_lock);
+    std::unique_lock lock(mutex);
+    // A capture that owns nothing (e.g. after a failed begin()) must not wait
+    // for an in-flight guardian request.
     if (output.get() != active) {
       return;
+    }
+    if (delay == 0 && !immediate_restore) {
+      // Startup failure still restores synchronously. Never wait for guardian
+      // serialization while holding the mutex needed by normal teardown.
+      lock.unlock();
+      std::lock(lock, io_lock);
+      if (output.get() != active) {
+        return;
+      }
     }
     active = nullptr;
     parked = std::move(output);
@@ -215,6 +238,28 @@ namespace kwin {
     immediate_restore = !rotation;
     if (parked && immediate_restore) {
       deadline = std::chrono::steady_clock::now();
+      changed.notify_all();
+    }
+  }
+
+  void exclusive_t::stream_started(bool reduce_effects) {
+    // Encoder probes never call this; non-Wayland hosts need no KWin guardian.
+    if (!std::getenv("WAYLAND_DISPLAY")) {
+      return;
+    }
+    if (stream_sessions.fetch_add(1) == 0) {
+      effects_enabled = reduce_effects;
+      // Even an opted-out stream must recover a previous process's stale record.
+      effects_dirty = true;
+      changed.notify_all();
+    }
+  }
+
+  void exclusive_t::stream_stopped() {
+    auto count = stream_sessions.load();
+    while (count && !stream_sessions.compare_exchange_weak(count, count - 1)) {}
+    if (count == 1 && effects_enabled) {
+      effects_dirty = true;
       changed.notify_all();
     }
   }
@@ -240,17 +285,45 @@ namespace kwin {
   }
 
   void exclusive_t::run() {
-    std::unique_lock lock(mutex);
+    std::unique_lock io_lock(io_mutex, std::defer_lock);
+    std::unique_lock lock(mutex, std::defer_lock);
+    std::lock(lock, io_lock);
+    bool effects_failed = false;
     while (!stopping) {
+      if (effects_dirty.exchange(false)) {
+        const auto sessions = stream_sessions.load();
+        const auto enabled = effects_enabled.load();
+        effects_active = sessions && enabled;
+        // Keep guardian requests serialized, but leave quick capture teardown
+        // state changes available even if the guardian stalls for its timeout.
+        lock.unlock();
+        const bool applied = request(nlohmann::json {{"action", "effects"}, {"sessions", sessions}, {"enabled", enabled}}.dump());
+        lock.lock();
+        if (!applied) {
+          if (!effects_failed) {
+            BOOST_LOG(warning) << "[kwingrab] Runtime effect policy incomplete; guardian retains recovery data";
+          }
+          effects_active = false;
+          if (!active && !parked) {
+            lock.unlock();
+            disconnect();
+            lock.lock();
+          }
+        }
+        effects_failed = !applied;
+      }
+      io_lock.unlock();
       if (!parked) {
         changed.wait_for(lock, 250ms);
       } else {
         changed.wait_until(lock, std::min(deadline, std::chrono::steady_clock::now() + 250ms));
       }
+      lock.unlock();
+      std::lock(lock, io_lock);
       if (parked && std::chrono::steady_clock::now() >= deadline) {
         restore();
       }
-      if ((active || parked) && channel >= 0) {
+      if ((active || parked || effects_active) && channel >= 0) {
         pollfd fd {channel, POLLIN, 0};
         if (poll(&fd, 1, 0) > 0 && (fd.revents & (POLLHUP | POLLERR))) {
           BOOST_LOG(error) << "[kwingrab] Exclusive guardian exited; recovering the saved desk immediately";
@@ -261,6 +334,10 @@ namespace kwin {
     }
     if (parked || active) {
       restore();
+    }
+    if (effects_active) {
+      lock.unlock();
+      request(R"({"action":"effects","sessions":0,"enabled":true})");
     }
   }
 }  // namespace kwin

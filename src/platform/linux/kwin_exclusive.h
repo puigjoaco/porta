@@ -5,7 +5,11 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <chrono>
+#ifdef SUNSHINE_TESTS
+  #include <functional>
+#endif
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -15,7 +19,7 @@
 
 namespace kwin {
   /**
-   * @brief Process-wide single-client lease with an independent crash guardian.
+   * @brief Process-wide output lease and all-client effects with a crash guardian.
    */
   class exclusive_t {
   public:
@@ -57,26 +61,42 @@ namespace kwin {
      * @param rotation True only for an authenticated, unexpired rotation hint.
      */
     void session_stopping(bool rotation);
+    /**
+     * @brief Count every active stream independently of its client or capture backend.
+     * @param reduce_effects Whether the host enables runtime effect reduction.
+     */
+    void stream_started(bool reduce_effects);
+    /** @brief Release one stream; the joined worker restores effects after the last. */
+    void stream_stopped();
 
   private:
+#ifdef SUNSHINE_TESTS
+    friend class exclusive_test_peer;
+    std::function<int()> test_channel;  ///< Supplies isolated socket guardians in native regression tests.
+#endif
     /** @brief Start the joined grace worker without changing any output. */
     exclusive_t();
-    /** @brief Start the guardian if needed and exchange one bounded JSON request. */
+    /** @brief Start the guardian and exchange a bounded JSON request; caller holds io_mutex. */
     bool request(const std::string &command, std::chrono::milliseconds timeout = std::chrono::seconds(40));
-    /** @brief Close the lifeline and reap the guardian without killing recovery. */
+    /** @brief Close/reap with I/O serialized and reconcile effects after EOF recovery. */
     void disconnect();
-    /** @brief Restore the saved desk before releasing a parked output. */
+    /** @brief Restore the desk before releasing the parked output; caller holds both mutexes. */
     void restore();
     /** @brief Process reconnect deadlines and recover a lost guardian. */
     void run();
 
     std::mutex mutex;  ///< Serializes capture handoffs and the grace deadline.
+    std::mutex io_mutex;  ///< Serializes guardian/channel/cursor access independently of quick teardown.
     std::condition_variable changed;  ///< Wakes the grace worker on reconnect or exit.
     std::shared_ptr<void> parked;  ///< Keeps the old virtual output alive while disconnected.
     const void *active = nullptr;  ///< Borrowed identity of the actual capture owner.
     std::chrono::steady_clock::time_point deadline;  ///< Pending restore deadline.
     bool immediate_restore = false;  ///< Ordinary session ends bypass capture-reinit grace.
     bool stopping = false;  ///< Requests immediate exit restoration.
+    std::atomic_uint stream_sessions = 0;  ///< Effect ownership spans all concurrent streams.
+    std::atomic_bool effects_enabled = false;  ///< Host policy captured when the first stream starts.
+    bool effects_active = false;  ///< An effect request may own a durable recovery record.
+    std::atomic_bool effects_dirty = false;  ///< Reconcile without blocking stream teardown on D-Bus.
     int channel = -1;  ///< Private guardian lifeline; EOF means immediate restore.
     int guardian = -1;  ///< Child PID for bounded reaping.
     uint64_t request_id = 0;  ///< Correlates replies after a bounded resize request times out.
