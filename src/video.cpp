@@ -29,6 +29,7 @@ extern "C" {
 #include "config.h"
 #include "display_device.h"
 #include "globals.h"
+#include "host_latency.h"
 #include "input.h"
 #include "logging.h"
 #include "nvenc/nvenc_encoder.h"
@@ -1951,6 +1952,7 @@ namespace video {
 
       packet->replacements = &session.replacements;
       packet->channel_data = channel_data;
+      host_latency::mark("encoded", packet->frame_timestamp, frame_nr);
       packets->raise(std::move(packet));
     }
 
@@ -1982,6 +1984,7 @@ namespace video {
     packet->channel_data = channel_data;
     packet->after_ref_frame_invalidation = encoded_frame.after_ref_frame_invalidation;
     packet->frame_timestamp = frame_timestamp;
+    host_latency::mark("encoded", frame_timestamp, frame_nr);
     packets->raise(std::move(packet));
 
     return 0;
@@ -1998,6 +2001,7 @@ namespace video {
    * @return 0 when the frame is encoded and queued; nonzero on encoder failure.
    */
   int encode(int64_t frame_nr, encode_session_t &session, safe::mail_raw_t::queue_t<packet_t> &packets, void *channel_data, std::optional<std::chrono::steady_clock::time_point> frame_timestamp) {
+    host_latency::mark("encode", frame_timestamp, frame_nr);
     if (auto avcodec_session = dynamic_cast<avcodec_encode_session_t *>(&session)) {
       return encode_avcodec(frame_nr, *avcodec_session, packets, channel_data, frame_timestamp);
     } else if (auto nvenc_session = dynamic_cast<nvenc_encode_session_t *>(&session)) {
@@ -2547,6 +2551,7 @@ namespace video {
       if (!requested_idr_frame || images->peek()) {
         if (auto img = images->pop(max_frametime)) {
           frame_timestamp = img->frame_timestamp;
+          host_latency::mark("convert", frame_timestamp, frame_nr);
           if (session->convert(*img)) {
             BOOST_LOG(error) << "Could not convert image"sv;
             return;
@@ -2861,6 +2866,9 @@ namespace video {
             ctx->idr_events->pop();
           }
 
+          if (frame_captured) {
+            host_latency::mark("convert", img->frame_timestamp, ctx->frame_nr);
+          }
           if (frame_captured && pos->session->convert(*img)) {
             BOOST_LOG(error) << "Could not convert image"sv;
             ctx->shutdown_event->raise(true);

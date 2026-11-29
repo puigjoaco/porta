@@ -49,12 +49,20 @@ TEST(KwinVirtualOutputTest, AcceptsPortraitWithoutSwappingOrCroppingPixels) {
   EXPECT_DOUBLE_EQ(mode->scale, 1);
 }
 
+TEST(KwinVirtualOutputTest, KeepsClient120HzAndFractionalRefresh) {
+  ASSERT_TRUE(kwin::virtual_mode(true, true, 2880, 1800, 120, 100));
+  EXPECT_EQ(kwin::virtual_mode(true, true, 2880, 1800, 120, 100)->refresh_mhz, 120000);
+  ASSERT_TRUE(kwin::virtual_mode(true, true, 2880, 1800, 60000.0 / 1001, 100));
+  EXPECT_EQ(kwin::virtual_mode(true, true, 2880, 1800, 60000.0 / 1001, 100)->refresh_mhz, 59940);
+}
+
 #if defined(SUNSHINE_BUILD_KWIN)
   #include "src/config.h"
   #include "src/input.h"
   #include "src/platform/linux/kwin_exclusive.h"
   #include "src/video.h"
 
+  #include <boost/asio.hpp>
   #include <lizardbyte/common/env.h>
   #include <nlohmann/json.hpp>
   #include <signal.h>
@@ -63,6 +71,94 @@ namespace platf {
   std::shared_ptr<display_t> kwin_display(mem_type_e type, const std::string &name, const video::config_t &config);
   std::vector<std::string> kwin_display_names();
 }  // namespace platf
+
+namespace stream {
+  struct session_t;
+  /** @brief Production sender entry point used only by the isolated integration benchmark. */
+  void videoBroadcastThread(boost::asio::ip::udp::socket &sock);
+
+  namespace testing {
+    /** @brief Allocate a private video-only loopback session without input devices. */
+    std::shared_ptr<session_t> loopback_video_session(const boost::asio::ip::udp::endpoint &peer);
+  }  // namespace testing
+}  // namespace stream
+
+TEST(KwinLatencyNestedTest, CaptureEncodeAndSend) {
+  const auto runtime = lizardbyte::common::get_env("XDG_RUNTIME_DIR");
+  if (lizardbyte::common::get_env("SUNSHINE_TEST_KWIN_LATENCY") != "1" || runtime.find("/sunshine-exclusive-") == std::string::npos) {
+    GTEST_SKIP() << "Requires the isolated latency harness";
+  }
+  input::testing::set_platform_input({});
+  const auto saved = config::video;
+  const auto restore = util::fail_guard([&] {
+    config::video = saved;
+  });
+  config::video.capture = "kwin";
+  config::video.virtual_display = true;
+  config::video.virtual_display_mode = "exclusive";
+  config::video.virtual_display_scale = 100;
+  config::video.encoder = "nvenc";
+  config::video.hevc_mode = 2;
+  config::video.av1_mode = 1;
+  config::video.nv_legacy.preset = "p1";
+  config::video.nv_legacy.multipass = lizardbyte::common::get_env("SUNSHINE_TEST_ONEPASS") == "1" ? 0 : 1;
+  config::video.nv_legacy.spatial_aq = 0;
+  const auto platform = platf::init();
+  ASSERT_TRUE(platform);
+  ASSERT_EQ(video::probe_encoders(), 0);
+  video::config_t client {};
+  client.width = 2880;
+  client.height = 1800;
+  client.framerate = std::stoi(lizardbyte::common::get_env("SUNSHINE_TEST_FPS"));
+  client.bitrate = 40000;
+  client.videoFormat = 1;
+  client.slicesPerFrame = 1;
+  client.numRefFrames = 1;
+  boost::asio::io_context io;
+  using udp = boost::asio::ip::udp;
+  const auto loopback = boost::asio::ip::address_v4::loopback();
+  udp::socket receiver(io, udp::endpoint(loopback, 0));
+  receiver.non_blocking(true);
+  udp::socket sender(io, udp::endpoint(loopback, 0));
+  auto session = stream::testing::loopback_video_session(receiver.local_endpoint());
+  BOOST_LOG(info) << "LATENCY_PORTS sender=" << sender.local_endpoint().port() << " receiver=" << receiver.local_endpoint().port();
+  const auto mailbox = std::make_shared<safe::mail_raw_t>();
+  const auto shutdown = mailbox->event<bool>(mail::shutdown);
+  const auto packets = mail::man->queue<video::packet_t>(mail::video_packets);
+  mail::man->event<bool>(mail::broadcast_shutdown)->reset();
+  std::jthread network([&] {
+    stream::videoBroadcastThread(sender);
+  });
+  std::jthread capture([&] {
+    video::capture(mailbox, client, session.get());
+  });
+  const auto stop = util::fail_guard([&] {
+    kwin::exclusive_t::instance().session_stopping(false);
+    shutdown->raise(true);
+    capture.join();
+    packets->stop();
+    network.join();
+  });
+  const auto duration = lizardbyte::common::get_env("SUNSHINE_TEST_DURATION");
+  const auto seconds = duration.empty() ? 18 : std::clamp(std::stoi(duration), 18, 45);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+  size_t received = 0;
+  std::array<char, 65536> buffer;
+  while (!shutdown->peek() && std::chrono::steady_clock::now() < deadline) {
+    boost::system::error_code error;
+    receiver.receive(boost::asio::buffer(buffer), 0, error);
+    if (!error) {
+      ++received;
+    } else if (error == boost::asio::error::would_block) {
+      std::this_thread::sleep_for(std::chrono::microseconds(100));
+    } else {
+      FAIL() << error.message();
+    }
+  }
+  EXPECT_GT(received, 100);
+  EXPECT_FALSE(shutdown->peek());
+  BOOST_LOG(info) << "LATENCY_RECEIVED datagrams=" << received;
+}
 
 TEST(KwinCaptureReconnectNestedTest, RetainsRealScreencastAndNegotiatesPortraitFrames) {
   const auto runtime = lizardbyte::common::get_env("XDG_RUNTIME_DIR");

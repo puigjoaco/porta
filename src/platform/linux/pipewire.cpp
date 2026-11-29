@@ -17,6 +17,7 @@
 // local includes
 #include "cuda.h"
 #include "graphics.h"
+#include "src/host_latency.h"
 #include "src/main.h"
 #include "src/platform/common.h"
 #include "src/video.h"
@@ -102,6 +103,7 @@ namespace pipewire {
     std::condition_variable frame_cv;  ///< Signals arrival or release of a PipeWire frame.
     size_t local_stride = 0;  ///< Local stride.
     bool frame_ready = false;  ///< Whether a PipeWire frame is ready to consume.
+    std::chrono::steady_clock::time_point dequeued_at {};  ///< Arrival of the current frame before capture pacing or copies.
     // Two distinct memory pools
     std::vector<uint8_t> buffer_a;  ///< First staging buffer used for CPU-copy PipeWire frames.
     std::vector<uint8_t> buffer_b;  ///< Second staging buffer used for CPU-copy PipeWire frames.
@@ -401,8 +403,6 @@ namespace pipewire {
      * @param buf Raw byte buffer used for serialization.
      */
     static void fill_img_metadata(egl::img_descriptor_t *img_descriptor, struct spa_buffer *buf) {
-      img_descriptor->frame_timestamp = std::chrono::steady_clock::now();
-
       struct spa_meta_header *h = static_cast<struct spa_meta_header *>(
         spa_buffer_find_meta_data(buf, SPA_META_Header, sizeof(*h))
       );
@@ -466,6 +466,7 @@ namespace pipewire {
       if (buf->datas[0].chunk->size != 0) {
         auto *img_descriptor = static_cast<img_descriptor_t *>(img);
         fill_img_metadata(img_descriptor, buf);
+        img_descriptor->frame_timestamp = stream_data.dequeued_at;
         if (buf->datas[0].type == SPA_DATA_DmaBuf) {
           fill_img_dmabuf(img_descriptor, buf, stream_data);
         } else {
@@ -625,6 +626,8 @@ namespace pipewire {
         return;
       }
 
+      const auto dequeued_at = std::chrono::steady_clock::now();
+
       // 2. Fast Path: DMA-BUF
       if (b->buffer->datas[0].type == SPA_DATA_DmaBuf) {
         std::scoped_lock lock(d->frame_mutex);
@@ -632,6 +635,7 @@ namespace pipewire {
           pw_stream_queue_buffer(d->stream, d->current_buffer);
         }
         d->current_buffer = b;
+        d->dequeued_at = dequeued_at;
         d->frame_ready = true;
       }
       // 3. Optimized Path: Software/MemPtr
@@ -649,6 +653,7 @@ namespace pipewire {
           std::scoped_lock lock(d->frame_mutex);
           std::swap(d->front_buffer, d->back_buffer);
 
+          d->dequeued_at = dequeued_at;
           d->local_stride = b->buffer->datas[0].chunk->stride;
           d->frame_ready = true;
           d->current_buffer = b;
@@ -972,6 +977,7 @@ namespace pipewire {
         if ((img_egl->sd.fds[0] >= 0 || img_egl->data != nullptr) && !is_buffer_redundant(img_egl)) {
           // Update frame metadata
           update_metadata(img_egl, retries);
+          host_latency::mark("captured", img_egl->frame_timestamp);
           return platf::capture_e::ok;
         }
 
