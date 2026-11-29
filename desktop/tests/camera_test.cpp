@@ -1,6 +1,7 @@
 // Offline only: no video device or real camera is opened by this test.
 #include "../app/streaming/video/cameraencoder.h"
 #include "../app/streaming/video/camera.h"
+#include "../app/streaming/video/camerapipewire.h"
 #include "../moonlight-common-c/moonlight-common-c/src/CameraProtocol.h"
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -110,6 +111,76 @@ int main(int argc, char** argv)
     expectKey = true;
     assert(encoder.encode(jpegBytes.data(), jpegBytes.size(), 640, 480, 0, true, 166665, true, sink));
     assert(decodedCount == 6);
+
+    // Mapped PipeWire layouts: padded contiguous and separate planes must all
+    // preserve a red image, including RGB/BGR order and NV12 chroma order.
+    for (auto format : {AV_PIX_FMT_NV12, AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUYV422, AV_PIX_FMT_UYVY422,
+                        AV_PIX_FMT_RGB24, AV_PIX_FMT_BGR24, AV_PIX_FMT_RGB0, AV_PIX_FMT_BGR0,
+                        AV_PIX_FMT_RGBA, AV_PIX_FMT_BGRA}) {
+        int bpp = format == AV_PIX_FMT_RGB24 || format == AV_PIX_FMT_BGR24 ? 3 :
+                  format == AV_PIX_FMT_NV12 || format == AV_PIX_FMT_YUV420P ? 1 :
+                  format == AV_PIX_FMT_YUYV422 || format == AV_PIX_FMT_UYVY422 ? 2 : 4;
+        int stride = 640 * bpp + 32;
+        std::vector<unsigned char> pixels(stride * 480 * 2, 0);
+        for (int y = 0; y < 480; ++y) {
+            auto* row = pixels.data() + y * stride;
+            for (int x = 0; x < 640; ++x) {
+                if (bpp == 1) row[x] = 81;
+                else if (format == AV_PIX_FMT_YUYV422) { row[x*2] = 81; row[x*2+1] = x%2 ? 240 : 90; }
+                else if (format == AV_PIX_FMT_UYVY422) { row[x*2] = x%2 ? 240 : 90; row[x*2+1] = 81; }
+                else {
+                    bool bgr = format == AV_PIX_FMT_BGR24 || format == AV_PIX_FMT_BGR0 || format == AV_PIX_FMT_BGRA;
+                    row[x*bpp+(bgr ? 2 : 0)] = 255;
+                    if (bpp == 4) row[x*bpp+3] = 255;
+                }
+            }
+        }
+        if (format == AV_PIX_FMT_NV12) {
+            for (int y = 0; y < 240; ++y) for (int x = 0; x < 640; ++x)
+                pixels[stride*(480+y)+x] = x%2 ? 240 : 90;
+        }
+        if (format == AV_PIX_FMT_YUV420P) {
+            std::memset(pixels.data()+stride*480, 90, stride/2*240);
+            std::memset(pixels.data()+stride*480+stride/2*240, 240, stride/2*240);
+        }
+        CameraPlane plane{pixels.data(), pixels.size(), stride};
+        CameraRawFrame raw;
+        assert(cameraRawFrame(640, 480, format, &plane, 1, raw));
+        expectKey = true;
+        assert(encoder.encodeRaw(raw, decodedCount*33333, true, sink));
+        assert(std::abs(decoded->data[0][100*decoded->linesize[0]+100]-81) < 10);
+        assert(std::abs(decoded->data[1][50*decoded->linesize[1]+50]-90) < 10);
+        assert(std::abs(decoded->data[2][50*decoded->linesize[2]+50]-240) < 10);
+        if (bpp == 1) {
+            CameraPlane separate[3];
+            unsigned count = format == AV_PIX_FMT_NV12 ? 2 : 3;
+            for (unsigned p = 0; p < count; ++p) {
+                separate[p] = {raw.data[p], static_cast<size_t>(raw.strides[p] * (p ? 240 : 480)), raw.strides[p]};
+            }
+            assert(cameraRawFrame(640, 480, format, separate, count, raw));
+            assert(encoder.encodeRaw(raw, decodedCount*33333, true, sink));
+            separate[1].size = 1;
+            assert(!cameraRawFrame(640, 480, format, separate, count, raw));
+        }
+        plane.size = 10;
+        assert(!cameraRawFrame(640, 480, format, &plane, 1, raw));
+        plane.size = pixels.size(); plane.stride = 1;
+        assert(!cameraRawFrame(640, 480, format, &plane, 1, raw));
+        plane.stride = -stride;
+        assert(!cameraRawFrame(640, 480, format, &plane, 1, raw));
+        assert(!cameraRawFrame(641, 480, AV_PIX_FMT_NV12, &plane, 1, raw));
+        assert(!cameraRawFrame(640, 480, AV_PIX_FMT_NONE, &plane, 1, raw));
+    }
+    assert(decodedCount == 18);
+
+    assert(cameraNodeEligible("Video/Source", "libcamera-ipu7", "Built-in Front Camera", "Camera"));
+    assert(!cameraNodeEligible("Video/Source", "v4l2", "Intel IPU7 ISYS Capture 0", "Camera"));
+    assert(!cameraNodeEligible("Video/Source", "screen", "Desktop", "Screen"));
+    assert(!cameraNodeEligible("Audio/Source", "mic", "Microphone", ""));
+    std::vector<CameraNode> nodes{{1, "101", "usb", "USB webcam", 100}, {2, "102", "libcamera", "Front camera", 50}};
+    assert(cameraSelectNode(nodes, "libcamera") == 1); // Default wins over priority.
+    assert(cameraSelectNode(nodes, "missing") == 0);
+    assert(cameraSelectNode({}, "") == -1);
     encoder.stop(sink);
     assert(!encoder.encode(yuyv.data(), 10, 640, 480, 1280, false, 0, false, sink));
     // A stop requested before connection success must not open a camera at all.
@@ -117,5 +188,5 @@ int main(int argc, char** argv)
     cancelled.stop(); cancelled.start(); cancelled.wait();
     av_frame_free(&input); av_frame_free(&decoded); av_packet_free(&packet);
     avcodec_free_context(&jpeg); avcodec_free_context(&decoder);
-    std::cout << "Camera v1 chunks, bounds, sequence, timestamps, stop and synthetic YUYV/MJPEG -> H264 -> decode passed\n";
+    std::cout << "Camera v1 packetization, selection, mapped YUV/RGB bounds and color conversion -> H264 -> decode passed\n";
 }
