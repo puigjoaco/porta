@@ -1,12 +1,16 @@
 #include "streamingpreferences.h"
 #include "utils.h"
+#include "streaming/streamutils.h"
 
 #include <QSettings>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QTranslator>
 #include <QCoreApplication>
 #include <QLocale>
 #include <QReadWriteLock>
 #include <QtMath>
+#include <QDateTime>
 
 #include <QtDebug>
 
@@ -52,6 +56,14 @@
 #define SER_KEEPAWAKE "keepawake"
 #define SER_LANGUAGE "language"
 #define SER_RENDERER "renderer"
+#define SER_AUTORESOLUTION "autoresolution"
+#define SER_AUTOFPS "autofps"
+#define SER_DESKTOPGESTURES "desktopgestures"
+#define SER_STARTUPHOST "startuphost"
+#define SER_HASPAIRED "haspaired"
+#define SER_HINTSHOWNCOUNT "gesturehintshown"
+#define SER_GESTUREROUNDTRIP "gestureroundtrip"
+#define SER_LASTUSED_PREFIX "lastused/"
 
 #define CURRENT_DEFAULT_VER 2
 
@@ -122,20 +134,32 @@ void StreamingPreferences::reload()
     }
 #endif
 
-    width = settings.value(SER_WIDTH, 1920).toInt();
-    height = settings.value(SER_HEIGHT, 1080).toInt();
-    fps = settings.value(SER_FPS, 60).toInt();
+    // "Automatic" resolution and frame rate follow this client's display.
+    autoResolution = settings.value(SER_AUTORESOLUTION, true).toBool();
+    autoFps = settings.value(SER_AUTOFPS, true).toBool();
+    const QSize nativeSize = nativeResolution();
+    // Automatic mode has no stored dimensions/rate; remove migrated cached values.
+    if (autoResolution) {
+        settings.remove(SER_WIDTH);
+        settings.remove(SER_HEIGHT);
+    }
+    if (autoFps) settings.remove(SER_FPS);
+    width = autoResolution ? nativeSize.width() : settings.value(SER_WIDTH, nativeSize.width()).toInt();
+    height = autoResolution ? nativeSize.height() : settings.value(SER_HEIGHT, nativeSize.height()).toInt();
+    fps = autoFps ? nativeRefreshRate() : settings.value(SER_FPS, nativeRefreshRate()).toInt();
     enableYUV444 = settings.value(SER_YUV444, false).toBool();
-    bitrateKbps = settings.value(SER_BITRATE, getDefaultBitrate(width, height, fps, enableYUV444)).toInt();
-    unlockBitrate = settings.value(SER_UNLOCK_BITRATE, false).toBool();
+    // "Automatic" quality recalculates the bitrate for the current mode.
     autoAdjustBitrate = settings.value(SER_AUTOADJUSTBITRATE, true).toBool();
-    enableVsync = settings.value(SER_VSYNC, true).toBool();
-    gameOptimizations = settings.value(SER_GAMEOPTS, true).toBool();
+    bitrateKbps = autoAdjustBitrate ? recommendedBitrate(width, height, fps, enableYUV444)
+                                    : settings.value(SER_BITRATE, recommendedBitrate(width, height, fps, enableYUV444)).toInt();
+    unlockBitrate = settings.value(SER_UNLOCK_BITRATE, false).toBool();
+    enableVsync = settings.value(SER_VSYNC, false).toBool();
+    gameOptimizations = settings.value(SER_GAMEOPTS, false).toBool();
     playAudioOnHost = settings.value(SER_HOSTAUDIO, false).toBool();
     multiController = settings.value(SER_MULTICONT, true).toBool();
     enableMdns = settings.value(SER_MDNS, true).toBool();
     quitAppAfter = settings.value(SER_QUITAPPAFTER, false).toBool();
-    absoluteMouseMode = settings.value(SER_ABSMOUSEMODE, false).toBool();
+    absoluteMouseMode = settings.value(SER_ABSMOUSEMODE, true).toBool();
     absoluteTouchMode = settings.value(SER_ABSTOUCHMODE, true).toBool();
     framePacing = settings.value(SER_FRAMEPACING, false).toBool();
     connectionWarnings = settings.value(SER_CONNWARNINGS, true).toBool();
@@ -153,7 +177,7 @@ void StreamingPreferences::reload()
     keepAwake = settings.value(SER_KEEPAWAKE, true).toBool();
     enableHdr = settings.value(SER_HDR, false).toBool();
     captureSysKeysMode = static_cast<CaptureSysKeysMode>(settings.value(SER_CAPTURESYSKEYS,
-                                                         static_cast<int>(CaptureSysKeysMode::CSK_OFF)).toInt());
+                                                         static_cast<int>(CaptureSysKeysMode::CSK_FULLSCREEN)).toInt());
     audioConfig = static_cast<AudioConfig>(settings.value(SER_AUDIOCFG,
                                                   static_cast<int>(AudioConfig::AC_STEREO)).toInt());
     videoCodecConfig = static_cast<VideoCodecConfig>(settings.value(SER_VIDEOCFG,
@@ -169,8 +193,24 @@ void StreamingPreferences::reload()
     uiDisplayMode = static_cast<UIDisplayMode>(settings.value(SER_UIDISPLAYMODE,
                                                static_cast<int>(settings.value(SER_STARTWINDOWED, true).toBool() ? UIDisplayMode::UI_WINDOWED
                                                                                                                  : UIDisplayMode::UI_MAXIMIZED)).toInt());
+    // Follow the system locale; Spanish ships as a translation.
     language = static_cast<Language>(settings.value(SER_LANGUAGE,
                                                     static_cast<int>(Language::LANG_AUTO)).toInt());
+    desktopGestures = settings.value(SER_DESKTOPGESTURES, true).toBool();
+    startupHost = settings.value(SER_STARTUPHOST, QString()).toString();
+    hasPaired = settings.value(SER_HASPAIRED, false).toBool();
+    if (!hasPaired) {
+        // A host with a pinned certificate was paired before (e.g. a migrated
+        // Moonlight configuration), so this is not a first run.
+        const int hosts = settings.beginReadArray("hosts");
+        for (int i = 0; i < hosts && !hasPaired; i++) {
+            settings.setArrayIndex(i);
+            hasPaired = !settings.value("srvcert").toByteArray().isEmpty();
+        }
+        settings.endArray();
+    }
+    gestureHintShownCount = settings.value(SER_HINTSHOWNCOUNT, 0).toInt();
+    gestureRoundTripDone = settings.value(SER_GESTUREROUNDTRIP, false).toBool();
 
 
     // Perform default settings updates as required based on last default version
@@ -323,9 +363,16 @@ void StreamingPreferences::save()
 {
     QSettings settings;
 
-    settings.setValue(SER_WIDTH, width);
-    settings.setValue(SER_HEIGHT, height);
-    settings.setValue(SER_FPS, fps);
+    if (autoResolution) {
+        settings.remove(SER_WIDTH);
+        settings.remove(SER_HEIGHT);
+    }
+    else {
+        settings.setValue(SER_WIDTH, width);
+        settings.setValue(SER_HEIGHT, height);
+    }
+    if (autoFps) settings.remove(SER_FPS);
+    else settings.setValue(SER_FPS, fps);
     settings.setValue(SER_BITRATE, bitrateKbps);
     settings.setValue(SER_UNLOCK_BITRATE, unlockBitrate);
     settings.setValue(SER_AUTOADJUSTBITRATE, autoAdjustBitrate);
@@ -362,6 +409,161 @@ void StreamingPreferences::save()
     settings.setValue(SER_SWAPFACEBUTTONS, swapFaceButtons);
     settings.setValue(SER_CAPTURESYSKEYS, captureSysKeysMode);
     settings.setValue(SER_KEEPAWAKE, keepAwake);
+    settings.setValue(SER_AUTORESOLUTION, autoResolution);
+    settings.setValue(SER_AUTOFPS, autoFps);
+    settings.setValue(SER_DESKTOPGESTURES, desktopGestures);
+    settings.setValue(SER_STARTUPHOST, startupHost);
+    settings.setValue(SER_HASPAIRED, hasPaired);
+}
+
+// Qt may round Wayland's fractional output scale up to an integer DPR.
+// SDL's first mode is the unscaled output mode (also used for stream windows).
+// Query without creating a window and balance our video subsystem reference.
+static bool waylandNativeMode(SDL_DisplayMode& mode)
+{
+    if (!WMUtils::isRunningWayland() || SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) return false;
+    bool found = false;
+    if (qstrcmp(SDL_GetCurrentVideoDriver(), "wayland") == 0) {
+        int display = 0;
+        const QScreen* screen = QGuiApplication::primaryScreen();
+        if (screen) {
+            for (int i = 0; i < SDL_GetNumVideoDisplays(); i++) {
+                const QString name = QString::fromUtf8(SDL_GetDisplayName(i));
+                if (name == screen->name() || name.endsWith(" " + screen->name())) {
+                    display = i;
+                    break;
+                }
+            }
+        }
+        SDL_Rect safeArea;
+        found = StreamUtils::getNativeDesktopMode(display, &mode, &safeArea);
+    }
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    return found && mode.w > 0 && mode.h > 0;
+}
+
+void StreamingPreferences::refreshAutomaticSettings()
+{
+    const QSize oldSize(width, height);
+    const int oldFps = fps, oldBitrate = bitrateKbps;
+    if (autoResolution) {
+        const QSize size = nativeResolution();
+        width = size.width();
+        height = size.height();
+    }
+    if (autoFps) fps = nativeRefreshRate();
+    if (autoAdjustBitrate) bitrateKbps = recommendedBitrate(width, height, fps, enableYUV444);
+    if (oldSize != QSize(width, height) || oldFps != fps) emit displayModeChanged();
+    if (oldBitrate != bitrateKbps) emit bitrateChanged();
+}
+
+QSize StreamingPreferences::nativeResolution()
+{
+    SDL_DisplayMode mode;
+    if (waylandNativeMode(mode)) {
+        return QSize(mode.w & ~1, mode.h & ~1);
+    }
+    const QScreen* screen = QGuiApplication::primaryScreen();
+    if (screen == nullptr) {
+        return QSize(1920, 1080);
+    }
+
+    // Physical pixels; even dimensions are required by the video encoders.
+    const QSize size = screen->size() * screen->devicePixelRatio();
+    return QSize(size.width() & ~1, size.height() & ~1);
+}
+
+int StreamingPreferences::nativeRefreshRate()
+{
+    SDL_DisplayMode mode;
+    if (waylandNativeMode(mode) && mode.refresh_rate > 1) return mode.refresh_rate;
+    const QScreen* screen = QGuiApplication::primaryScreen();
+    return screen && screen->refreshRate() > 1 ? qRound(screen->refreshRate()) : 60;
+}
+
+int StreamingPreferences::recommendedBitrate(int width, int height, int fps, bool yuv444)
+{
+    return qMax(10000, qRound(getDefaultBitrate(width, height, fps, yuv444) / 10000.0) * 10000);
+}
+
+void StreamingPreferences::resetToDefaults()
+{
+    QSettings settings;
+    for (const char* key : {SER_WIDTH, SER_HEIGHT, SER_FPS, SER_BITRATE, SER_UNLOCK_BITRATE,
+                            SER_AUTOADJUSTBITRATE, SER_FULLSCREEN, SER_VSYNC, SER_GAMEOPTS,
+                            SER_HOSTAUDIO, SER_MULTICONT, SER_AUDIOCFG, SER_VIDEOCFG, SER_HDR,
+                            SER_YUV444, SER_VIDEODEC, SER_WINDOWMODE, SER_MDNS, SER_QUITAPPAFTER,
+                            SER_ABSMOUSEMODE, SER_ABSTOUCHMODE, SER_FRAMEPACING, SER_CONNWARNINGS,
+                            SER_SHOWPERFOVERLAY, SER_MUTEONFOCUSLOSS, SER_CAPTURESYSKEYS,
+                            SER_KEEPAWAKE, SER_LANGUAGE, SER_RENDERER, SER_AUTORESOLUTION,
+                            SER_AUTOFPS, SER_DESKTOPGESTURES}) {
+        settings.remove(QLatin1String(key));
+    }
+    settings.sync();
+    reload();
+
+    emit displayModeChanged();
+    emit bitrateChanged();
+    emit unlockBitrateChanged();
+    emit autoAdjustBitrateChanged();
+    emit enableVsyncChanged();
+    emit gameOptimizationsChanged();
+    emit playAudioOnHostChanged();
+    emit multiControllerChanged();
+    emit enableMdnsChanged();
+    emit quitAppAfterChanged();
+    emit absoluteMouseModeChanged();
+    emit absoluteTouchModeChanged();
+    emit audioConfigChanged();
+    emit videoCodecConfigChanged();
+    emit enableHdrChanged();
+    emit enableYUV444Changed();
+    emit videoDecoderSelectionChanged();
+    emit windowModeChanged();
+    emit framePacingChanged();
+    emit connectionWarningsChanged();
+    emit showPerformanceOverlayChanged();
+    emit muteOnFocusLossChanged();
+    emit captureSysKeysModeChanged();
+    emit keepAwakeChanged();
+    emit languageChanged();
+    emit rendererSelectionChanged();
+    emit desktopGesturesChanged();
+}
+
+void StreamingPreferences::recordHostUsed(const QString& uuid)
+{
+    if (uuid.isEmpty()) {
+        return;
+    }
+    QSettings settings;
+    settings.setValue(SER_LASTUSED_PREFIX + uuid, QDateTime::currentMSecsSinceEpoch());
+}
+
+qint64 StreamingPreferences::hostLastUsed(const QString& uuid)
+{
+    if (uuid.isEmpty()) {
+        return 0;
+    }
+    QSettings settings;
+    return settings.value(SER_LASTUSED_PREFIX + uuid, 0).toLongLong();
+}
+
+void StreamingPreferences::noteGestureHintShown()
+{
+    gestureHintShownCount++;
+    QSettings settings;
+    settings.setValue(SER_HINTSHOWNCOUNT, gestureHintShownCount);
+}
+
+void StreamingPreferences::noteGestureRoundTrip()
+{
+    if (gestureRoundTripDone) {
+        return;
+    }
+    gestureRoundTripDone = true;
+    QSettings settings;
+    settings.setValue(SER_GESTUREROUNDTRIP, true);
 }
 
 int StreamingPreferences::getDefaultBitrate(int width, int height, int fps, bool yuv444)

@@ -1,13 +1,16 @@
-import QtQuick 2.0
-import QtQuick.Controls 2.2
-import QtQuick.Layouts 1.2
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
 
-NavigableDialog {
+import PortaTheme 1.0
+
+// Message dialog with standard buttons, in the Porta dialog style.
+PortaDialog {
     id: dialog
 
     property alias text: dialogLabel.dialogText
     property alias showSpinner: dialogSpinner.visible
-    property alias imageSrc: dialogImage.source
+    property string imageSrc
 
     property string helpText
     property string helpUrl : "https://github.com/moonlight-stream/moonlight-docs/wiki/Troubleshooting"
@@ -21,51 +24,46 @@ NavigableDialog {
     }
 
     RowLayout {
-        spacing: 10
+        width: dialog.availableWidth
+        spacing: 16
 
-        BusyIndicator {
+        PortaSpinner {
             id: dialogSpinner
             visible: false
-            running: visible
+            size: 24
+            Layout.alignment: Qt.AlignTop
         }
 
-        Image {
-            id: dialogImage
-            source: (standardButtons & Dialog.Yes) ?
-                        "qrc:/res/baseline-help_outline-24px.svg" :
-                        "qrc:/res/baseline-error_outline-24px.svg"
-            sourceSize {
-                // The icon should be square so use the height as the width too
-                width: 50
-                height: 50
-            }
-            visible: !showSpinner
-        }
-
-        Label {
+        PText {
             property string dialogText
 
             id: dialogLabel
-            text: dialogText + ((helpText && (standardButtons & Dialog.Help)) ? (helpTextSeparator + helpText) : "")
-            wrapMode: Text.Wrap
-            elide: Label.ElideRight
-
-            // Cap the width so the dialog doesn't grow horizontally forever. This
-            // will cause word wrap to kick in.
-            Layout.maximumWidth: 400
+            Layout.fillWidth: true
             Layout.maximumHeight: 400
+            text: dialogText + ((helpText && (standardButtons & Dialog.Help)) ? (helpTextSeparator + helpText) : "")
+            color: Porta.surfaceTextVariant
+            wrapMode: Text.Wrap
+            elide: Text.ElideRight
+            verticalAlignment: Text.AlignTop
         }
     }
 
     footer: DialogButtonBox {
         id: dialogButtonBox
         standardButtons: dialog.standardButtons
+        alignment: Qt.AlignRight
+        spacing: 8
+        leftPadding: 24
+        rightPadding: 24
+        topPadding: 0
+        bottomPadding: 24
 
-        delegate: Button {
-            flat: true
+        background: Item {}
 
-            Keys.onReturnPressed: clicked()
-            Keys.onEnterPressed: clicked()
+        delegate: PortaButton {
+            kind: (DialogButtonBox.buttonRole === DialogButtonBox.AcceptRole ||
+                   DialogButtonBox.buttonRole === DialogButtonBox.YesRole) && dialogButtonBox.count > 1 ? "filled" : "text"
+
             Keys.onRightPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocus)
             Keys.onLeftPressed: nextItemInFocusChain(false).forceActiveFocus(Qt.TabFocus)
         }

@@ -47,6 +47,27 @@ Session* AppModel::createSessionForApp(int appIndex)
     return new Session(m_Computer, app);
 }
 
+Session* AppModel::createDesktopSession()
+{
+    // Include hidden apps: hiding a tile must not disable desktop access.
+    for (NvApp app : std::as_const(m_AllApps)) {
+        if (app.name.compare(QStringLiteral("Desktop"), Qt::CaseInsensitive) == 0) {
+            return new Session(m_Computer, app);
+        }
+    }
+    return nullptr;
+}
+
+int AppModel::getDesktopAppId()
+{
+    for (const NvApp& app : std::as_const(m_AllApps)) {
+        if (app.name.compare(QStringLiteral("Desktop"), Qt::CaseInsensitive) == 0) {
+            return app.id;
+        }
+    }
+    return 0;
+}
+
 int AppModel::getDirectLaunchAppIndex()
 {
     for (int i = 0; i < m_VisibleApps.count(); i++) {

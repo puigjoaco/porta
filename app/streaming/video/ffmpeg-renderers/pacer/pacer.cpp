@@ -30,7 +30,7 @@ static_assert(PACER_MAX_OUTSTANDING_FRAMES == MAX_QUEUED_FRAMES + 2,
 // V-sync happens.
 #define TIMER_SLACK_MS 3
 
-Pacer::Pacer(IFFmpegRenderer* renderer, PVIDEO_STATS videoStats) :
+Pacer::Pacer(IFFmpegRenderer* renderer, PVIDEO_STATS videoStats, SessionLatencyStats* latencyStats) :
     m_RenderThread(nullptr),
     m_VsyncThread(nullptr),
     m_DeferredFreeFrame(nullptr),
@@ -40,7 +40,8 @@ Pacer::Pacer(IFFmpegRenderer* renderer, PVIDEO_STATS videoStats) :
     m_VsyncRenderer(renderer),
     m_MaxVideoFps(0),
     m_DisplayFps(0),
-    m_VideoStats(videoStats)
+    m_VideoStats(videoStats),
+    m_LatencyStats(latencyStats)
 {
 
 }
@@ -211,22 +212,28 @@ int Pacer::renderThread(void* context)
 
 void Pacer::enqueueFrameForRenderingAndUnlock(AVFrame *frame)
 {
-    dropFrameForEnqueue(m_RenderQueue);
+    const bool wasEmpty = m_RenderQueue.isEmpty();
+    // Replace under the lock so the old notification cannot see an empty queue.
+    AVFrame* droppedFrame = dropFrameForEnqueue(m_RenderQueue);
     m_RenderQueue.enqueue(frame);
+    if (m_LatencyStats) m_LatencyStats->queued(m_RenderQueue.count() + m_PacingQueue.count());
 
     m_FrameQueueLock.unlock();
 
     if (m_RenderThread != nullptr) {
         m_RenderQueueNotEmpty.wakeOne();
     }
-    else {
-        SDL_Event event;
+    else if (wasEmpty || m_VsyncSource != nullptr) {
+        SDL_Event event = {};
 
         // For main thread rendering, we'll push an event to trigger a callback
         event.type = SDL_USEREVENT;
         event.user.code = SDL_CODE_FRAME_READY;
         SDL_PushEvent(&event);
     }
+
+    // Frame destruction can call into the renderer; keep it outside the lock.
+    av_frame_free(&droppedFrame);
 }
 
 // Called in an arbitrary thread by the IVsyncSource on V-sync
@@ -270,6 +277,7 @@ void Pacer::handleVsync(int timeUntilNextVsyncMillis)
         // Drop the lock while we call av_frame_free()
         m_FrameQueueLock.unlock();
         m_VideoStats->pacerDroppedFrames++;
+        if (m_LatencyStats) m_LatencyStats->dropped();
         av_frame_free(&frame);
         m_FrameQueueLock.lock();
     }
@@ -387,12 +395,20 @@ void Pacer::renderFrame(AVFrame* frame)
 
     m_VideoStats->totalRenderTimeUs += (afterRender - beforeRender);
     m_VideoStats->renderedFrames++;
+    if (m_LatencyStats) m_LatencyStats->rendered(beforeRender - uint64_t(frame->pkt_dts), afterRender - beforeRender);
 
     // Wait until after next frame to free this one to ensure the GPU
     // doesn't stall or read garbage if the backing buffer gets returned
     // to the pool and the decoder tries to write a new frame into it
     std::swap(frame, m_DeferredFreeFrame);
     av_frame_free(&frame);
+
+    // Without pacing, enqueue keeps only the newest pending frame. Do not drop
+    // that frame after a render: it may have arrived while we were submitting
+    // the previous one, and is the next frame the renderer should consume.
+    if (m_VsyncSource == nullptr) {
+        return;
+    }
 
     // Drop frames if we have too many queued up for a while
     QMutexLocker frameQueueLocker(&m_FrameQueueLock);
@@ -430,23 +446,24 @@ void Pacer::renderFrame(AVFrame* frame)
         // Drop the lock while we call av_frame_free()
         frameQueueLocker.unlock();
         m_VideoStats->pacerDroppedFrames++;
+        if (m_LatencyStats) m_LatencyStats->dropped();
         av_frame_free(&frame);
         frameQueueLocker.relock();
     }
 }
 
-void Pacer::dropFrameForEnqueue(QQueue<AVFrame*>& queue)
+AVFrame* Pacer::dropFrameForEnqueue(QQueue<AVFrame*>& queue)
 {
-    SDL_assert(queue.size() <= MAX_QUEUED_FRAMES);
-    if (queue.size() == MAX_QUEUED_FRAMES) {
+    const int limit = m_VsyncSource != nullptr ? MAX_QUEUED_FRAMES : 1;
+    SDL_assert(queue.size() <= limit);
+    if (queue.size() == limit) {
         AVFrame* frame = queue.dequeue();
 
-        // Drop the lock while we call av_frame_free()
-        m_FrameQueueLock.unlock();
         m_VideoStats->pacerDroppedFrames++;
-        av_frame_free(&frame);
-        m_FrameQueueLock.lock();
+        if (m_LatencyStats) m_LatencyStats->dropped();
+        return frame;
     }
+    return nullptr;
 }
 
 void Pacer::submitFrame(AVFrame* frame)
@@ -457,10 +474,11 @@ void Pacer::submitFrame(AVFrame* frame)
     // Queue the frame and possibly wake up the render thread
     m_FrameQueueLock.lock();
     if (m_VsyncSource != nullptr) {
-        dropFrameForEnqueue(m_PacingQueue);
+        AVFrame* droppedFrame = dropFrameForEnqueue(m_PacingQueue);
         m_PacingQueue.enqueue(frame);
         m_FrameQueueLock.unlock();
         m_PacingQueueNotEmpty.wakeOne();
+        av_frame_free(&droppedFrame);
     }
     else {
         enqueueFrameForRenderingAndUnlock(frame);

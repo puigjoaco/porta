@@ -488,8 +488,8 @@ QVector<NvAddress> NvComputer::uniqueAddresses() const
     QVector<NvAddress> uniqueAddressList;
 
     // Start with addresses correctly ordered
-    uniqueAddressList.append(activeAddress);
     uniqueAddressList.append(localAddress);
+    uniqueAddressList.append(activeAddress);
     uniqueAddressList.append(remoteAddress);
     uniqueAddressList.append(ipv6Address);
     uniqueAddressList.append(manualAddress);

@@ -1,14 +1,16 @@
-import QtQuick 2.9
-import QtQuick.Controls 2.2
-import QtQuick.Layouts 1.3
-import QtQuick.Window 2.2
-import QtQuick.Controls.Material 2.2
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Window
+import QtQuick.Controls.Material
+import QtCore
 
 import ComputerManager 1.0
 import AutoUpdateChecker 1.0
 import StreamingPreferences 1.0
 import SystemProperties 1.0
 import SdlGamepadKeyNavigation 1.0
+import PortaTheme 1.0
 
 ApplicationWindow {
     property bool pollingActive: false
@@ -19,22 +21,41 @@ ApplicationWindow {
     property bool clearOnBack: false
 
     id: window
+    title: "Porta"
     width: 1280
-    height: 600
+    height: 800
+    minimumWidth: 480
+    minimumHeight: 560
+    color: Porta.background
+
+    // Porta follows the system light/dark scheme.
+    Material.theme: Porta.dark ? Material.Dark : Material.Light
+    Material.accent: Porta.primary
+    Material.primary: Porta.primary
+    Material.background: Porta.background
+    Material.foreground: Porta.surfaceText
+    font.family: Porta.fontFamily
+    font.pixelSize: 14
+
+    // Remember the last window size (windowed only).
+    Settings {
+        id: windowSettings
+        category: "window"
+        property int width: 1280
+        property int height: 800
+    }
+    onWidthChanged: if (visibility === Window.Windowed && visible) windowSettings.width = width
+    onHeightChanged: if (visibility === Window.Windowed && visible) windowSettings.height = height
 
     // This function runs prior to creation of the initial StackView item
     function doEarlyInit() {
-        // Override the background color to Material 2 colors for Qt 6.5+
-        // in order to improve contrast between GFE's placeholder box art
-        // and the background of the app grid.
-        if (SystemProperties.usesMaterial3Theme) {
-            Material.background = "#303030"
-        }
-
         SdlGamepadKeyNavigation.enable()
     }
 
     Component.onCompleted: {
+        width = Math.max(minimumWidth, windowSettings.width)
+        height = Math.max(minimumHeight, windowSettings.height)
+
         // Show the window according to the user's preferences
         if (SystemProperties.hasDesktopEnvironment) {
             if (StreamingPreferences.uiDisplayMode == StreamingPreferences.UI_MAXIMIZED) {
@@ -89,13 +110,21 @@ ApplicationWindow {
         visible: false
         font: ToolTip.toolTip.font
         text: ToolTip.toolTip.text
+
+        // Shared tooltip: 12/16 Inter with a capped width.
+        ToolTip.toolTip.contentWidth: Math.min(tooltipTextLayoutHelper.width, 400)
+        ToolTip.toolTip.font.family: Porta.fontFamily
+        ToolTip.toolTip.font.pixelSize: 12
     }
 
-    // This configures the maximum width of the singleton attached QML ToolTip. If left unconstrained,
-    // it will never insert a line break and just extend on forever.
-    ToolTip.toolTip.contentWidth: Math.min(tooltipTextLayoutHelper.width, 400)
-
     function goBack() {
+        if (stackView.depth <= 1) {
+            return
+        }
+        if (stackView.currentItem && stackView.currentItem.handleBack) {
+            stackView.currentItem.handleBack()
+            return
+        }
         if (clearOnBack) {
             // Pop all items except the first one
             stackView.pop(null)
@@ -106,10 +135,55 @@ ApplicationWindow {
         }
     }
 
+    function homeView() {
+        return stackView.get(0)
+    }
+
+    function openAddDialog() {
+        if (stackView.depth === 1 && stackView.currentItem instanceof PcView) {
+            addPcDialog.open()
+        }
+    }
+
+    function showSnackbar(text, actionText, actionFn) {
+        snackbar.show(text, actionText, actionFn)
+    }
+
+    function openSettings() {
+        navigateTo("qrc:/gui/SettingsView.qml", SettingsView)
+    }
+
+    // Closing the window while pairing or connecting cancels first.
+    onClosing: (close) => {
+        if (stackView.currentItem && stackView.currentItem.cancelAndQuit) {
+            if (stackView.currentItem.cancelAndQuit()) {
+                close.accepted = false
+            }
+        }
+    }
+
+    // Page change: 150 ms fade plus a 16 px slide.
     StackView {
         id: stackView
         anchors.fill: parent
         focus: true
+
+        pushEnter: Transition {
+            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Porta.pageDuration; easing.type: Easing.OutCubic }
+            NumberAnimation { property: "x"; from: 16; to: 0; duration: Porta.pageDuration; easing.type: Easing.OutCubic }
+        }
+        pushExit: Transition {
+            NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Porta.pageDuration; easing.type: Easing.OutCubic }
+        }
+        popEnter: Transition {
+            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Porta.pageDuration; easing.type: Easing.OutCubic }
+            NumberAnimation { property: "x"; from: -16; to: 0; duration: Porta.pageDuration; easing.type: Easing.OutCubic }
+        }
+        popExit: Transition {
+            NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Porta.pageDuration; easing.type: Easing.OutCubic }
+        }
+        replaceEnter: pushEnter
+        replaceExit: pushExit
 
         Component.onCompleted: {
             // Perform our early initialization before constructing
@@ -125,40 +199,39 @@ ApplicationWindow {
             }
         }
 
-        Keys.onEscapePressed: {
-            if (depth > 1) {
-                goBack()
-            }
-            else {
-                quitConfirmationDialog.open()
-            }
-        }
-
-        Keys.onBackPressed: {
-            if (depth > 1) {
-                goBack()
-            }
-            else {
-                quitConfirmationDialog.open()
-            }
-        }
-
-        Keys.onMenuPressed: {
-            settingsButton.clicked()
-        }
+        // Esc at Home does nothing (no quit confirmation).
+        Keys.onEscapePressed: goBack()
+        Keys.onBackPressed: goBack()
+        Keys.onMenuPressed: openSettings()
 
         // This is a keypress we've reserved for letting the
         // SdlGamepadKeyNavigation object tell us to show settings
         // when Menu is consumed by a focused control.
-        Keys.onHangupPressed: {
-            settingsButton.clicked()
-        }
+        Keys.onHangupPressed: openSettings()
+    }
+
+    Shortcut {
+        sequences: [StandardKey.New]
+        onActivated: window.openAddDialog()
+    }
+    Shortcut {
+        sequence: "Ctrl+,"
+        enabled: !(stackView.currentItem && stackView.currentItem.hideHeader)
+        onActivated: window.openSettings()
+    }
+    Shortcut {
+        sequences: [StandardKey.Quit]
+        onActivated: window.close()
+    }
+    Shortcut {
+        sequence: "Alt+Left"
+        onActivated: goBack()
     }
 
     // This timer keeps us polling for 5 minutes of inactivity
-    // to allow the user to work with Moonlight on a second display
+    // to allow the user to work with Porta on a second display
     // while dealing with configuration issues. This will ensure
-    // machines come online even if the input focus isn't on Moonlight.
+    // machines come online even if the input focus isn't on Porta.
     Timer {
         id: inactivityTimer
         interval: 5 * 60000
@@ -241,222 +314,116 @@ ApplicationWindow {
         }
     }
 
-    header: ToolBar {
+    // Porta header: 64 px, same centered column as the content. Home shows the
+    // brand and Settings; sub-pages show back plus the page title. Pages with
+    // hideHeader (pairing, connecting) have no header.
+    header: Item {
         id: toolBar
-        height: 60
-        anchors.topMargin: 5
-        anchors.bottomMargin: 5
 
-        Label {
-            id: titleLabel
-            visible: toolBar.width > 700
+        readonly property var page: stackView.currentItem
+        readonly property bool isHome: stackView.depth <= 1
+        readonly property bool firstRun: isHome && page && page.firstRun === true
+        readonly property int gutter: Porta.gutter(window.width)
+        readonly property int columnWidth: Math.min(Porta.contentMaxWidth, window.width - 2 * gutter)
+
+        height: visible ? 64 : 0
+        visible: !(page && page.hideHeader === true)
+
+        Rectangle {
             anchors.fill: parent
-            text: stackView.currentItem.objectName
-            font.pointSize: 20
-            elide: Label.ElideRight
-            horizontalAlignment: Qt.AlignHCenter
-            verticalAlignment: Qt.AlignVCenter
+            color: Porta.surfaceContainer
+            opacity: toolBar.page && toolBar.page.scrolled === true ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: Porta.fadeDuration } }
         }
 
-        RowLayout {
-            spacing: 10
-            anchors.leftMargin: 10
-            anchors.rightMargin: 10
-            anchors.fill: parent
+        Item {
+            id: column
+            width: toolBar.columnWidth
+            height: parent.height
+            anchors.horizontalCenter: parent.horizontalCenter
 
-            NavigableToolButton {
-                // Only make the button visible if the user has navigated somewhere.
-                visible: stackView.depth > 1
+            // Home: logo and wordmark
+            Row {
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 10
+                visible: toolBar.isHome && !toolBar.firstRun
 
-                iconSource: "qrc:/res/arrow_left.svg"
-
-                onClicked: goBack()
-
-                Keys.onDownPressed: {
-                    stackView.currentItem.forceActiveFocus(Qt.TabFocus)
+                Image {
+                    width: 30
+                    height: 30
+                    anchors.verticalCenter: parent.verticalCenter
+                    source: Porta.dark ? "qrc:/res/porta/logo_dark.png" : "qrc:/res/porta/logo_light.png"
+                    sourceSize.width: 256
+                    sourceSize.height: 256
+                    mipmap: true
+                    smooth: true
+                    Accessible.ignored: true
+                }
+                PortaWordmark {
+                    width: 72
+                    height: 26
+                    anchors.verticalCenter: parent.verticalCenter
                 }
             }
 
-            // This label will appear when the window gets too small and
-            // we need to ensure the toolbar controls don't collide
-            Label {
-                id: titleRowLabel
-                font.pointSize: titleLabel.font.pointSize
-                elide: Label.ElideRight
-                horizontalAlignment: Qt.AlignHCenter
-                verticalAlignment: Qt.AlignVCenter
-                Layout.fillWidth: true
+            // Sub-pages: back and title
+            RowLayout {
+                anchors.left: parent.left
+                anchors.leftMargin: -8
+                anchors.right: settingsButton.left
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 4
+                visible: !toolBar.isHome
 
-                // We need this label to always be visible so it can occupy
-                // the remaining space in the RowLayout. To "hide" it, we
-                // just set the text to empty string.
-                text: !titleLabel.visible ? stackView.currentItem.objectName : ""
-            }
-
-            Label {
-                id: versionLabel
-                visible: stackView.currentItem instanceof SettingsView
-                text: qsTr("Version %1").arg(SystemProperties.versionString)
-                font.pointSize: 12
-                horizontalAlignment: Qt.AlignRight
-                verticalAlignment: Qt.AlignVCenter
-            }
-
-            NavigableToolButton {
-                id: discordButton
-                visible: SystemProperties.hasBrowser &&
-                         stackView.currentItem instanceof SettingsView
-
-                iconSource: "qrc:/res/discord.svg"
-
-                ToolTip.delay: 1000
-                ToolTip.timeout: 3000
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Join our community on Discord")
-
-                // TODO need to make sure browser is brought to foreground.
-                onClicked: Qt.openUrlExternally("https://moonlight-stream.org/discord");
-
-                Keys.onDownPressed: {
-                    stackView.currentItem.forceActiveFocus(Qt.TabFocus)
+                PortaIconButton {
+                    id: backButton
+                    iconName: "back"
+                    tip: qsTr("Back")
+                    onClicked: goBack()
+                }
+                PText {
+                    Layout.fillWidth: true
+                    text: toolBar.page ? toolBar.page.objectName : ""
+                    size: 22
+                    lineHeightPx: 28
+                    weight: 500
+                    elide: Text.ElideRight
+                    Accessible.role: Accessible.Heading
                 }
             }
 
-            NavigableToolButton {
-                id: addPcButton
-                visible: stackView.currentItem instanceof PcView
-
-                iconSource:  "qrc:/res/ic_add_to_queue_white_48px.svg"
-
-                ToolTip.delay: 1000
-                ToolTip.timeout: 3000
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Add PC manually") + (newPcShortcut.nativeText ? (" ("+newPcShortcut.nativeText+")") : "")
-
-                Shortcut {
-                    id: newPcShortcut
-                    sequence: StandardKey.New
-                    onActivated: addPcButton.clicked()
-                }
-
-                onClicked: {
-                    addPcDialog.open()
-                }
-
-                Keys.onDownPressed: {
-                    stackView.currentItem.forceActiveFocus(Qt.TabFocus)
-                }
-            }
-
-            NavigableToolButton {
-                property string browserUrl: ""
-
-                id: updateButton
-
-                iconSource: "qrc:/res/update.svg"
-
-                ToolTip.delay: 1000
-                ToolTip.timeout: 3000
-                ToolTip.visible: hovered || visible
-
-                // Invisible until we get a callback notifying us that
-                // an update is available
-                visible: false
-
-                onClicked: {
-                    if (SystemProperties.hasBrowser) {
-                        Qt.openUrlExternally(browserUrl);
-                    }
-                }
-
-                function updateAvailable(version, url)
-                {
-                    ToolTip.text = qsTr("Update available for Moonlight: Version %1").arg(version)
-                    updateButton.browserUrl = url
-                    updateButton.visible = true
-                }
-
-                Component.onCompleted: {
-                    AutoUpdateChecker.onUpdateAvailable.connect(updateAvailable)
-                    AutoUpdateChecker.start()
-                }
-
-                Keys.onDownPressed: {
-                    stackView.currentItem.forceActiveFocus(Qt.TabFocus)
-                }
-            }
-
-            NavigableToolButton {
-                id: helpButton
-                visible: SystemProperties.hasBrowser
-
-                iconSource: "qrc:/res/question_mark.svg"
-
-                ToolTip.delay: 1000
-                ToolTip.timeout: 3000
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Help") + (helpShortcut.nativeText ? (" ("+helpShortcut.nativeText+")") : "")
-
-                Shortcut {
-                    id: helpShortcut
-                    sequence: StandardKey.HelpContents
-                    onActivated: helpButton.clicked()
-                }
-
-                // TODO need to make sure browser is brought to foreground.
-                onClicked: Qt.openUrlExternally("https://github.com/moonlight-stream/moonlight-docs/wiki/Setup-Guide");
-
-                Keys.onDownPressed: {
-                    stackView.currentItem.forceActiveFocus(Qt.TabFocus)
-                }
-            }
-
-            NavigableToolButton {
-                // TODO: Implement gamepad mapping then unhide this button
-                visible: false
-
-                ToolTip.delay: 1000
-                ToolTip.timeout: 3000
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Gamepad Mapper")
-
-                iconSource: "qrc:/res/ic_videogame_asset_white_48px.svg"
-
-                onClicked: navigateTo("qrc:/gui/GamepadMapper.qml", GamepadMapper)
-
-                Keys.onDownPressed: {
-                    stackView.currentItem.forceActiveFocus(Qt.TabFocus)
-                }
-            }
-
-            NavigableToolButton {
+            PortaIconButton {
                 id: settingsButton
-
-                iconSource:  "qrc:/res/settings.svg"
-
-                onClicked: navigateTo("qrc:/gui/SettingsView.qml", SettingsView)
-
-                Keys.onDownPressed: {
-                    stackView.currentItem.forceActiveFocus(Qt.TabFocus)
-                }
-
-                Shortcut {
-                    id: settingsShortcut
-                    sequence: StandardKey.Preferences
-                    onActivated: settingsButton.clicked()
-                }
-
-                ToolTip.delay: 1000
-                ToolTip.timeout: 3000
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Settings") + (settingsShortcut.nativeText ? (" ("+settingsShortcut.nativeText+")") : "")
+                anchors.right: parent.right
+                anchors.rightMargin: -8
+                anchors.verticalCenter: parent.verticalCenter
+                visible: toolBar.isHome
+                iconName: "settings"
+                tip: qsTr("Settings") + " (Ctrl+,)"
+                onClicked: window.openSettings()
+                Keys.onDownPressed: stackView.currentItem.forceActiveFocus(Qt.TabFocus)
             }
         }
     }
 
+    AddPcDialog {
+        id: addPcDialog
+        onHostAdded: function(uuid) {
+            // An unpaired new PC goes straight to the PIN page.
+            var home = window.homeView()
+            if (home && home.pairNewHost) {
+                home.pairNewHost(uuid)
+            }
+        }
+    }
+
+    PortaSnackbar {
+        id: snackbar
+    }
+
     ErrorMessageDialog {
         id: noHwDecoderDialog
-        text: qsTr("No functioning hardware accelerated video decoder was detected by Moonlight. " +
+        text: qsTr("No functioning hardware accelerated video decoder was detected by Porta. " +
                    "Your streaming performance may be severely degraded in this configuration.")
         helpText: qsTr("Click the Help button for more information on solving this problem.")
         helpUrl: "https://github.com/moonlight-stream/moonlight-docs/wiki/Fixing-Hardware-Decoding-Problems"
@@ -465,7 +432,7 @@ ApplicationWindow {
     NavigableMessageDialog {
         id: wow64Dialog
         standardButtons: Dialog.Ok | Dialog.Cancel
-        text: qsTr("This version of Moonlight isn't optimized for your PC. Please download the '%1' version of Moonlight for the best streaming performance.").arg(SystemProperties.friendlyNativeArchName)
+        text: qsTr("This version of Porta isn't optimized for your PC. Please download the '%1' version of Porta for the best streaming performance.").arg(SystemProperties.friendlyNativeArchName)
         onAccepted: {
             Qt.openUrlExternally("https://github.com/moonlight-stream/moonlight-qt/releases");
         }
@@ -474,28 +441,17 @@ ApplicationWindow {
     ErrorMessageDialog {
         id: unmappedGamepadDialog
         property string unmappedGamepads : ""
-        text: qsTr("Moonlight detected gamepads without a mapping:") + "\n" + unmappedGamepads
+        text: qsTr("Porta detected gamepads without a mapping:") + "\n" + unmappedGamepads
         helpTextSeparator: "\n\n"
         helpText: qsTr("Click the Help button for information on how to map your gamepads.")
         helpUrl: "https://github.com/moonlight-stream/moonlight-docs/wiki/Gamepad-Mapping"
-    }
-
-    // This dialog appears when quitting via keyboard or gamepad button
-    NavigableMessageDialog {
-        id: quitConfirmationDialog
-        standardButtons: Dialog.Yes | Dialog.No
-        text: qsTr("Are you sure you want to quit?")
-        // For keyboard/gamepad navigation
-        onAccepted: Qt.quit()
     }
 
     // HACK: This belongs in StreamSegue but keeping a dialog around after the parent
     // dies can trigger bugs in Qt 5.12 that cause the app to crash. For now, we will
     // host this dialog in a QML component that is never destroyed.
     //
-    // To repro: Start a stream, cut the network connection to trigger the "Connection
-    // terminated" dialog, wait until the app grid times out back to the PC grid, then
-    // try to dismiss the dialog.
+    // Porta shows GUI launch errors in place; this remains for command-line launches.
     ErrorMessageDialog {
         id: streamSegueErrorDialog
 
@@ -509,49 +465,6 @@ ApplicationWindow {
             // StreamSegue assumes its dialog will be re-created each time we
             // start streaming, so fake it by wiping out the text each time.
             text = ""
-        }
-    }
-
-    NavigableDialog {
-        id: addPcDialog
-        property string label: qsTr("Enter the IP address of your host PC:")
-
-        standardButtons: Dialog.Ok | Dialog.Cancel
-
-        onOpened: {
-            // Force keyboard focus on the textbox so keyboard navigation works
-            editText.forceActiveFocus()
-        }
-
-        onClosed: {
-            editText.clear()
-        }
-
-        onAccepted: {
-            if (editText.text) {
-                ComputerManager.addNewHostManually(editText.text.trim())
-            }
-        }
-
-        ColumnLayout {
-            Label {
-                text: addPcDialog.label
-                font.bold: true
-            }
-
-            TextField {
-                id: editText
-                Layout.fillWidth: true
-                focus: true
-
-                Keys.onReturnPressed: {
-                    addPcDialog.accept()
-                }
-
-                Keys.onEnterPressed: {
-                    addPcDialog.accept()
-                }
-            }
         }
     }
 }

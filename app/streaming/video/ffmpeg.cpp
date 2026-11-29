@@ -289,6 +289,18 @@ void FFmpegVideoDecoder::reset()
     delete m_Pacer;
     m_Pacer = nullptr;
 
+    if (m_CurrentTestMode != TestMode::TestFrameOnly && m_BackendRenderer && m_FrontendRenderer) {
+        Session::get()->setLatencyRenderers(m_FrontendRenderer->getRendererName(),
+                                           m_BackendRenderer->getRendererName());
+        // Include the final partial window after the render thread has stopped.
+        if (m_ActiveWndVideoStats.measurementStartUs) {
+            addVideoStats(m_ActiveWndVideoStats, m_GlobalVideoStats);
+            SDL_zero(m_ActiveWndVideoStats);
+        }
+    }
+    m_ProbeLatencyStats.reset();
+    m_LatencyStats = &m_ProbeLatencyStats;
+
     // This must be called after deleting Pacer because it
     // may be holding AVFrames to free in its destructor.
     // However, it must be called before deleting the IFFmpegRenderer
@@ -497,6 +509,7 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
     m_StreamFps = params->frameRate;
     m_VideoFormat = params->videoFormat;
     m_CurrentTestMode = testMode;
+    m_LatencyStats = testMode != TestMode::TestFrameOnly ? &Session::get()->latencyStats() : &m_ProbeLatencyStats;
 
     m_VideoDecoderCtx = avcodec_alloc_context3(decoder);
     if (!m_VideoDecoderCtx) {
@@ -718,7 +731,7 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
             m_NeedsSpsFixup = false;
         }
 
-        m_Pacer = new Pacer(m_FrontendRenderer, &m_ActiveWndVideoStats);
+        m_Pacer = new Pacer(m_FrontendRenderer, &m_ActiveWndVideoStats, m_LatencyStats);
         if (!m_Pacer->initialize(params->window, params->frameRate,
                                  params->enableFramePacing || (params->enableVsync && (m_FrontendRenderer->getRendererAttributes() & RENDERER_ATTRIBUTE_FORCE_PACING)))) {
             return false;
@@ -2046,7 +2059,9 @@ void FFmpegVideoDecoder::decoderThreadProc()
                         // Count time in avcodec_send_packet() and avcodec_receive_frame()
                         // as time spent decoding. Also count time spent in the decode unit
                         // queue because that's directly caused by decoder latency.
-                        m_ActiveWndVideoStats.totalDecodeTimeUs += (LiGetMicroseconds() - du.enqueueTimeUs);
+                        const uint64_t decodeTimeUs = LiGetMicroseconds() - du.enqueueTimeUs;
+                        m_ActiveWndVideoStats.totalDecodeTimeUs += decodeTimeUs;
+                        m_LatencyStats->decoded(decodeTimeUs);
 
                         // Store the presentation time (90 kHz timebase)
                         frame->pts = (int64_t)du.rtpTimestamp;
@@ -2121,6 +2136,10 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
         return DR_NEED_IDR;
     }
 
+    const unsigned lostFrames = m_LastFrameNumber ? du->frameNumber - (m_LastFrameNumber + 1) : 0;
+    m_LatencyStats->received(du->enqueueTimeUs - du->receiveTimeUs,
+                            du->frameHostProcessingLatency, lostFrames);
+
     if (!m_LastFrameNumber) {
         m_ActiveWndVideoStats.measurementStartUs = LiGetMicroseconds();
         m_LastFrameNumber = du->frameNumber;
@@ -2136,6 +2155,8 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
 
     // Flip stats windows roughly every second
     if (LiGetMicroseconds() > m_ActiveWndVideoStats.measurementStartUs + 1000000) {
+        uint32_t rtt = 0, variance = 0;
+        if (LiGetEstimatedRttInfo(&rtt, &variance)) m_LatencyStats->networkRtt(rtt, variance);
         // Update overlay stats if it's enabled
         if (Session::get()->getOverlayManager().isOverlayEnabled(Overlay::OverlayDebug)) {
             VIDEO_STATS lastTwoWndStats = {};

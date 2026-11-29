@@ -590,10 +590,13 @@ public:
     {
         connect(this, &PendingPairingTask::pairingCompleted,
                 computerManager, &ComputerManager::pairingCompleted);
+        connect(this, &PendingPairingTask::pairingResult,
+                computerManager, &ComputerManager::pairingResult);
     }
 
 signals:
     void pairingCompleted(NvComputer* computer, QString error);
+    void pairingResult(NvComputer* computer, int result);
 
 private:
     void run()
@@ -605,9 +608,11 @@ private:
            switch (result)
            {
            case NvPairingManager::PairState::PIN_WRONG:
+               emit pairingResult(m_Computer, ComputerManager::PR_PIN_WRONG);
                emit pairingCompleted(m_Computer, tr("The PIN from the PC didn't match. Please try again."));
                break;
            case NvPairingManager::PairState::FAILED:
+               emit pairingResult(m_Computer, ComputerManager::PR_FAILED);
                if (m_Computer->currentGameId != 0) {
                    emit pairingCompleted(m_Computer, tr("You cannot pair while a previous session is still running on the host PC. Quit any running games or reboot the host PC, then try pairing again."));
                }
@@ -616,18 +621,22 @@ private:
                }
                break;
            case NvPairingManager::PairState::ALREADY_IN_PROGRESS:
+               emit pairingResult(m_Computer, ComputerManager::PR_BUSY);
                emit pairingCompleted(m_Computer, tr("Another pairing attempt is already in progress."));
                break;
            case NvPairingManager::PairState::PAIRED:
                // Persist the newly pinned server certificate for this host
                m_ComputerManager->saveHost(m_Computer);
 
+               emit pairingResult(m_Computer, ComputerManager::PR_PAIRED);
                emit pairingCompleted(m_Computer, nullptr);
                break;
            }
         } catch (const GfeHttpResponseException& e) {
+            emit pairingResult(m_Computer, ComputerManager::PR_FAILED);
             emit pairingCompleted(m_Computer, tr("GeForce Experience returned error: %1").arg(e.toQString()));
         } catch (const QtNetworkReplyException& e) {
+            emit pairingResult(m_Computer, ComputerManager::PR_FAILED);
             emit pairingCompleted(m_Computer, e.toQString());
         }
     }
@@ -730,18 +739,19 @@ void ComputerManager::stopPollingAsync()
     }
 }
 
-void ComputerManager::addNewHostManually(QString address)
+void ComputerManager::addNewHostManually(QString address, QString requestId)
 {
     QUrl url = QUrl::fromUserInput("moonlight://" + address);
     if (url.isValid() && !url.host().isEmpty() && url.scheme() == "moonlight") {
         // If there wasn't a port specified, use the default
-        addNewHost(NvAddress(url.host(), url.port(DEFAULT_HTTP_PORT)), false);
+        addNewHost(NvAddress(url.host(), url.port(DEFAULT_HTTP_PORT)), false, QString(), NvAddress(), requestId);
     }
     else if (QHostAddress(address).protocol() == QAbstractSocket::IPv6Protocol) {
         // The user specified an IPv6 literal without URL escaping, so use the default port
-        addNewHost(NvAddress(address, DEFAULT_HTTP_PORT), false);
+        addNewHost(NvAddress(address, DEFAULT_HTTP_PORT), false, QString(), NvAddress(), requestId);
     }
     else {
+        emit manualAddResult(address, QString(), AR_INVALID, false, requestId);
         emit computerAddCompleted(false, false);
     }
 }
@@ -751,16 +761,19 @@ class PendingAddTask : public QObject, public QRunnable
     Q_OBJECT
 
 public:
-    PendingAddTask(ComputerManager* computerManager, QString name, NvAddress address, NvAddress mdnsIpv6Address, bool mdns)
+    PendingAddTask(ComputerManager* computerManager, QString name, NvAddress address, NvAddress mdnsIpv6Address, bool mdns, QString requestId)
         : m_ComputerManager(computerManager),
           m_Name(name),
           m_Address(address),
           m_MdnsIpv6Address(mdnsIpv6Address),
           m_Mdns(mdns),
+          m_RequestId(requestId),
           m_AboutToQuit(false)
     {
         connect(this, &PendingAddTask::computerAddCompleted,
                 computerManager, &ComputerManager::computerAddCompleted);
+        connect(this, &PendingAddTask::manualAddResult,
+                computerManager, &ComputerManager::manualAddResult);
         connect(this, &PendingAddTask::computerStateChanged,
                 computerManager, &ComputerManager::handleComputerStateChanged);
         connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit,
@@ -769,6 +782,8 @@ public:
 
 signals:
     void computerAddCompleted(QVariant success, QVariant detectedPortBlocking);
+
+    void manualAddResult(QString address, QString uuid, int result, bool detectedPortBlocking, QString requestId);
 
     void computerStateChanged(NvComputer* computer);
 
@@ -808,6 +823,19 @@ private:
             }
             return serverInfo;
         } catch (...) {
+            int addResult = ComputerManager::AR_NO_RESPONSE;
+            try {
+                throw;
+            } catch (const QtNetworkReplyException& e) {
+                if (e.getError() == QNetworkReply::HostNotFoundError) {
+                    addResult = ComputerManager::AR_NOT_FOUND;
+                }
+                else if (e.getError() == QNetworkReply::ServiceUnavailableError) {
+                    addResult = ComputerManager::AR_SERVICE_DOWN;
+                }
+            } catch (...) {
+            }
+
             if (!m_Mdns) {
                 unsigned int portTestResult;
 
@@ -821,7 +849,9 @@ private:
                     portTestResult = 0;
                 }
 
-                emit computerAddCompleted(false, portTestResult != 0 && portTestResult != ML_TEST_RESULT_INCONCLUSIVE);
+                const bool portBlocking = portTestResult != 0 && portTestResult != ML_TEST_RESULT_INCONCLUSIVE;
+                emit manualAddResult(m_Address.address(), QString(), addResult, portBlocking, m_RequestId);
+                emit computerAddCompleted(false, portBlocking);
             }
             return QString();
         }
@@ -948,6 +978,7 @@ private:
 
                 // For non-mDNS clients, let them know it succeeded
                 if (!m_Mdns) {
+                    emit manualAddResult(m_Address.address(), existingComputer->uuid, ComputerManager::AR_OK, false, m_RequestId);
                     emit computerAddCompleted(true, false);
                 }
 
@@ -982,6 +1013,7 @@ private:
 
                 // For non-mDNS clients, let them know it succeeded
                 if (!m_Mdns) {
+                    emit manualAddResult(m_Address.address(), newComputer->uuid, ComputerManager::AR_OK, false, m_RequestId);
                     emit computerAddCompleted(true, false);
                 }
 
@@ -996,14 +1028,15 @@ private:
     NvAddress m_Address;
     NvAddress m_MdnsIpv6Address;
     bool m_Mdns;
+    QString m_RequestId;
     bool m_AboutToQuit;
 };
 
-void ComputerManager::addNewHost(NvAddress address, bool mdns, QString name, NvAddress mdnsIpv6Address)
+void ComputerManager::addNewHost(NvAddress address, bool mdns, QString name, NvAddress mdnsIpv6Address, QString requestId)
 {
     // Punt to a worker thread to avoid stalling the
     // UI while waiting for serverinfo query to complete
-    PendingAddTask* addTask = new PendingAddTask(this, name, address, mdnsIpv6Address, mdns);
+    PendingAddTask* addTask = new PendingAddTask(this, name, address, mdnsIpv6Address, mdns, requestId);
     QThreadPool::globalInstance()->start(addTask);
 }
 

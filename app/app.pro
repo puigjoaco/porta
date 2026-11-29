@@ -1,11 +1,12 @@
 QT += core quick network quickcontrols2 svg
+linux: QT += dbus
 CONFIG += c++17
 
 unix:!macx {
-    TARGET = moonlight
+    TARGET = porta
 } else {
     # On macOS, this is the name displayed in the global menu bar
-    TARGET = Moonlight
+    TARGET = Porta
 }
 
 include(../globaldefs.pri)
@@ -203,6 +204,7 @@ SOURCES += \
     settings/mappingmanager.cpp \
     gui/sdlgamepadkeynavigation.cpp \
     streaming/video/overlaymanager.cpp \
+    streaming/video/portaoverlay.cpp \
     backend/systemproperties.cpp \
     wm.cpp
 
@@ -241,7 +243,13 @@ HEADERS += \
     settings/mappingmanager.h \
     gui/sdlgamepadkeynavigation.h \
     streaming/video/overlaymanager.h \
+    streaming/video/portaoverlay.h \
     backend/systemproperties.h
+
+linux {
+    SOURCES += streaming/input/desktopgestures.cpp
+    HEADERS += streaming/input/desktopgestures.h streaming/input/swiperecognizer.h
+}
 
 # Platform-specific renderers and decoders
 ffmpeg {
@@ -533,16 +541,22 @@ unix:!macx: {
 
     target.path = $$PREFIX/$$BINDIR/
 
-    desktop.files = deploy/linux/com.moonlight_stream.Moonlight.desktop
+    desktop.files = deploy/linux/app.porta.desktop
     desktop.path = $$PREFIX/$$DATADIR/applications/
 
-    icons.files = res/moonlight.svg
-    icons.path = $$PREFIX/$$DATADIR/icons/hicolor/scalable/apps/
+    # PNG icons: QtSvg-based icon loaders do not apply the logo's clip path.
+    icon32.files = deploy/linux/icons/32/app.porta.png
+    icon32.path = $$PREFIX/$$DATADIR/icons/hicolor/32x32/apps/
+    icon64.files = deploy/linux/icons/64/app.porta.png
+    icon64.path = $$PREFIX/$$DATADIR/icons/hicolor/64x64/apps/
+    icon128.files = deploy/linux/icons/128/app.porta.png
+    icon128.path = $$PREFIX/$$DATADIR/icons/hicolor/128x128/apps/
+    icon256.files = deploy/linux/icons/256/app.porta.png
+    icon256.path = $$PREFIX/$$DATADIR/icons/hicolor/256x256/apps/
+    icons = icon32 icon64 icon128 icon256
 
-    appstream.files = deploy/linux/com.moonlight_stream.Moonlight.appdata.xml
-    appstream.path = $$PREFIX/$$DATADIR/metainfo/
-
-    INSTALLS += target desktop icons appstream
+    # Store metadata will be supplied when Porta has its own release location.
+    INSTALLS += target desktop $$icons
 }
 win32 {
     RC_ICONS = moonlight.ico

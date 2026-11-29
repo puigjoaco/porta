@@ -13,6 +13,26 @@
         <file>res/arrow_left.svg</file>
         <file>res/question_mark.svg</file>
         <file>res/moonlight.svg</file>
+        <file>res/porta/Inter.ttf</file>
+        <file>res/porta/logo_light.png</file>
+        <file>res/porta/logo_dark.png</file>
+        <file>res/porta/arch.svg</file>
+        <file>res/porta/wordmark.svg</file>
+        <file>res/porta/desktop.svg</file>
+        <file>res/porta/add.svg</file>
+        <file>res/porta/more.svg</file>
+        <file>res/porta/power.svg</file>
+        <file>res/porta/settings.svg</file>
+        <file>res/porta/link_off.svg</file>
+        <file>res/porta/back.svg</file>
+        <file>res/porta/chevron_down.svg</file>
+        <file>res/porta/chevron_right.svg</file>
+        <file>res/porta/check.svg</file>
+        <file>res/porta/error.svg</file>
+        <file>res/porta/apps.svg</file>
+        <file>res/porta/swipe_up.svg</file>
+        <file>res/porta/swipe_down.svg</file>
+        <file>res/porta/keyboard.svg</file>
         <file>res/update.svg</file>
         <file>res/baseline-help_outline-24px.svg</file>
         <file>res/baseline-error_outline-24px.svg</file>

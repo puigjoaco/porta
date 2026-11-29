@@ -1,42 +1,183 @@
-import QtQuick 2.0
-import QtQuick.Controls 2.2
-import QtQuick.Window 2.2
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Window
 
+import ComputerModel 1.0
 import SdlGamepadKeyNavigation 1.0
 import Session 1.0
 import SystemProperties 1.0
+import PortaTheme 1.0
 
-Item {
+// Runs a streaming session behind the "Conectando" portal page. Cancel
+// interrupts the attempt; failures replace the page content in place.
+PortalPage {
+    id: segue
+
     property Session session
     property string appName
-    property string stageText : isResume ? qsTr("Resuming %1...").arg(appName) :
-                                           qsTr("Starting %1...").arg(appName)
+    property string computerName: appName
+    property int computerIndex: -1
+    property ComputerModel computerModel: null
+    property string computerUuid: ""
+
+    Component.onCompleted: {
+        var data = rowData()
+        if (computerUuid === "" && data) computerUuid = data.uuid
+    }
+
+    function currentComputerIndex() {
+        return computerModel && computerUuid !== "" ? computerModel.indexOfUuid(computerUuid) : computerIndex
+    }
+    // Returns a new page that retries this launch (null hides Retry).
+    property var retryFactory: null
     property bool isResume : false
     property bool quitAfter : false
 
+    // Upstream stage text is kept for the log and the accessible description.
+    property string stageText: ""
+    property bool cancelling: false
+    property bool quitAfterCancel: false
+    property bool sessionRunning: false
+    property bool streamStarted: false
+    property var failureKind: 0
+    property string failureDetail: ""
+    property string launchErrorText: ""
+    property bool showingFailure: false
+    property string warningText: ""
+
+    readonly property bool hideHeader: true
+    objectName: computerName
+
+    Accessible.description: stageText
+
+    lit: !showingFailure
+    title: showingFailure ? Porta.failureText(failureKind, computerName, failureDetail).title : computerName
+    detail: showingFailure ? Porta.failureText(failureKind, computerName, failureDetail).detail : warningText
+    status: showingFailure ? "" : (cancelling ? qsTr("Cancelling…") : qsTr("Connecting"))
+    primaryText: {
+        if (!showingFailure) return ""
+        if (failureKind === Session.FK_REVOKED) return computerModel ? qsTr("Pair again") : ""
+        if (failureKind === Session.FK_NO_RESPONSE && rowWakeable()) return qsTr("Turn on")
+        return retryFactory ? qsTr("Retry") : ""
+    }
+    secondaryText: showingFailure ? qsTr("Back") : (cancelling ? "" : qsTr("Cancel"))
+
+    function rowData() {
+        var home = window.homeView()
+        var index = currentComputerIndex()
+        return home && home.dataAt && index >= 0 ? home.dataAt(index) : null
+    }
+    function rowWakeable() {
+        var data = rowData()
+        return !!(computerModel && data && data.wakeable)
+    }
+
+    onPrimaryClicked: {
+        var index = currentComputerIndex()
+        if (index < 0) { leaveAfterFailure(); return }
+        if (failureKind === Session.FK_REVOKED) {
+            var data = rowData()
+            var pairing = Qt.createComponent("PairingView.qml")
+            stackView.replace(segue, pairing.createObject(stackView, {
+                "computerIndex": index, "computerName": computerName,
+                "computerUuid": data ? data.uuid : "", "computerModel": computerModel
+            }))
+        }
+        else if (failureKind === Session.FK_NO_RESPONSE && rowWakeable()) {
+            computerModel.wakeComputer(index)
+            stackView.pop()
+        }
+        else if (retryFactory) {
+            stackView.replace(segue, retryFactory(index), StackView.Immediate)
+        }
+    }
+    onSecondaryClicked: {
+        if (showingFailure) {
+            leaveAfterFailure()
+        }
+        else {
+            cancel()
+        }
+    }
+
+    function handleBack() {
+        if (showingFailure) leaveAfterFailure()
+        else cancel()
+    }
+
+    function leaveAfterFailure() {
+        if (quitAfter) {
+            Qt.quit()
+        }
+        else {
+            stackView.pop()
+        }
+    }
+
+    function cancel() {
+        if (cancelling || showingFailure) {
+            return
+        }
+        cancelling = true
+        startSessionTimer.stop()
+        if (sessionRunning) {
+            // Interrupts the attempt; sessionFinished() follows.
+            session.interrupt()
+        }
+        else {
+            if (session) session.discard()
+            finishCancel()
+        }
+    }
+
+    function finishCancel() {
+        SdlGamepadKeyNavigation.enable()
+        window.visible = true
+        if (quitAfterCancel || quitAfter) {
+            Qt.quit()
+        }
+        else {
+            stackView.pop()
+        }
+    }
+
+    // Closing the window while connecting cancels first, then quits.
+    function cancelAndQuit() {
+        if (showingFailure) {
+            return false
+        }
+        quitAfterCancel = true
+        cancel()
+        return true
+    }
+
     function stageStarting(stage)
     {
-        // Update the spinner text
         stageText = qsTr("Starting %1...").arg(stage)
     }
 
     function stageFailed(stage, errorCode, failingPorts)
     {
-        // Display the error dialog after Session::exec() returns
-        streamSegueErrorDialog.text = qsTr("Starting %1 failed: Error %2").arg(stage).arg(errorCode)
+        launchErrorText = qsTr("Starting %1 failed: Error %2").arg(stage).arg(errorCode)
+    }
 
-        if (failingPorts) {
-            streamSegueErrorDialog.text += "\n\n" + qsTr("Check your firewall and port forwarding rules for port(s): %1").arg(failingPorts)
+    function launchFailure(kind, detail)
+    {
+        // Keep the first, most specific cause.
+        if (failureKind === 0 || failureKind === Session.FK_OTHER) {
+            failureKind = kind
+            failureDetail = detail
         }
     }
 
     function connectionStarted()
     {
-        // Hide the UI contents so the user doesn't
-        // see them briefly when we pop off the StackView
-        stageSpinner.visible = false
-        stageLabel.visible = false
-        hintText.visible = false
+        if (cancelling) {
+            // The connection came up after Cancel; tear it down.
+            session.interrupt()
+            return
+        }
+        streamStarted = true
 
         // Hide the window now that streaming has begun
         window.visible = false
@@ -44,8 +185,7 @@ Item {
 
     function displayLaunchError(text)
     {
-        // Display the error dialog after Session::exec() returns
-        streamSegueErrorDialog.text = text
+        launchErrorText = text
         console.error(text)
     }
 
@@ -53,7 +193,9 @@ Item {
     {
         // Avoid the push transition animation
         var component = Qt.createComponent("QuitSegue.qml")
-        stackView.replace(stackView.currentItem, component.createObject(stackView, {"appName": appName}), StackView.Immediate)
+        stackView.replace(stackView.currentItem, component.createObject(stackView, {
+            "appName": appName, "computerName": computerName
+        }), StackView.Immediate)
 
         // Show the Qt window again to show quit segue
         window.visible = true
@@ -61,35 +203,42 @@ Item {
 
     function sessionFinished(portTestResult)
     {
-        if (portTestResult !== 0 && portTestResult !== -1 && streamSegueErrorDialog.text) {
-            streamSegueErrorDialog.text += "\n\n" + qsTr("This PC's Internet connection is blocking Moonlight. Streaming over the Internet may not work while connected to this network.")
-        }
+        sessionRunning = false
 
         // Re-enable GUI gamepad usage now
         SdlGamepadKeyNavigation.enable()
 
-        // Pop the StreamSegue off the stack if this is a GUI-based app launch
-        if (!quitAfter) {
-            stackView.pop()
+        if (cancelling) {
+            finishCancel()
+            return
         }
 
-        if (quitAfter && !streamSegueErrorDialog.text) {
-            // If this was a CLI launch without errors, exit now
-            Qt.quit()
-        }
-        else {
-            // Show the Qt window again after streaming
+        var failed = launchErrorText !== "" || failureKind !== 0
+        if (!failed) {
+            // Normal end (including the host app quitting): back to the list.
             window.visible = true
-
-            // Display any launch errors. We do this after
-            // the Qt UI is visible again to prevent losing
-            // focus on the dialog which would impact gamepad
-            // users.
-            if (streamSegueErrorDialog.text) {
-                streamSegueErrorDialog.quitAfter = quitAfter
-                streamSegueErrorDialog.open()
+            if (quitAfter) {
+                Qt.quit()
             }
+            else {
+                stackView.pop()
+            }
+            return
         }
+
+        if (failureKind === 0) {
+            failureKind = Session.FK_OTHER
+            failureDetail = launchErrorText
+        }
+        if (portTestResult !== 0 && portTestResult !== -1 && failureKind === Session.FK_OTHER) {
+            failureDetail += (failureDetail ? "\n\n" : "") +
+                    qsTr("This network seems to be blocking Porta. Streaming over the Internet may not work while connected to it.")
+        }
+
+        // Show the window again with the failure in place.
+        window.visible = true
+        showingFailure = true
+        focusDefault()
     }
 
     function sessionReadyForDeletion()
@@ -101,20 +250,29 @@ Item {
     }
 
     StackView.onDeactivating: {
-        // Show the toolbar again when popped off the stack
-        toolBar.visible = true
-
         // Re-enable GUI gamepad usage now
         SdlGamepadKeyNavigation.enable()
     }
 
+    property bool activatedOnce: false
     StackView.onActivated: {
-        // Hide the toolbar before we start loading
-        toolBar.visible = false
+        focusDefault()
+        if (activatedOnce) {
+            return
+        }
+        activatedOnce = true
+
+        if (!session) {
+            // No session could be created (e.g. the app vanished).
+            launchErrorText = qsTr("The app could not be started.")
+            sessionFinished(0)
+            return
+        }
 
         // Hook up our signals
         session.stageStarting.connect(stageStarting)
         session.stageFailed.connect(stageFailed)
+        session.launchFailure.connect(launchFailure)
         session.connectionStarted.connect(connectionStarted)
         session.displayLaunchError.connect(displayLaunchError)
         session.quitStarting.connect(quitStarting)
@@ -132,12 +290,17 @@ Item {
     Timer {
         id: startSessionTimer
         onTriggered: {
+            if (segue.cancelling) {
+                return
+            }
+
             // Garbage collect QML stuff before we start streaming,
             // since we'll probably be streaming for a while and we
             // won't be able to GC during the stream.
             gc()
 
             // Run the streaming session to completion
+            segue.sessionRunning = true
             session.start()
         }
     }
@@ -148,12 +311,10 @@ Item {
         asynchronous: true
 
         onLoaded: {
-            // Set the hint text. We do this here rather than
-            // in the hintText control itself to synchronize
-            // with Session.exec() which requires no concurrent
-            // gamepad usage.
-            hintText.text = qsTr("Tip:") + " " + qsTr("Press %1 to disconnect your session").arg(SdlGamepadKeyNavigation.getConnectedGamepads() > 0 ?
-                                                  qsTr("Start+Select+L1+R1") : qsTr("Ctrl+Alt+Shift+Q"))
+            if (segue.cancelling) {
+                segue.finishCancel()
+                return
+            }
 
             // Stop GUI gamepad usage now
             SdlGamepadKeyNavigation.disable()
@@ -165,70 +326,20 @@ Item {
                 return;
             }
 
-            // This spinner is shown only after session.initialize() has completed
-            // to prevent active animations from running during decoder probing,
-            // which causes re-entrant event loop livelocks with libdecor-gtk.
-            stageSpinner.visible = true
-
-            // Don't wait unless we have toasts to display
+            // Launch warnings show under the title for a moment before starting.
             startSessionTimer.interval = 0
-
-            // Display the toasts together in a vertical centered arrangement
-            var yOffset = 0
-            for (var i = 0; i < session.launchWarnings.length; i++) {
-                var text = session.launchWarnings[i]
-                console.warn(text)
-
-                // Show the tooltip for 3 seconds
-                var toast = Qt.createQmlObject('import QtQuick.Controls 2.2; ToolTip {}', parent, '')
-                toast.timeout = 3000
-                toast.text = text
-                toast.y += yOffset
-                toast.visible = true
-
-                // Offset the next toast below the previous one
-                yOffset = toast.y + toast.padding + toast.height
-
-                // Allow an extra 500 ms for the tooltip's fade-out animation to finish
-                startSessionTimer.interval = toast.timeout + 500;
+            if (session.launchWarnings.length > 0) {
+                for (var i = 0; i < session.launchWarnings.length; i++) {
+                    console.warn(session.launchWarnings[i])
+                }
+                segue.warningText = session.launchWarnings.join("\n")
+                startSessionTimer.interval = 3000
             }
 
-            // Start the timer to wait for toasts (or start the session immediately)
+            // Start the timer to wait for warnings (or start the session immediately)
             startSessionTimer.start()
         }
 
         sourceComponent: Item {}
-    }
-
-    Row {
-        anchors.centerIn: parent
-        spacing: 5
-
-        BusyIndicator {
-            id: stageSpinner
-            running: visible
-            visible: false
-        }
-
-        Label {
-            id: stageLabel
-            height: stageSpinner.height
-            text: stageText
-            font.pointSize: 20
-            verticalAlignment: Text.AlignVCenter
-
-            wrapMode: Text.Wrap
-        }
-    }
-
-    Label {
-        id: hintText
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: 50
-        anchors.horizontalCenter: parent.horizontalCenter
-        font.pointSize: 18
-        verticalAlignment: Text.AlignVCenter
-
-        wrapMode: Text.Wrap
     }
 }

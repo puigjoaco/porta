@@ -1,3 +1,38 @@
+# Porta for Linux
+
+Porta is a desktop-focused fork of [Moonlight Qt](https://github.com/moonlight-stream/moonlight-qt), based on upstream `a85f933e` (6.2.0). Upstream authors retain their copyrights; this fork remains GPLv3 or later. See [LICENSE](LICENSE).
+
+Porta opens on the list of PCs. Clicking an online paired PC opens its `Desktop` app (case insensitive); that is the only way a stream starts, unless the user picks a PC under **Settings › When Porta opens** (off by default; if that PC is offline the list shows instead). The PC menu still offers **Applications**. Clicking an offline PC with a known MAC address only wakes it; the user connects once it is online. After pairing, Porta returns to the list.
+
+The UI follows the system light/dark scheme and locale; Spanish ships as a translation. It uses the Inter typeface (SIL Open Font License 1.1, see `app/res/porta/OFL.txt`) and Material Symbols icons (Apache License 2.0).
+
+Defaults use the primary display’s native pixel size and refresh rate, approximately 80 Mbps for 2880×1800 at 120 Hz, automatic hardware AV1/HEVC negotiation, no V-Sync or frame pacing, absolute mouse input, fullscreen system-key capture, and audio on the client. Settings override these defaults. LAN is tried before the last active/remote addresses; unreachable LAN connections fall back to the saved remote/manual address.
+
+On Linux, first launch copies an existing Moonlight configuration into `~/.config/Porta/Porta.conf`, retaining pairing and host records. The original is preserved. The migrated client starts with Porta’s desktop streaming defaults; subsequent settings changes are retained.
+
+While streaming under KDE, three-finger touchpad swipes down minimize the stream and up restore fullscreen. Porta reads accessible evdev touchpads without grabbing them and uses KWin’s session D-Bus scripting API to activate only its own streaming window. The reader stops when streaming ends. Membership in the input group/access to the touchpad and KWin scripting are required; no privileges are requested at runtime. KWin may also process the same gesture. Ctrl+Alt+Shift+Q disconnects normally. In the first sessions a short hint shows these controls; it retires after the user has minimized and returned once.
+
+Build out of tree with Qt 6, SDL2/SDL2_ttf, FFmpeg, OpenSSL, Opus, VAAPI, EGL, DRM, and Wayland development packages:
+
+```sh
+mkdir -p build
+cd build
+qmake6 /path/to/moonlight-qt/moonlight-qt.pro CONFIG+=release CONFIG+=disable-libplacebo
+make -j8
+# Result: app/porta
+```
+
+The Linux desktop entry uses app ID `app.porta`. In a Wayland session, run with `QT_QPA_PLATFORM=wayland` to select native Wayland; SDL follows Qt’s video platform. The VAAPI/EGL renderer provides hardware decoding without a frame-pacing queue. Fork updates are distributed separately; the upstream binary update prompt is disabled.
+
+The gesture recognizer can be tested without a desktop:
+
+```sh
+g++ -std=c++17 tests/desktopgestures_test.cpp -o /tmp/porta-gesture-test
+/tmp/porta-gesture-test
+```
+
+---
+
 # Moonlight PC
 
 [Moonlight PC](https://moonlight-stream.org) is an open source PC client for NVIDIA GameStream and [Sunshine](https://github.com/LizardByte/Sunshine).

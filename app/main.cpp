@@ -4,6 +4,7 @@
 #include <QQmlContext>
 #include <QIcon>
 #include <QQuickStyle>
+#include <QFontDatabase>
 #include <QMutex>
 #include <QtDebug>
 #include <QNetworkProxyFactory>
@@ -432,9 +433,10 @@ int main(int argc, char *argv[])
     // Set these here to allow us to use the default QSettings constructor.
     // These also ensure that our cache directory is named correctly. As such,
     // it is critical that these be called before Path::initialize().
-    QCoreApplication::setOrganizationName("Moonlight Game Streaming Project");
-    QCoreApplication::setOrganizationDomain("moonlight-stream.com");
-    QCoreApplication::setApplicationName("Moonlight");
+    QCoreApplication::setOrganizationName("Porta");
+    QCoreApplication::setOrganizationDomain("app.porta");
+    QCoreApplication::setApplicationName("Porta");
+    QGuiApplication::setApplicationDisplayName("Porta");
 
     if (QFile(QDir::currentPath() + "/portable.dat").exists()) {
         QSettings::setDefaultFormat(QSettings::IniFormat);
@@ -445,6 +447,33 @@ int main(int argc, char *argv[])
         Path::initialize(true);
     }
     else {
+        // Copy the upstream configuration once, retaining the pairing identity and
+        // host records. Never modify or remove the original Moonlight settings.
+#ifdef Q_OS_LINUX
+        QSettings destination;
+        QSettings source(QSettings::NativeFormat, QSettings::UserScope,
+                         "Moonlight Game Streaming Project", "Moonlight");
+        if (!QFile::exists(destination.fileName()) && QFile::exists(source.fileName())) {
+            QDir().mkpath(QFileInfo(destination.fileName()).absolutePath());
+            if (!QFile::copy(source.fileName(), destination.fileName())) {
+                qFatal("Unable to migrate the existing pairing configuration to Porta");
+            }
+            // The new client starts with its desktop profile; later user choices
+            // are preserved. This does not touch identity or host/pairing records.
+            destination.sync();
+            QSettings migrated;
+            for (const auto* key : {"width", "height", "fps", "bitrate", "vsync",
+                                   "framepacing", "gameopts", "hostaudio", "mouseacceleration",
+                                   "capturesyskeys", "keepawake", "videocfg", "videodec",
+                                   "windowmode", "fullscreen", "language", "autoadjustbitrate"}) {
+                migrated.remove(QLatin1String(key));
+            }
+            migrated.sync();
+            if (migrated.status() != QSettings::NoError) {
+                qFatal("Unable to save the migrated Porta configuration");
+            }
+        }
+#endif
         // Initialize paths for standard installation
         Path::initialize(false);
     }
@@ -728,8 +757,8 @@ int main(int argc, char *argv[])
     // Set our app name for SDL to use with PulseAudio and PipeWire. This matches what we
     // provide as our app name to libsoundio too. On SDL 2.0.18+, SDL_APP_NAME is also used
     // for screensaver inhibitor reporting.
-    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_APP_NAME, "Moonlight");
-    SDL_SetHint(SDL_HINT_APP_NAME, "Moonlight");
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_APP_NAME, "Porta");
+    SDL_SetHint(SDL_HINT_APP_NAME, "Porta");
 
     // SDL will try to lock the mouse cursor on Wayland if it's not visible in order to
     // support applications that assume they can warp the cursor (which isn't possible
@@ -931,13 +960,13 @@ int main(int argc, char *argv[])
 #ifndef Q_OS_DARWIN
     // Set the window icon except on macOS where we want to keep the
     // modified macOS 11 style rounded corner icon.
-    app.setWindowIcon(QIcon(":/res/moonlight.svg"));
+    app.setWindowIcon(QIcon(":/res/porta/logo_light.png"));
 #endif
 
     // This is necessary to show our icon correctly on Wayland
-    app.setDesktopFileName("com.moonlight_stream.Moonlight");
-    qputenv("SDL_VIDEO_WAYLAND_WMCLASS", "com.moonlight_stream.Moonlight");
-    qputenv("SDL_VIDEO_X11_WMCLASS", "com.moonlight_stream.Moonlight");
+    app.setDesktopFileName("app.porta");
+    qputenv("SDL_VIDEO_WAYLAND_WMCLASS", "app.porta");
+    qputenv("SDL_VIDEO_X11_WMCLASS", "app.porta");
 
     // Register our C++ types for QML
     qmlRegisterType<ComputerModel>("ComputerModel", 1, 0, "ComputerModel");
@@ -975,22 +1004,44 @@ int main(int argc, char *argv[])
     // We require the Material theme
     QQuickStyle::setStyle("Material");
 
-    // Our icons are styled for a dark theme, so we do not allow the user to override this
-    qputenv("QT_QUICK_CONTROLS_MATERIAL_THEME", "Dark");
+    // Porta: the light/dark scheme follows the system (QML: Porta.dark). The
+    // Porta palette replaces the Material accent and primary colors.
+    // PORTA_COLOR_SCHEME=light|dark overrides the system for testing.
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    {
+        const QByteArray scheme = qgetenv("PORTA_COLOR_SCHEME").toLower();
+        if (scheme == "dark") {
+            QGuiApplication::styleHints()->setColorScheme(Qt::ColorScheme::Dark);
+        }
+        else if (scheme == "light") {
+            QGuiApplication::styleHints()->setColorScheme(Qt::ColorScheme::Light);
+        }
+    }
+#endif
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+    if (QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Unknown) {
+        qInfo() << "System color scheme unknown; Porta uses the light theme";
+    }
+    else {
+        qInfo() << "System color scheme:" << QGuiApplication::styleHints()->colorScheme();
+    }
+#endif
 
-    // These are defaults that we allow the user to override
-    if (!qEnvironmentVariableIsSet("QT_QUICK_CONTROLS_MATERIAL_ACCENT")) {
-        qputenv("QT_QUICK_CONTROLS_MATERIAL_ACCENT", "Purple");
+    // Porta: Inter is the UI typeface (SIL OFL 1.1, see res/porta/OFL.txt).
+    {
+        const int fontId = QFontDatabase::addApplicationFont(QStringLiteral(":/res/porta/Inter.ttf"));
+        const QStringList families = QFontDatabase::applicationFontFamilies(fontId);
+        if (!families.isEmpty()) {
+            QFont font(families.first());
+            font.setPixelSize(14);
+            QGuiApplication::setFont(font);
+        }
+        else {
+            qWarning() << "Unable to load the Porta typeface";
+        }
     }
-    if (!qEnvironmentVariableIsSet("QT_QUICK_CONTROLS_MATERIAL_VARIANT")) {
-        qputenv("QT_QUICK_CONTROLS_MATERIAL_VARIANT", "Dense");
-    }
-    if (!qEnvironmentVariableIsSet("QT_QUICK_CONTROLS_MATERIAL_PRIMARY")) {
-        // Qt 6.9 began to use a different shade of Material.Indigo when we use a dark theme
-        // (which is all the time). The new color looks washed out, so manually specify the
-        // old primary color unless the user overrides it themselves.
-        qputenv("QT_QUICK_CONTROLS_MATERIAL_PRIMARY", "#3F51B5");
-    }
+
+    qmlRegisterSingletonType(QUrl(QStringLiteral("qrc:/gui/PortaTokens.qml")), "PortaTheme", 1, 0, "Porta");
 
     QQmlApplicationEngine engine;
     QString initialView;

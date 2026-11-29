@@ -1,4 +1,6 @@
 #include "systemproperties.h"
+#include <QSettings>
+#include <QStandardPaths>
 #include "utils.h"
 
 #include <QGuiApplication>
@@ -47,6 +49,14 @@ private:
 SystemProperties::SystemProperties()
 {
     versionString = QString(VERSION_STR);
+
+    {
+        const QString kdeGlobals = QStandardPaths::locate(QStandardPaths::GenericConfigLocation,
+                                                          QStringLiteral("kdeglobals"));
+        colorSchemeOverride = qEnvironmentVariable("PORTA_COLOR_SCHEME").toLower();
+        reducedMotion = !kdeGlobals.isEmpty() &&
+                QSettings(kdeGlobals, QSettings::IniFormat).value(QStringLiteral("KDE/AnimationDurationFactor"), 1.0).toDouble() <= 0;
+    }
     hasDesktopEnvironment = WMUtils::isRunningDesktopEnvironment();
     isRunningWayland = WMUtils::isRunningWayland();
     isRunningXWayland = isRunningWayland && QGuiApplication::platformName() == "xcb";

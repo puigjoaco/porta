@@ -225,9 +225,9 @@ public:
 
     Q_INVOKABLE void stopPollingAsync();
 
-    Q_INVOKABLE void addNewHostManually(QString address);
+    Q_INVOKABLE void addNewHostManually(QString address, QString requestId = QString());
 
-    void addNewHost(NvAddress address, bool mdns, QString name = QString(), NvAddress mdnsIpv6Address = NvAddress());
+    void addNewHost(NvAddress address, bool mdns, QString name = QString(), NvAddress mdnsIpv6Address = NvAddress(), QString requestId = QString());
 
     QString generatePinString();
 
@@ -244,12 +244,24 @@ public:
 
     void clientSideAttributeUpdated(NvComputer* computer);
 
+    // Porta: pairing outcomes for the PIN page.
+    enum PairingResult { PR_PAIRED, PR_PIN_WRONG, PR_BUSY, PR_FAILED };
+    Q_ENUM(PairingResult)
+
+    // Porta: why a manual add finished (AR_OK on success).
+    enum AddResult { AR_OK, AR_NOT_FOUND, AR_NO_RESPONSE, AR_SERVICE_DOWN, AR_INVALID };
+    Q_ENUM(AddResult)
+
 signals:
     void computerStateChanged(NvComputer* computer);
 
     void pairingCompleted(NvComputer* computer, QString error);
 
+    void pairingResult(NvComputer* computer, int result);
+
     void computerAddCompleted(QVariant success, QVariant detectedPortBlocking);
+
+    void manualAddResult(QString address, QString uuid, int result, bool detectedPortBlocking, QString requestId);
 
     void quitAppCompleted(QVariant error);
 

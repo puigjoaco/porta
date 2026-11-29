@@ -2,6 +2,7 @@
 
 #include <QString>
 #include <QReadWriteLock>
+#include <QImage>
 
 #include "SDL_compat.h"
 #include <SDL_ttf.h>
@@ -11,6 +12,9 @@ namespace Overlay {
 enum OverlayType {
     OverlayDebug,
     OverlayStatusUpdate,
+    // Porta: top-anchored image overlay (slow-connection chip). Renderers
+    // place it like OverlayDebug; Porta images span the full window width.
+    OverlayNotice,
     OverlayMax
 };
 
@@ -38,6 +42,10 @@ public:
     int getOverlayFontSize(OverlayType type);
     SDL_Surface* getUpdatedOverlaySurface(OverlayType type);
 
+    // Porta: shows a pre-rendered image (straight-alpha ARGB32) as the overlay,
+    // or hides the overlay when the image is null.
+    void updateOverlayImage(OverlayType type, const QImage& image);
+
     void setOverlayRenderer(IOverlayRenderer* renderer);
 
 private:
@@ -55,6 +63,7 @@ private:
     } m_Overlays[OverlayMax];
     IOverlayRenderer* m_Renderer;
     QByteArray m_FontData;
+    QByteArray m_DebugFontData;
     QReadWriteLock m_OverlayRendererLock;
 };
 

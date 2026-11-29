@@ -1,6 +1,62 @@
 #include "computermodel.h"
 
 #include <QThreadPool>
+#include <QTimer>
+#include <QHostAddress>
+
+#include "settings/streamingpreferences.h"
+
+namespace {
+// Seconds a wake request may take before the row reverts (design: 90 s).
+constexpr int kWakeTimeoutMs = 90 * 1000;
+
+bool isTailscale(const QString& host)
+{
+    const QHostAddress address(host);
+    const QString name = host.endsWith('.') ? host.chopped(1) : host;
+    return address.isInSubnet(QHostAddress("100.64.0.0"), 10) ||
+           address.isInSubnet(QHostAddress("fd7a:115c:a1e0::"), 48) ||
+           name.endsWith(".ts.net", Qt::CaseInsensitive);
+}
+
+int routeFor(const NvComputer* computer)
+{
+    if (computer->state != NvComputer::CS_ONLINE || computer->activeAddress.isNull()) {
+        return ComputerModel::RouteUnknown;
+    }
+
+    const QHostAddress address(computer->activeAddress.address());
+    if (isTailscale(computer->activeAddress.address())) {
+        return ComputerModel::RouteTailscale;
+    }
+    if (computer->activeAddress == computer->localAddress ||
+            address.isInSubnet(QHostAddress("10.0.0.0"), 8) ||
+            address.isInSubnet(QHostAddress("172.16.0.0"), 12) ||
+            address.isInSubnet(QHostAddress("192.168.0.0"), 16) ||
+            address.isLinkLocal() || address.isUniqueLocalUnicast() || address.isLoopback()) {
+        return ComputerModel::RouteLan;
+    }
+    return ComputerModel::RouteInternet;
+}
+
+bool isLocalAddress(const NvAddress& address)
+{
+    const QHostAddress host(address.address());
+    return host.isInSubnet(QHostAddress("10.0.0.0"), 8) ||
+           host.isInSubnet(QHostAddress("172.16.0.0"), 12) ||
+           host.isInSubnet(QHostAddress("192.168.0.0"), 16) ||
+           host.isLinkLocal() || host.isUniqueLocalUnicast() || host.isLoopback();
+}
+
+QString addressText(const NvAddress& address)
+{
+    if (address.isNull()) {
+        return QString();
+    }
+    const bool tailscale = isTailscale(address.address());
+    return tailscale ? QObject::tr("%1 (Tailscale)").arg(address.address()) : address.address();
+}
+}
 
 ComputerModel::ComputerModel(QObject* object)
     : QAbstractListModel(object) {}
@@ -14,6 +70,70 @@ void ComputerModel::initialize(ComputerManager* computerManager)
             this, &ComputerModel::handlePairingCompleted);
 
     m_Computers = m_ComputerManager->getComputers();
+
+    connect(m_ComputerManager, &ComputerManager::pairingResult,
+            this, &ComputerModel::handlePairingResult);
+    refreshLastUsed();
+}
+
+int ComputerModel::indexOfUuid(QString uuid)
+{
+    for (int i = 0; i < m_Computers.count(); i++) {
+        QReadLocker lock(&m_Computers[i]->lock);
+        if (m_Computers[i]->uuid == uuid) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void ComputerModel::refreshLastUsed()
+{
+    m_LastUsed.clear();
+    for (NvComputer* computer : std::as_const(m_Computers)) {
+        QString uuid;
+        {
+            QReadLocker lock(&computer->lock);
+            uuid = computer->uuid;
+        }
+        m_LastUsed.insert(uuid, StreamingPreferences::hostLastUsed(uuid));
+    }
+    if (!m_Computers.isEmpty()) {
+        emit dataChanged(createIndex(0, 0), createIndex(m_Computers.count() - 1, 0), {LastUsedRole});
+    }
+}
+
+void ComputerModel::setWaking(const QString& uuid, bool waking)
+{
+    if (waking) {
+        // A new generation invalidates the timeout of an earlier request.
+        const quint64 generation = ++m_NextWakeGeneration;
+        m_WakeGeneration.insert(uuid, generation);
+        QTimer::singleShot(kWakeTimeoutMs, this, [this, uuid, generation]() {
+            if (m_WakeGeneration.value(uuid, 0) != generation) {
+                return;
+            }
+            const int index = indexOfUuid(uuid);
+            m_WakeGeneration.remove(uuid);
+            if (index >= 0) {
+                QString name;
+                {
+                    QReadLocker lock(&m_Computers[index]->lock);
+                    name = m_Computers[index]->name;
+                }
+                emit dataChanged(createIndex(index, 0), createIndex(index, 0));
+                emit wakeTimedOut(name);
+            }
+        });
+    }
+    else {
+        m_WakeGeneration.remove(uuid);
+    }
+
+    const int index = indexOfUuid(uuid);
+    if (index >= 0) {
+        emit dataChanged(createIndex(index, 0), createIndex(index, 0));
+    }
 }
 
 QVariant ComputerModel::data(const QModelIndex& index, int role) const
@@ -42,6 +162,40 @@ QVariant ComputerModel::data(const QModelIndex& index, int role) const
         return computer->state == NvComputer::CS_UNKNOWN;
     case ServerSupportedRole:
         return computer->isSupportedServerVersion;
+    case UuidRole:
+        return computer->uuid;
+    case RouteRole:
+        return routeFor(computer);
+    case LastUsedRole:
+        return m_LastUsed.value(computer->uuid, 0);
+    case WakingRole:
+        return computer->state != NvComputer::CS_ONLINE && m_WakeGeneration.contains(computer->uuid);
+    case RunningAppNameRole:
+        if (computer->state == NvComputer::CS_ONLINE && computer->currentGameId != 0) {
+            for (const NvApp& app : computer->appList) {
+                if (app.id == computer->currentGameId) {
+                    return app.name;
+                }
+            }
+        }
+        return QString();
+    case DetailsMapRole: {
+        QVariantMap details;
+        details["online"] = computer->state == NvComputer::CS_ONLINE;
+        details["route"] = routeFor(computer);
+        // A manually added address counts as local when it is on this network.
+        const bool manualIsLocal = !computer->manualAddress.isNull() && isLocalAddress(computer->manualAddress);
+        details["localAddress"] = addressText(!computer->localAddress.isNull() ? computer->localAddress
+                                              : (manualIsLocal ? computer->manualAddress : NvAddress()));
+        details["remoteAddress"] = addressText(!computer->remoteAddress.isNull() ? computer->remoteAddress
+                                               : (manualIsLocal ? NvAddress() : computer->manualAddress));
+        details["mac"] = computer->macAddress.isEmpty() ? QString() : QString(computer->macAddress.toHex(':')).toUpper();
+        details["paired"] = computer->pairState == NvComputer::PS_PAIRED;
+        details["server"] = computer->isNvidiaServerSoftware
+                ? QStringLiteral("GeForce Experience %1").arg(computer->gfeVersion)
+                : QStringLiteral("Sunshine");
+        return details;
+    }
     case DetailsRole: {
         QString state, pairState;
 
@@ -110,6 +264,12 @@ QHash<int, QByteArray> ComputerModel::roleNames() const
     names[StatusUnknownRole] = "statusUnknown";
     names[ServerSupportedRole] = "serverSupported";
     names[DetailsRole] = "details";
+    names[UuidRole] = "uuid";
+    names[RouteRole] = "route";
+    names[LastUsedRole] = "lastUsed";
+    names[WakingRole] = "waking";
+    names[DetailsMapRole] = "detailsMap";
+    names[RunningAppNameRole] = "runningAppName";
 
     return names;
 }
@@ -170,6 +330,13 @@ void ComputerModel::wakeComputer(int computerIndex)
 
     DeferredWakeHostTask* wakeTask = new DeferredWakeHostTask(m_Computers[computerIndex]);
     QThreadPool::globalInstance()->start(wakeTask);
+
+    QString uuid;
+    {
+        QReadLocker lock(&m_Computers[computerIndex]->lock);
+        uuid = m_Computers[computerIndex]->uuid;
+    }
+    setWaking(uuid, true);
 }
 
 void ComputerModel::renameComputer(int computerIndex, QString name)
@@ -225,8 +392,26 @@ void ComputerModel::handlePairingCompleted(NvComputer*, QString error)
     emit pairingCompleted(error.isEmpty() ? QVariant() : error);
 }
 
+void ComputerModel::handlePairingResult(NvComputer* computer, int result)
+{
+    QString uuid;
+    {
+        QReadLocker lock(&computer->lock);
+        uuid = computer->uuid;
+    }
+    emit pairingResult(uuid, result);
+}
+
 void ComputerModel::handleComputerStateChanged(NvComputer* computer)
 {
+    {
+        // A host that came online is no longer waking.
+        QReadLocker lock(&computer->lock);
+        if (computer->state == NvComputer::CS_ONLINE && m_WakeGeneration.contains(computer->uuid)) {
+            m_WakeGeneration.remove(computer->uuid);
+        }
+    }
+
     QVector<NvComputer*> newComputerList = m_ComputerManager->getComputers();
 
     // Reset the model if the structural layout of the list has changed
@@ -234,6 +419,7 @@ void ComputerModel::handleComputerStateChanged(NvComputer* computer)
         beginResetModel();
         m_Computers = newComputerList;
         endResetModel();
+        refreshLastUsed();
     }
     else {
         // Let the view know that this specific computer changed

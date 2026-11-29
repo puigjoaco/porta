@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QRect>
+#include <QSize>
 #include <QQmlEngine>
 
 class StreamingPreferences : public QObject
@@ -15,6 +16,26 @@ public:
     getDefaultBitrate(int width, int height, int fps, bool yuv444);
 
     Q_INVOKABLE void save();
+    void refreshAutomaticSettings();
+
+    // Porta: the display this client is shown on (physical pixels and refresh rate).
+    Q_INVOKABLE static QSize nativeResolution();
+    Q_INVOKABLE static int nativeRefreshRate();
+
+    // Porta: the default bitrate rounded to the values shown in Settings.
+    Q_INVOKABLE static int recommendedBitrate(int width, int height, int fps, bool yuv444);
+
+    // Porta: restores the recommended streaming settings. Host records,
+    // pairing identity, the startup host and hint counters are kept.
+    Q_INVOKABLE void resetToDefaults();
+
+    // Porta: per-host last-used time in ms since the epoch (0 = never).
+    static void recordHostUsed(const QString& uuid);
+    static qint64 hostLastUsed(const QString& uuid);
+
+    // Porta: in-stream gesture hint bookkeeping (persisted immediately).
+    void noteGestureHintShown();
+    void noteGestureRoundTrip();
 
     void reload();
 
@@ -157,6 +178,11 @@ public:
     Q_PROPERTY(bool keepAwake MEMBER keepAwake NOTIFY keepAwakeChanged)
     Q_PROPERTY(CaptureSysKeysMode captureSysKeysMode MEMBER captureSysKeysMode NOTIFY captureSysKeysModeChanged)
     Q_PROPERTY(Language language MEMBER language NOTIFY languageChanged);
+    Q_PROPERTY(bool autoResolution MEMBER autoResolution NOTIFY displayModeChanged)
+    Q_PROPERTY(bool autoFps MEMBER autoFps NOTIFY displayModeChanged)
+    Q_PROPERTY(bool desktopGestures MEMBER desktopGestures NOTIFY desktopGesturesChanged)
+    Q_PROPERTY(QString startupHost MEMBER startupHost NOTIFY startupHostChanged)
+    Q_PROPERTY(bool hasPaired MEMBER hasPaired NOTIFY hasPairedChanged)
 
     Q_INVOKABLE bool retranslate();
 
@@ -200,6 +226,13 @@ public:
     Language language;
     CaptureSysKeysMode captureSysKeysMode;
     RendererSelection rendererSelection;
+    bool autoResolution;
+    bool autoFps;
+    bool desktopGestures;
+    QString startupHost;
+    bool hasPaired;
+    int gestureHintShownCount;
+    bool gestureRoundTripDone;
 
 signals:
     void displayModeChanged();
@@ -238,6 +271,9 @@ signals:
     void keepAwakeChanged();
     void languageChanged();
     void rendererSelectionChanged();
+    void desktopGesturesChanged();
+    void startupHostChanged();
+    void hasPairedChanged();
 
 private:
     explicit StreamingPreferences(QQmlEngine *qmlEngine);

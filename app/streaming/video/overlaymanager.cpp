@@ -1,6 +1,8 @@
 #include "overlaymanager.h"
 #include "path.h"
 
+#include <QFile>
+
 using namespace Overlay;
 
 OverlayManager::OverlayManager() :
@@ -14,6 +16,16 @@ OverlayManager::OverlayManager() :
 
     m_Overlays[OverlayType::OverlayStatusUpdate].color = {0xCC, 0x00, 0x00, 0xFF};
     m_Overlays[OverlayType::OverlayStatusUpdate].fontSize = 36;
+
+    // Image-only overlay; the font settings are unused.
+    m_Overlays[OverlayType::OverlayNotice].color = {0xEC, 0xE7, 0xEF, 0xFF};
+    m_Overlays[OverlayType::OverlayNotice].fontSize = 20;
+
+    // Porta: the statistics overlay uses the app's typeface.
+    QFile interFont(QStringLiteral(":/res/porta/Inter.ttf"));
+    if (interFont.open(QIODevice::ReadOnly)) {
+        m_DebugFontData = interFont.readAll();
+    }
 
     // While TTF will usually not be initialized here, it is valid for that not to
     // be the case, since Session destruction is deferred and could overlap with
@@ -106,6 +118,35 @@ void OverlayManager::setOverlayState(OverlayType type, bool enabled)
     }
 }
 
+void OverlayManager::updateOverlayImage(OverlayType type, const QImage& image)
+{
+    SDL_Surface* surface = nullptr;
+    if (!image.isNull()) {
+        // SDL_PIXELFORMAT_ARGB8888 has the same memory layout as QImage::Format_ARGB32,
+        // which is also what SDL_ttf produces for the text overlays.
+        const QImage argb = image.convertToFormat(QImage::Format_ARGB32);
+        surface = SDL_CreateRGBSurfaceWithFormat(0, argb.width(), argb.height(), 32, SDL_PIXELFORMAT_ARGB8888);
+        if (surface == nullptr) {
+            return;
+        }
+        for (int y = 0; y < argb.height(); y++) {
+            memcpy((char*)surface->pixels + y * surface->pitch, argb.constScanLine(y), argb.width() * 4);
+        }
+    }
+
+    m_Overlays[type].enabled = surface != nullptr;
+    m_Overlays[type].text[0] = 0;
+
+    QReadLocker lock(&m_OverlayRendererLock);
+    SDL_Surface* oldSurface = (SDL_Surface*)SDL_AtomicSetPtr((void**)&m_Overlays[type].surface, surface);
+    if (m_Renderer != nullptr) {
+        m_Renderer->notifyOverlayUpdated(type);
+    }
+    if (oldSurface != nullptr) {
+        SDL_FreeSurface(oldSurface);
+    }
+}
+
 SDL_Color OverlayManager::getOverlayColor(OverlayType type)
 {
     return m_Overlays[type].color;
@@ -134,7 +175,8 @@ void OverlayManager::notifyOverlayUpdated(OverlayType type)
         }
 
         // m_FontData must stay around until the font is closed
-        m_Overlays[type].font = TTF_OpenFontRW(SDL_RWFromConstMem(m_FontData.constData(), m_FontData.size()),
+        const QByteArray& fontData = (type == OverlayDebug && !m_DebugFontData.isEmpty()) ? m_DebugFontData : m_FontData;
+        m_Overlays[type].font = TTF_OpenFontRW(SDL_RWFromConstMem(fontData.constData(), fontData.size()),
                                                1,
                                                m_Overlays[type].fontSize);
         if (m_Overlays[type].font == nullptr) {

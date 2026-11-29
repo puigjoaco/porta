@@ -1,5 +1,7 @@
-import QtQuick 2.0
-import QtQuick.Controls 2.2
+import QtQuick
+import QtQuick.Controls
+
+import PortaTheme 1.0
 
 import ComputerManager 1.0
 
@@ -36,7 +38,6 @@ Item {
 
     StackView.onActivated: {
         if (!launcher.isExecuted()) {
-            toolBar.visible = false
 
             launcher.searchingComputer.connect(onSearchingComputer)
             launcher.pairing.connect(onPairing)
@@ -46,22 +47,30 @@ Item {
         }
     }
 
+    readonly property bool hideHeader: true
+
+    Rectangle {
+        anchors.fill: parent
+        color: Porta.background
+    }
+
     Row {
         anchors.centerIn: parent
-        spacing: 5
+        spacing: 12
         id: stageIndicator
 
-        BusyIndicator {
+        PortaSpinner {
             id: stageSpinner
-            running: visible
+            size: 24
+            anchors.verticalCenter: parent.verticalCenter
         }
 
-        Label {
+        PText {
             id: stageLabel
-            height: stageSpinner.height
-            font.pointSize: 20
-            verticalAlignment: Text.AlignVCenter
-
+            anchors.verticalCenter: parent.verticalCenter
+            size: 16
+            lineHeightPx: 24
+            color: Porta.surfaceTextVariant
             wrapMode: Text.Wrap
         }
     }

@@ -1,4 +1,10 @@
 #include "session.h"
+#ifdef Q_OS_LINUX
+#include "input/desktopgestures.h"
+#endif
+#include "video/portaoverlay.h"
+
+#include <cerrno>
 #include "settings/streamingpreferences.h"
 #include "streaming/streamutils.h"
 #include "backend/richpresencemanager.h"
@@ -28,6 +34,19 @@
 #define SDL_CODE_GAMECONTROLLER_SET_MOTION_EVENT_STATE 103
 #define SDL_CODE_GAMECONTROLLER_SET_CONTROLLER_LED 104
 #define SDL_CODE_GAMECONTROLLER_SET_ADAPTIVE_TRIGGERS 105
+#define SDL_CODE_PORTA_GESTURE_HINT_TICK 110
+#define SDL_CODE_PORTA_GESTURE_APPLIED 120
+#ifdef Q_OS_LINUX
+static_assert(DesktopGestures::kGestureAppliedEventCode == SDL_CODE_PORTA_GESTURE_APPLIED,
+              "Gesture event code must match the session's event switch");
+#endif
+
+// Porta: the gesture hint shows in the first sessions until the user has
+// minimized and returned once.
+#define PORTA_GESTURE_HINT_MAX_SESSIONS 3
+#define PORTA_GESTURE_HINT_DELAY_MS 2000
+#define PORTA_GESTURE_HINT_VISIBLE_MS 8000
+#define PORTA_GESTURE_HINT_FADE_STEP_MS 50
 
 #include <openssl/rand.h>
 
@@ -68,20 +87,41 @@ QSemaphore Session::s_ActiveSessionSemaphore(1);
 
 void Session::clStageStarting(int stage)
 {
-    // We know this is called on the same thread as LiStartConnection()
-    // which happens to be the main thread, so it's cool to interact
-    // with the GUI in these callbacks.
+    // LiStartConnection() resets its interrupt flag before this first callback.
+    // Reapply a cancellation received during HTTP launch or route probing.
+    if (s_ActiveSession->m_InterruptRequested) {
+        LiInterruptConnection();
+    }
     emit s_ActiveSession->stageStarting(QString::fromLocal8Bit(LiGetStageName(stage)));
 }
 
 void Session::clStageFailed(int stage, int errorCode)
 {
+    if (s_ActiveSession->m_InterruptRequested) {
+        return; // Do not delay Cancel with a network diagnostic.
+    }
+
     // Perform the port test now, while we're on the async connection thread and not blocking the UI.
     unsigned int portFlags = LiGetPortFlagsFromStage(stage);
     s_ActiveSession->m_PortTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
 
     char failingPorts[128];
     LiStringifyPortFlags(portFlags, ", ", failingPorts, sizeof(failingPorts));
+
+    // Porta: name the blocked ports only when the port test confirmed them.
+    const unsigned int blocked = s_ActiveSession->m_PortTestResults;
+    if (blocked != 0 && blocked != ML_TEST_RESULT_INCONCLUSIVE) {
+        char blockedPorts[128];
+        LiStringifyPortFlags(blocked, ", ", blockedPorts, sizeof(blockedPorts));
+        emit s_ActiveSession->launchFailure(FK_CONNECTION, QString(blockedPorts));
+    }
+    else if (errorCode == ETIMEDOUT) {
+        emit s_ActiveSession->launchFailure(FK_TIMEOUT, QString());
+    }
+    else {
+        emit s_ActiveSession->launchFailure(FK_CONNECTION, QString());
+    }
+
     emit s_ActiveSession->stageFailed(QString::fromLocal8Bit(LiGetStageName(stage)), errorCode, QString(failingPorts));
 }
 
@@ -89,6 +129,11 @@ void Session::clConnectionTerminated(int errorCode)
 {
     unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);
     s_ActiveSession->m_PortTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
+
+    // Porta: an unexpected termination is shown as "connection lost".
+    if (errorCode != ML_ERROR_GRACEFUL_TERMINATION) {
+        emit s_ActiveSession->launchFailure(FK_LOST, QString());
+    }
 
     // Display the termination dialog if this was not intended
     switch (errorCode) {
@@ -179,21 +224,149 @@ void Session::clConnectionStatusUpdate(int connectionStatus)
         return;
     }
 
-    if (s_ActiveSession->m_MouseEmulationRefCount > 0) {
-        // Don't display the overlay if mouse emulation is already using it
-        return;
-    }
-
+    // Porta: a small chip at the top instead of the upstream red text.
     switch (connectionStatus)
     {
     case CONN_STATUS_POOR:
-        s_ActiveSession->m_OverlayManager.updateOverlayText(Overlay::OverlayStatusUpdate,
-                                                            s_ActiveSession->m_StreamConfig.bitrate > 5000 ?
-                                                                "Slow connection to PC\nReduce your bitrate" : "Poor connection to PC");
-        s_ActiveSession->m_OverlayManager.setOverlayState(Overlay::OverlayStatusUpdate, true);
+        s_ActiveSession->m_SlowConnectionChipVisible = true;
+        s_ActiveSession->renderSlowConnectionChip();
         break;
     case CONN_STATUS_OKAY:
-        s_ActiveSession->m_OverlayManager.setOverlayState(Overlay::OverlayStatusUpdate, false);
+        s_ActiveSession->m_SlowConnectionChipVisible = false;
+        s_ActiveSession->m_OverlayManager.updateOverlayImage(Overlay::OverlayNotice, QImage());
+        break;
+    }
+}
+
+void Session::renderSlowConnectionChip()
+{
+    m_OverlayManager.updateOverlayImage(Overlay::OverlayNotice,
+                                        PortaOverlay::renderSlowConnectionChip(m_OverlayPixelWidth,
+                                                                               m_OverlayScalePermille / 1000.0,
+                                                                               tr("Slow connection")));
+}
+
+void Session::updateOverlayGeometry()
+{
+    int logicalWidth = 0, logicalHeight = 0, pixelWidth = 0, pixelHeight = 0;
+    SDL_GetWindowSize(m_Window, &logicalWidth, &logicalHeight);
+#if SDL_VERSION_ATLEAST(2, 26, 0)
+    SDL_GetWindowSizeInPixels(m_Window, &pixelWidth, &pixelHeight);
+#else
+    SDL_GL_GetDrawableSize(m_Window, &pixelWidth, &pixelHeight);
+#endif
+    if (pixelWidth <= 0 || logicalWidth <= 0) {
+        return;
+    }
+
+    m_OverlayPixelWidth = pixelWidth;
+    m_OverlayScalePermille = qRound(1000.0 * pixelWidth / logicalWidth);
+
+    // Re-render visible overlays for the new width.
+    if (m_GestureHintState >= GHS_FADING_IN && m_GestureHintState <= GHS_FADING_OUT) {
+        renderGestureHint();
+    }
+    if (m_SlowConnectionChipVisible) {
+        renderSlowConnectionChip();
+    }
+}
+
+Uint32 Session::gestureHintTimerCallback(Uint32, void*)
+{
+    SDL_Event event = {};
+    event.type = SDL_USEREVENT;
+    event.user.code = SDL_CODE_PORTA_GESTURE_HINT_TICK;
+    SDL_PushEvent(&event);
+    return 0;
+}
+
+void Session::scheduleGestureHintTick(Uint32 delayMs)
+{
+    if (m_GestureHintTimer != 0) {
+        SDL_RemoveTimer(m_GestureHintTimer);
+    }
+    m_GestureHintTimer = SDL_AddTimer(delayMs, gestureHintTimerCallback, nullptr);
+}
+
+void Session::renderGestureHint()
+{
+    // The status overlay is in use by the gamepad mouse notice.
+    if (m_MouseEmulationRefCount > 0) {
+        return;
+    }
+
+    QList<PortaOverlay::HintItem> items;
+    if (m_GestureHintWithGestures) {
+        items.append({QStringLiteral(":/res/porta/swipe_down.svg"), tr("Minimize"), tr("3 fingers down")});
+        items.append({QStringLiteral(":/res/porta/swipe_up.svg"), tr("Back to %1").arg(m_Computer->name), tr("3 fingers up")});
+    }
+    items.append({QStringLiteral(":/res/porta/keyboard.svg"), tr("Disconnect"), QStringLiteral("Ctrl+Alt+Shift+Q")});
+
+    m_OverlayManager.updateOverlayImage(Overlay::OverlayStatusUpdate,
+                                        PortaOverlay::renderHint(m_OverlayPixelWidth,
+                                                                 m_OverlayScalePermille / 1000.0,
+                                                                 items, m_GestureHintOpacity));
+}
+
+void Session::hideGestureHint()
+{
+    if (m_GestureHintTimer != 0) {
+        SDL_RemoveTimer(m_GestureHintTimer);
+        m_GestureHintTimer = 0;
+    }
+
+    const bool drawn = m_GestureHintState >= GHS_FADING_IN && m_GestureHintState <= GHS_FADING_OUT;
+    if (m_GestureHintState != GHS_NONE) {
+        m_GestureHintState = GHS_DONE;
+    }
+    if (drawn && m_MouseEmulationRefCount == 0) {
+        m_OverlayManager.updateOverlayImage(Overlay::OverlayStatusUpdate, QImage());
+    }
+}
+
+void Session::advanceGestureHint(bool gesturesAvailable)
+{
+    m_GestureHintTimer = 0;
+
+    switch (m_GestureHintState) {
+    case GHS_WAITING:
+        // The status overlay is busy with the gamepad mouse notice.
+        if (m_MouseEmulationRefCount > 0) {
+            m_GestureHintState = GHS_DONE;
+            return;
+        }
+        m_GestureHintWithGestures = gesturesAvailable;
+        m_Preferences->noteGestureHintShown();
+        m_GestureHintShownAt = SDL_GetTicks();
+        m_GestureHintOpacity = 0;
+        m_GestureHintState = GHS_FADING_IN;
+        Q_FALLTHROUGH();
+    case GHS_FADING_IN:
+        m_GestureHintOpacity = qMin<qreal>(1.0, m_GestureHintOpacity + 0.25);
+        renderGestureHint();
+        if (m_GestureHintOpacity >= 1.0) {
+            m_GestureHintState = GHS_SHOWN;
+            scheduleGestureHintTick(PORTA_GESTURE_HINT_VISIBLE_MS);
+        }
+        else {
+            scheduleGestureHintTick(PORTA_GESTURE_HINT_FADE_STEP_MS);
+        }
+        break;
+    case GHS_SHOWN:
+        m_GestureHintState = GHS_FADING_OUT;
+        Q_FALLTHROUGH();
+    case GHS_FADING_OUT:
+        m_GestureHintOpacity -= 0.25;
+        if (m_GestureHintOpacity <= 0) {
+            hideGestureHint();
+        }
+        else {
+            renderGestureHint();
+            scheduleGestureHintTick(PORTA_GESTURE_HINT_FADE_STEP_MS);
+        }
+        break;
+    default:
+        // Stale tick from an earlier state; nothing to do.
         break;
     }
 }
@@ -581,6 +754,16 @@ Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *prefere
       m_ShouldExit(false),
       m_AsyncConnectionSuccess(false),
       m_PortTestResults(0),
+      m_InterruptRequested(false),
+      m_GestureHintState(GHS_NONE),
+      m_GestureHintOpacity(0),
+      m_GestureHintWithGestures(false),
+      m_GestureHintShownAt(0),
+      m_GestureHintTimer(0),
+      m_GestureMinimized(false),
+      m_OverlayPixelWidth(0),
+      m_OverlayScalePermille(1000),
+      m_SlowConnectionChipVisible(false),
       m_OpusDecoder(nullptr),
       m_AudioRenderer(nullptr),
       m_AudioSampleCount(0),
@@ -593,12 +776,14 @@ Session::~Session()
     // NB: This may not get destroyed for a long time! Don't put any non-trivial cleanup here.
     // Use Session::exec() or DeferredSessionCleanupTask instead.
 
+    discard();
     SDL_DestroyMutex(m_DecoderLock);
 }
 
 bool Session::initialize(QQuickWindow* qtWindow)
 {
     m_QtWindow = qtWindow;
+    m_Preferences->refreshAutomaticSettings();
 
 #ifdef Q_OS_DARWIN
     if (qEnvironmentVariableIntValue("I_WANT_BUGGY_FULLSCREEN") == 0) {
@@ -649,6 +834,8 @@ bool Session::initialize(QQuickWindow* qtWindow)
         return false;
     }
 
+    m_VideoInitialized = true;
+
     // Stop text input. SDL enables it by default
     // when we initialize the video subsystem, but this
     // causes an IME popup when certain keys are held down
@@ -668,7 +855,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "Failed to create window for hardware decode test: %s",
                      SDL_GetError());
-        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        discard();
         return false;
     }
 
@@ -796,40 +983,15 @@ bool Session::initialize(QQuickWindow* qtWindow)
             }
         }
 
-        // Deprioritize AV1 unless we can't hardware decode HEVC, and have HDR enabled
-        // or we're on Windows or a non-x86 Linux/BSD.
-        //
-        // Normally, we'd assume hardware that can't decode HEVC definitely can't decode
-        // AV1 either, and we wouldn't even bother probing for AV1 support. However, some
-        // Windows business systems have HEVC support disabled in firmware from the factory,
-        // yet they can still decode AV1 in hardware. To avoid falling back to H.264 on
-        // these systems, we don't deprioritize AV1. This firmware-based HEVC licensing
-        // behavior seems to be unique to Windows, and Linux on the same system is able
-        // to decode HEVC in hardware normally using VAAPI.
-        // https://www.reddit.com/r/GeForceNOW/comments/1omsckt/psa_be_wary_of_purchasing_dell_computers_with/
-        //
-        // Some embedded Linux platforms have incomplete V4L2 decoding support which can
-        // lead to unusual cases where a system might support H.264 and AV1 but not HEVC,
-        // even if the underlying hardware supports all three. RK3588 is an example of
-        // such a SoC. To handle this situation, we will also probe for AV1 if we're on
-        // a non-x86 non-macOS UNIX system.
-        //
-        // We want to keep AV1 at the top of the list for HDR with software decoding
-        // because dav1d is higher performance than FFmpeg's HEVC software decoder.
-        if (hevcDA == DecoderAvailability::Hardware
-#if !defined(Q_OS_WIN32) && (!(defined(Q_OS_UNIX) && !defined(Q_OS_DARWIN)) || defined(Q_PROCESSOR_X86))
-            || !m_Preferences->enableHdr
-#endif
-            ) {
-            m_SupportedVideoFormats.deprioritizeByMask(VIDEO_FORMAT_MASK_AV1);
-        }
-        else if (!m_Preferences->enableHdr &&
-                   getDecoderAvailability(testWindow,
-                                          m_Preferences->videoDecoderSelection,
-                                          m_Preferences->enableYUV444 ? VIDEO_FORMAT_AV1_HIGH8_444 : VIDEO_FORMAT_AV1_MAIN8,
-                                          m_StreamConfig.width,
-                                          m_StreamConfig.height,
-                                          m_StreamConfig.fps) != DecoderAvailability::Hardware) {
+        // Prefer AV1 only with a hardware decoder for this display mode.
+        // Host negotiation retains HEVC and H.264 as fallbacks.
+        if (getDecoderAvailability(testWindow,
+                                   m_Preferences->videoDecoderSelection,
+                                   m_Preferences->enableYUV444 ?
+                                       (m_Preferences->enableHdr ? VIDEO_FORMAT_AV1_HIGH10_444 : VIDEO_FORMAT_AV1_HIGH8_444) :
+                                       (m_Preferences->enableHdr ? VIDEO_FORMAT_AV1_MAIN10 : VIDEO_FORMAT_AV1_MAIN8),
+                                   m_StreamConfig.width, m_StreamConfig.height,
+                                   m_StreamConfig.fps) != DecoderAvailability::Hardware) {
             m_SupportedVideoFormats.deprioritizeByMask(VIDEO_FORMAT_MASK_AV1);
         }
 
@@ -952,7 +1114,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
     SDL_DestroyWindow(testWindow);
 
     if (!ret) {
-        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        discard();
         return false;
     }
 
@@ -971,11 +1133,12 @@ void Session::emitLaunchWarning(QString text)
 bool Session::validateLaunch(SDL_Window* testWindow)
 {
     if (!m_Computer->isSupportedServerVersion) {
-        emit displayLaunchError(tr("The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.").arg(m_Computer->name));
+        emit displayLaunchError(tr("The version of GeForce Experience on %1 is not supported by this build of Porta. You must update Porta to stream from %1.").arg(m_Computer->name));
         return false;
     }
 
-    if (m_Preferences->absoluteMouseMode && !m_App.isAppCollectorGame) {
+    if (m_Preferences->absoluteMouseMode && !m_App.isAppCollectorGame &&
+        m_App.name.compare(QStringLiteral("Desktop"), Qt::CaseInsensitive) != 0) {
         emitLaunchWarning(tr("Your selection to enable remote desktop mouse mode may cause problems in games."));
     }
 
@@ -1200,7 +1363,7 @@ bool Session::validateLaunch(SDL_Window* testWindow)
 
     // Check for unmapped gamepads
     if (!SdlInputHandler::getUnmappedGamepads().isEmpty()) {
-        emitLaunchWarning(tr("An attached gamepad has no mapping and won't be usable. Visit the Moonlight help to resolve this."));
+        emitLaunchWarning(tr("An attached gamepad has no mapping and won't be usable. Visit the Porta help to resolve this."));
     }
 
     // If we removed all codecs with the checks above, use H.264 as the codec of last resort.
@@ -1286,6 +1449,13 @@ private:
         // try to interact with APIs that can only be called between
         // LiStartConnection() and LiStopConnection().
         SDL_assert(m_Session->m_VideoDecoder == nullptr);
+
+        uint32_t rtt = 0, variance = 0;
+        LiGetEstimatedRttInfo(&rtt, &variance);
+        if (!m_Session->m_LatencyStats.save(m_Session->m_LatencyRenderer.constData(),
+                                          m_Session->m_LatencyBackend.constData(), rtt, variance)) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Unable to save Porta session latency summary");
+        }
 
         // Finish cleanup of the connection state
         LiStopConnection();
@@ -1596,6 +1766,10 @@ public:
 // Called in a non-main thread
 bool Session::startConnectionAsync()
 {
+    if (m_InterruptRequested) {
+        return false;
+    }
+
     // The UI should have ensured the old game was already quit
     // if we decide to stream a different game.
     Q_ASSERT(m_Computer->currentGameId == 0 ||
@@ -1628,6 +1802,12 @@ bool Session::startConnectionAsync()
 
     try {
         NvHTTP http(m_Computer);
+        connect(&http, &NvHTTP::requestStarted, &http, [this](QNetworkReply* reply) {
+            connect(this, &Session::interruptRequested, reply, &QNetworkReply::abort, Qt::QueuedConnection);
+            if (m_InterruptRequested) {
+                QMetaObject::invokeMethod(reply, &QNetworkReply::abort, Qt::QueuedConnection);
+            }
+        });
         http.startApp(m_Computer->currentGameId != 0 ? "resume" : "launch",
                       m_Computer->isNvidiaServerSoftware,
                       m_App.id, &m_StreamConfig,
@@ -1637,10 +1817,31 @@ bool Session::startConnectionAsync()
                       !m_Preferences->multiController,
                       rtspSessionUrl);
     } catch (const GfeHttpResponseException& e) {
+        const int status = e.getStatusCode();
+        emit launchFailure(status == 401 || status == 403 ? FK_REVOKED :
+                           status == 503 ? FK_SERVICE : FK_OTHER,
+                           tr("Host returned error: %1").arg(e.toQString()));
         emit displayLaunchError(tr("Host returned error: %1").arg(e.toQString()));
         return false;
     } catch (const QtNetworkReplyException& e) {
+        switch (e.getError()) {
+        case QNetworkReply::AuthenticationRequiredError:
+        case QNetworkReply::ContentAccessDenied:
+            emit launchFailure(FK_REVOKED, e.toQString());
+            break;
+        case QNetworkReply::ServiceUnavailableError:
+            emit launchFailure(FK_SERVICE, e.toQString());
+            break;
+        default:
+            emit launchFailure(FK_NO_RESPONSE, e.toQString());
+            break;
+        }
         emit displayLaunchError(e.toQString());
+        return false;
+    }
+
+    // Porta: the user cancelled while the host was launching the app.
+    if (m_InterruptRequested) {
         return false;
     }
 
@@ -1720,6 +1921,10 @@ bool Session::startConnectionAsync()
                                                                          false);
     }
 
+    if (m_InterruptRequested) {
+        return false;
+    }
+
     int err = LiStartConnection(&hostInfo, &m_StreamConfig, &k_ConnCallbacks,
                                 &m_VideoCallbacks, &m_AudioCallbacks,
                                 NULL, 0, NULL, 0);
@@ -1763,6 +1968,14 @@ void Session::setShouldExit(bool quitHostApp)
     m_ShouldExit = true;
 }
 
+void Session::discard()
+{
+    if (m_VideoInitialized) {
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        m_VideoInitialized = false;
+    }
+}
+
 void Session::start()
 {
     // Wait for any old session to finish cleanup
@@ -1784,6 +1997,12 @@ void Session::start()
 
 void Session::interrupt()
 {
+    // Porta: remembered across LiStartConnection(), which resets the
+    // moonlight-common-c interrupt flag when it begins.
+    m_InterruptRequested = true;
+
+    emit interruptRequested();
+
     // Stop any connection in progress
     LiInterruptConnection();
 
@@ -1796,11 +2015,11 @@ void Session::interrupt()
 
 void Session::exec()
 {
-    // If the connection failed, clean up and abort the connection.
-    if (!m_AsyncConnectionSuccess) {
+    // If the connection failed or was cancelled, clean up and abort the connection.
+    if (!m_AsyncConnectionSuccess || m_InterruptRequested) {
         delete m_InputHandler;
         m_InputHandler = nullptr;
-        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        discard();
         QThreadPool::globalInstance()->start(new DeferredSessionCleanupTask(this));
         return;
     }
@@ -1860,7 +2079,7 @@ void Session::exec()
 #ifdef Q_OS_DARWIN
     std::string windowName = QString(m_Computer->name).toStdString();
 #else
-    std::string windowName = QString(m_Computer->name + " - Moonlight").toStdString();
+    std::string windowName = QString(m_Computer->name + " - Porta").toStdString();
 #endif
 
     m_Window = SDL_CreateWindow(windowName.c_str(),
@@ -1887,7 +2106,7 @@ void Session::exec()
 
             delete m_InputHandler;
             m_InputHandler = nullptr;
-            SDL_QuitSubSystem(SDL_INIT_VIDEO);
+            discard();
             QThreadPool::globalInstance()->start(new DeferredSessionCleanupTask(this));
             return;
         }
@@ -1895,12 +2114,10 @@ void Session::exec()
 
     m_InputHandler->setWindow(m_Window);
 
-    QSvgRenderer svgIconRenderer(QString(":/res/moonlight.svg"));
-    QImage svgImage(ICON_SIZE, ICON_SIZE, QImage::Format_RGBA8888);
-    svgImage.fill(0);
-
-    QPainter svgPainter(&svgImage);
-    svgIconRenderer.render(&svgPainter);
+    // Porta: the logo is a PNG because QtSvg does not apply its clip path.
+    QImage svgImage = QImage(QStringLiteral(":/res/porta/logo_light.png"))
+                          .scaled(ICON_SIZE, ICON_SIZE, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                          .convertToFormat(QImage::Format_RGBA8888);
     SDL_Surface* iconSurface = SDL_CreateRGBSurfaceWithFormatFrom((void*)svgImage.constBits(),
                                                                   svgImage.width(),
                                                                   svgImage.height(),
@@ -1968,6 +2185,17 @@ void Session::exec()
     // (m_UnexpectedTermination is set back to true).
     m_UnexpectedTermination = false;
 
+    // Porta: the home list shows when each host was last used.
+    StreamingPreferences::recordHostUsed(m_Computer->uuid);
+
+    // Porta: overlays are drawn at the window's pixel size.
+    updateOverlayGeometry();
+    if (m_Preferences->gestureHintShownCount < PORTA_GESTURE_HINT_MAX_SESSIONS &&
+            !m_Preferences->gestureRoundTripDone) {
+        m_GestureHintState = GHS_WAITING;
+        scheduleGestureHintTick(PORTA_GESTURE_HINT_DELAY_MS);
+    }
+
     // Start rich presence to indicate we're in game
     RichPresenceManager presence(*m_Preferences, m_App.name);
 
@@ -1979,6 +2207,17 @@ void Session::exec()
 
     // Hijack this thread to be the SDL main thread. We have to do this
     // because we want to suspend all Qt processing until the stream is over.
+#ifdef Q_OS_LINUX
+    DesktopGestures desktopGestures;
+    if (m_Preferences->desktopGestures) {
+        desktopGestures.start();
+    }
+    auto gesturesAvailable = [&]() {
+        return m_Preferences->desktopGestures && desktopGestures.available();
+    };
+#else
+    auto gesturesAvailable = []() { return false; };
+#endif
     SDL_Event event;
     for (;;) {
 #if SDL_VERSION_ATLEAST(2, 0, 18) && !defined(STEAM_LINK)
@@ -2012,6 +2251,14 @@ void Session::exec()
             continue;
         }
 #endif
+        // Porta: the hint gives way once the user starts working (input still
+        // reaches the host). Allow a moment so it can be read first.
+        if ((event.type == SDL_KEYDOWN || event.type == SDL_MOUSEBUTTONDOWN) &&
+                m_GestureHintState >= GHS_FADING_IN && m_GestureHintState <= GHS_FADING_OUT &&
+                SDL_GetTicks() - m_GestureHintShownAt > 1500) {
+            hideGestureHint();
+        }
+
         switch (event.type) {
         case SDL_QUIT:
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -2053,6 +2300,20 @@ void Session::exec()
                 m_InputHandler->setAdaptiveTriggers((uint16_t)(uintptr_t)event.user.data1,
                                                     (DualSenseOutputReport *)event.user.data2);
                 break;
+            case SDL_CODE_PORTA_GESTURE_HINT_TICK:
+                advanceGestureHint(gesturesAvailable());
+                break;
+            case SDL_CODE_PORTA_GESTURE_APPLIED:
+                hideGestureHint();
+                if ((uintptr_t)event.user.data1 != 0) {
+                    m_GestureMinimized = true;
+                }
+                else if (m_GestureMinimized) {
+                    // Minimized and returned once: the hint has done its job.
+                    m_GestureMinimized = false;
+                    m_Preferences->noteGestureRoundTrip();
+                }
+                break;
             default:
                 SDL_assert(false);
             }
@@ -2075,6 +2336,9 @@ void Session::exec()
                 break;
             case SDL_WINDOWEVENT_LEAVE:
                 m_InputHandler->notifyMouseLeave();
+                break;
+            case SDL_WINDOWEVENT_SIZE_CHANGED:
+                updateOverlayGeometry();
                 break;
             }
 
@@ -2325,6 +2589,14 @@ void Session::exec()
     }
 
 DispatchDeferredCleanup:
+    if (m_GestureHintTimer != 0) {
+        SDL_RemoveTimer(m_GestureHintTimer);
+        m_GestureHintTimer = 0;
+    }
+#ifdef Q_OS_LINUX
+    desktopGestures.requestInterruption();
+    desktopGestures.wait();
+#endif
     // Switch back to synchronous logging mode
     StreamUtils::exitAsyncLoggingMode();
 
@@ -2387,7 +2659,7 @@ DispatchDeferredCleanup:
         SDL_FreeSurface(iconSurface);
     }
 
-    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    discard();
 
     // Cleanup can take a while, so dispatch it to a worker thread.
     // When it is complete, it will release our s_ActiveSessionSemaphore

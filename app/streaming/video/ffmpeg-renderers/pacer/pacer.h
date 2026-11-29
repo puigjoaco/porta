@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../decoder.h"
+#include "../../latencystats.h"
 #include "../renderer.h"
 
 #include <QQueue>
@@ -32,7 +33,7 @@ public:
 class Pacer
 {
 public:
-    Pacer(IFFmpegRenderer* renderer, PVIDEO_STATS videoStats);
+    Pacer(IFFmpegRenderer* renderer, PVIDEO_STATS videoStats, SessionLatencyStats* latencyStats = nullptr);
 
     ~Pacer();
 
@@ -55,7 +56,8 @@ private:
 
     void renderFrame(AVFrame* frame);
 
-    void dropFrameForEnqueue(QQueue<AVFrame*>& queue);
+    // Called with the queue lock held; caller frees the returned frame after unlocking.
+    AVFrame* dropFrameForEnqueue(QQueue<AVFrame*>& queue);
 
     QQueue<AVFrame*> m_RenderQueue;
     QQueue<AVFrame*> m_PacingQueue;
@@ -76,5 +78,6 @@ private:
     int m_MaxVideoFps;
     int m_DisplayFps;
     PVIDEO_STATS m_VideoStats;
+    SessionLatencyStats* m_LatencyStats;
     int m_RendererAttributes;
 };

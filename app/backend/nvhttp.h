@@ -184,6 +184,9 @@ public:
 
     QUrl m_BaseUrlHttp;
     QUrl m_BaseUrlHttps;
+signals:
+    void requestStarted(QNetworkReply* reply);
+
 private:
     void
     handleSslErrors(QNetworkReply* reply, const QList<QSslError>& errors);

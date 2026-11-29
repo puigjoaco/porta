@@ -551,6 +551,7 @@ NvHTTP::openConnection(QUrl baseUrl,
     if (logLevel >= NvLogLevel::NVLL_VERBOSE) {
         qInfo() << "Executing request:" << url.toString();
     }
+    emit requestStarted(reply);
     loop.exec(QEventLoop::ExcludeUserInputEvents);
 
     // Abort the request if it timed out

@@ -29,6 +29,12 @@ public:
 
     Q_INVOKABLE Session* createSessionForApp(int appIndex);
 
+    Q_INVOKABLE Session* createDesktopSession();
+
+    // Porta: the id of the host's "Desktop" app, or 0 when the app list has
+    // no such app (yet).
+    Q_INVOKABLE int getDesktopAppId();
+
     Q_INVOKABLE int getDirectLaunchAppIndex();
 
     Q_INVOKABLE int getRunningAppId();

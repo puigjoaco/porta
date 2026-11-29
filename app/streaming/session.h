@@ -3,6 +3,8 @@
 #include <QSemaphore>
 #include <QQuickWindow>
 
+#include <atomic>
+
 #include <Limelight.h>
 #include <opus_multistream.h>
 #include "settings/streamingpreferences.h"
@@ -10,6 +12,7 @@
 #include "video/decoder.h"
 #include "audio/renderers/renderer.h"
 #include "video/overlaymanager.h"
+#include "video/latencystats.h"
 
 class SupportedVideoFormatList : public QList<int>
 {
@@ -101,9 +104,28 @@ public:
     explicit Session(NvComputer* computer, NvApp& app, StreamingPreferences *preferences = nullptr);
     virtual ~Session();
 
+    // Porta: why a launch or session failed, for the in-place failure page.
+    enum FailureKind {
+        FK_NONE,
+        FK_NO_RESPONSE,   // the host did not answer the launch request
+        FK_SERVICE,       // the host answered 503 (service not running)
+        FK_REVOKED,       // the host no longer accepts this client (401/403)
+        FK_CONNECTION,    // a connection stage failed; detail = blocked ports, if known
+        FK_TIMEOUT,       // a connection stage timed out
+        FK_LOST,          // the connection dropped during the session
+        FK_OTHER          // detail = upstream message
+    };
+    Q_ENUM(FailureKind)
+
+    SessionLatencyStats& latencyStats() { return m_LatencyStats; }
+    void setLatencyRenderers(const char* renderer, const char* backend)
+    { m_LatencyRenderer = renderer; m_LatencyBackend = backend; }
+
     Q_INVOKABLE bool initialize(QQuickWindow* qtWindow);
     Q_INVOKABLE void start();
     Q_INVOKABLE void interrupt();
+    // Release our SDL video reference before start, or after streaming ends.
+    Q_INVOKABLE void discard();
     Q_PROPERTY(QStringList launchWarnings MEMBER m_LaunchWarnings NOTIFY launchWarningsChanged);
 
     static
@@ -126,6 +148,7 @@ public:
     void setShouldExit(bool quitHostApp = false);
 
 signals:
+    void interruptRequested();
     void stageStarting(QString stage);
 
     void stageFailed(QString stage, int errorCode, QString failingPorts);
@@ -143,10 +166,22 @@ signals:
 
     void launchWarningsChanged();
 
+    // Porta: emitted before displayLaunchError() when the cause is known.
+    void launchFailure(int kind, QString detail);
+
 private:
     void exec();
 
     bool startConnectionAsync();
+
+    // Porta in-stream overlays
+    void updateOverlayGeometry();
+    void advanceGestureHint(bool gesturesAvailable);
+    void renderGestureHint();
+    void hideGestureHint();
+    void scheduleGestureHintTick(Uint32 delayMs);
+    void renderSlowConnectionChip();
+    static Uint32 gestureHintTimerCallback(Uint32 interval, void* param);
 
     bool validateLaunch(SDL_Window* testWindow);
 
@@ -263,9 +298,24 @@ private:
     int m_FlushingWindowEventsRef;
     QStringList m_LaunchWarnings;
     bool m_ShouldExit;
+    bool m_VideoInitialized = false;
 
     bool m_AsyncConnectionSuccess;
     int m_PortTestResults;
+
+    // Porta: Cancel on the connecting page; checked around LiStartConnection().
+    std::atomic<bool> m_InterruptRequested;
+
+    enum GestureHintState { GHS_NONE, GHS_WAITING, GHS_FADING_IN, GHS_SHOWN, GHS_FADING_OUT, GHS_DONE };
+    GestureHintState m_GestureHintState;
+    qreal m_GestureHintOpacity;
+    bool m_GestureHintWithGestures;
+    Uint32 m_GestureHintShownAt;
+    SDL_TimerID m_GestureHintTimer;
+    bool m_GestureMinimized;
+    std::atomic<int> m_OverlayPixelWidth;
+    std::atomic<int> m_OverlayScalePermille;
+    std::atomic<bool> m_SlowConnectionChipVisible;
 
     int m_ActiveVideoFormat;
     int m_ActiveVideoWidth;
@@ -280,6 +330,8 @@ private:
     Uint32 m_DropAudioEndTime;
 
     Overlay::OverlayManager m_OverlayManager;
+    SessionLatencyStats m_LatencyStats;
+    QByteArray m_LatencyRenderer, m_LatencyBackend;
 
     static CONNECTION_LISTENER_CALLBACKS k_ConnCallbacks;
     static Session* s_ActiveSession;

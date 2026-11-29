@@ -1,0 +1,59 @@
+#include "../app/settings/streamingpreferences.h"
+#include "../app/cli/commandlineparser.h"
+#include <QGuiApplication>
+#include <QAtomicInt>
+#include <QSettings>
+#include <QTemporaryDir>
+#include <cassert>
+#include <iostream>
+QAtomicInt g_AsyncLoggingEnabled;
+
+int main(int argc, char** argv)
+{
+    QGuiApplication app(argc, argv);
+    QTemporaryDir directory;
+    assert(directory.isValid());
+    QCoreApplication::setOrganizationName("PortaTest");
+    QCoreApplication::setApplicationName("PortaTest");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
+    QSettings settings;
+    settings.setValue("autoresolution", true);
+    settings.setValue("autofps", true);
+    settings.setValue("width", 4114);
+    settings.setValue("height", 2572);
+    settings.setValue("fps", 999);
+    settings.setValue("defaultver", 2);
+    settings.sync();
+    auto prefs = StreamingPreferences::get();
+    const auto native = StreamingPreferences::nativeResolution();
+    assert(prefs->width == native.width() && prefs->height == native.height());
+    assert(prefs->fps == StreamingPreferences::nativeRefreshRate());
+    // Cached automatic values must be refreshed immediately before a session.
+    prefs->width = 2; prefs->height = 2; prefs->fps = 1; prefs->bitrateKbps = 1;
+    prefs->refreshAutomaticSettings();
+    assert(prefs->width == native.width() && prefs->height == native.height());
+    assert(prefs->fps == StreamingPreferences::nativeRefreshRate());
+    assert(prefs->bitrateKbps == StreamingPreferences::recommendedBitrate(prefs->width, prefs->height, prefs->fps, prefs->enableYUV444));
+    prefs->save(); settings.sync();
+    assert(!settings.contains("width") && !settings.contains("height") && !settings.contains("fps"));
+    prefs->autoResolution = prefs->autoFps = false;
+    prefs->width = 1920; prefs->height = 1080; prefs->fps = 72;
+    prefs->autoAdjustBitrate = false; prefs->bitrateKbps = 12345;
+    prefs->refreshAutomaticSettings();
+    assert(prefs->width == 1920 && prefs->height == 1080 && prefs->fps == 72 && prefs->bitrateKbps == 12345);
+    prefs->save(); prefs->reload(); settings.sync();
+    assert(prefs->width == 1920 && prefs->height == 1080 && prefs->fps == 72);
+    assert(settings.value("width").toInt() == 1920 && settings.value("fps").toInt() == 72);
+    prefs->autoResolution = prefs->autoFps = true;
+    prefs->save(); prefs->reload(); settings.sync();
+    assert(prefs->width == native.width() && prefs->height == native.height());
+    assert(!settings.contains("width") && !settings.contains("height") && !settings.contains("fps"));
+    prefs->autoResolution = prefs->autoFps = prefs->autoAdjustBitrate = true;
+    StreamCommandLineParser parser;
+    parser.parse({"porta", "stream", "fixture", "Desktop", "--resolution", "1600x900", "--fps", "75", "--bitrate", "36000"}, prefs);
+    prefs->refreshAutomaticSettings();
+    assert(prefs->width == 1600 && prefs->height == 900 && prefs->fps == 75 && prefs->bitrateKbps == 36000);
+    assert(!prefs->autoResolution && !prefs->autoFps && !prefs->autoAdjustBitrate);
+    std::cout << "Automatic mode migration, shared native dimensions and explicit mode preservation passed\n";
+}
