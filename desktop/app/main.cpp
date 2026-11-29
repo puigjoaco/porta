@@ -960,7 +960,7 @@ int main(int argc, char *argv[])
 #ifndef Q_OS_DARWIN
     // Set the window icon except on macOS where we want to keep the
     // modified macOS 11 style rounded corner icon.
-    app.setWindowIcon(QIcon(":/res/porta/logo_light.png"));
+    app.setWindowIcon(QIcon(":/res/porta/logo_dark.png"));
 #endif
 
     // This is necessary to show our icon correctly on Wayland

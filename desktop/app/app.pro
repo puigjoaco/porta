@@ -248,8 +248,13 @@ HEADERS += \
     backend/systemproperties.h
 
 linux {
-    SOURCES += streaming/input/desktopgestures.cpp
+    SOURCES += streaming/input/desktopgestures.cpp streaming/audio/microphone.cpp
+    HEADERS += streaming/audio/microphone.h streaming/audio/microphoneencoder.h
     HEADERS += streaming/input/desktopgestures.h streaming/input/swiperecognizer.h
+    ffmpeg {
+        SOURCES += streaming/video/camera.cpp streaming/video/cameraencoder.cpp
+        HEADERS += streaming/video/camera.h streaming/video/cameraencoder.h streaming/video/camerapacketizer.h
+    }
 }
 
 # Platform-specific renderers and decoders

@@ -1,0 +1,31 @@
+#pragma once
+
+#include "camerapacketizer.h"
+
+struct AVCodecContext;
+struct AVFrame;
+struct SwsContext;
+
+// H.264 Annex-B, 720p30, no B frames or lookahead, SPS/PPS on each IDR.
+class CameraEncoder
+{
+public:
+    CameraEncoder();
+    ~CameraEncoder();
+    CameraEncoder(const CameraEncoder&) = delete;
+    CameraEncoder& operator=(const CameraEncoder&) = delete;
+    bool isValid() const;
+    bool encode(const unsigned char* data, int length, int width, int height, int stride,
+                bool mjpeg, uint64_t timestamp, bool forceKey, const CameraPacketizer::Sender& send);
+    void stop(const CameraPacketizer::Sender& send);
+
+private:
+    AVCodecContext* m_Encoder = nullptr;
+    AVCodecContext* m_Decoder = nullptr;
+    AVFrame* m_Frame = nullptr;
+    AVFrame* m_Decoded = nullptr;
+    SwsContext* m_Scale = nullptr;
+    CameraPacketizer m_Packetizer;
+    int64_t m_FrameNumber = 0;
+    uint64_t m_LastTimestamp = 0;
+};

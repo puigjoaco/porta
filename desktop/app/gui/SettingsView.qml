@@ -73,7 +73,7 @@ Flickable {
     // Everything "Restablecer" can change, for "Deshacer".
     readonly property var resettable: [
         "width", "height", "fps", "bitrateKbps", "unlockBitrate", "autoAdjustBitrate",
-        "autoResolution", "autoFps", "enableVsync", "gameOptimizations", "playAudioOnHost",
+        "autoResolution", "autoFps", "enableVsync", "gameOptimizations", "playAudioOnHost", "microphone", "camera",
         "multiController", "enableMdns", "quitAppAfter", "absoluteMouseMode", "absoluteTouchMode",
         "framePacing", "connectionWarnings", "showPerformanceOverlay", "audioConfig",
         "videoCodecConfig", "enableHdr", "enableYUV444", "videoDecoderSelection",
@@ -372,7 +372,7 @@ Flickable {
         SettingsRow {
             label: qsTr("Play sound on")
             first: true
-            last: true
+            last: Qt.platform.os !== "linux"
 
             PortaSelect {
                 options: [
@@ -381,6 +381,31 @@ Flickable {
                 ]
                 currentValue: StreamingPreferences.playAudioOnHost
                 onActivated: (value) => { StreamingPreferences.playAudioOnHost = value; settingsPage.save() }
+            }
+        }
+
+        SettingsRow {
+            label: qsTr("Microphone")
+            visible: Qt.platform.os === "linux"
+
+            PortaSwitch {
+                objectName: "microphoneSwitch"
+                checked: StreamingPreferences.microphone
+                onToggled: { StreamingPreferences.microphone = checked; settingsPage.save() }
+                Accessible.name: qsTr("Microphone")
+            }
+        }
+
+        SettingsRow {
+            label: qsTr("Camera")
+            visible: Qt.platform.os === "linux"
+            last: true
+
+            PortaSwitch {
+                objectName: "cameraSwitch"
+                checked: StreamingPreferences.camera
+                onToggled: { StreamingPreferences.camera = checked; settingsPage.save() }
+                Accessible.name: qsTr("Camera")
             }
         }
 
