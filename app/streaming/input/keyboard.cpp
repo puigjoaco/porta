@@ -3,6 +3,12 @@
 #include <Limelight.h>
 #include "SDL_compat.h"
 
+// The microphone fork predates this named constant but forwards modifier bits
+// unchanged. Preserve the Qt client's extended-key wire flag with that library.
+#ifndef MODIFIER_EXTENDED
+#define MODIFIER_EXTENDED 0x10
+#endif
+
 #define VK_0 0x30
 #define VK_A 0x41
 

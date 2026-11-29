@@ -26,6 +26,13 @@ int main(int argc, char** argv)
     settings.setValue("defaultver", 2);
     settings.sync();
     auto prefs = StreamingPreferences::get();
+    assert(prefs->microphone && !prefs->camera);
+    prefs->microphone = false;
+    prefs->camera = true;
+    prefs->save(); prefs->reload();
+    assert(!prefs->microphone && prefs->camera);
+    prefs->resetToDefaults();
+    assert(prefs->microphone && !prefs->camera);
     const auto native = StreamingPreferences::nativeResolution();
     assert(prefs->width == native.width() && prefs->height == native.height());
     assert(prefs->fps == StreamingPreferences::nativeRefreshRate());

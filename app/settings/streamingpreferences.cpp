@@ -25,6 +25,8 @@
 #define SER_VSYNC "vsync"
 #define SER_GAMEOPTS "gameopts"
 #define SER_HOSTAUDIO "hostaudio"
+#define SER_MICROPHONE "microphone"
+#define SER_CAMERA "camera"
 #define SER_MULTICONT "multicontroller"
 #define SER_AUDIOCFG "audiocfg"
 #define SER_VIDEOCFG "videocfg"
@@ -156,6 +158,8 @@ void StreamingPreferences::reload()
     enableVsync = settings.value(SER_VSYNC, false).toBool();
     gameOptimizations = settings.value(SER_GAMEOPTS, false).toBool();
     playAudioOnHost = settings.value(SER_HOSTAUDIO, false).toBool();
+    microphone = settings.value(SER_MICROPHONE, true).toBool();
+    camera = settings.value(SER_CAMERA, false).toBool();
     multiController = settings.value(SER_MULTICONT, true).toBool();
     enableMdns = settings.value(SER_MDNS, true).toBool();
     quitAppAfter = settings.value(SER_QUITAPPAFTER, false).toBool();
@@ -379,6 +383,8 @@ void StreamingPreferences::save()
     settings.setValue(SER_VSYNC, enableVsync);
     settings.setValue(SER_GAMEOPTS, gameOptimizations);
     settings.setValue(SER_HOSTAUDIO, playAudioOnHost);
+    settings.setValue(SER_MICROPHONE, microphone);
+    settings.setValue(SER_CAMERA, camera);
     settings.setValue(SER_MULTICONT, multiController);
     settings.setValue(SER_MDNS, enableMdns);
     settings.setValue(SER_QUITAPPAFTER, quitAppAfter);
@@ -491,7 +497,7 @@ void StreamingPreferences::resetToDefaults()
     QSettings settings;
     for (const char* key : {SER_WIDTH, SER_HEIGHT, SER_FPS, SER_BITRATE, SER_UNLOCK_BITRATE,
                             SER_AUTOADJUSTBITRATE, SER_FULLSCREEN, SER_VSYNC, SER_GAMEOPTS,
-                            SER_HOSTAUDIO, SER_MULTICONT, SER_AUDIOCFG, SER_VIDEOCFG, SER_HDR,
+                            SER_HOSTAUDIO, SER_MICROPHONE, SER_CAMERA, SER_MULTICONT, SER_AUDIOCFG, SER_VIDEOCFG, SER_HDR,
                             SER_YUV444, SER_VIDEODEC, SER_WINDOWMODE, SER_MDNS, SER_QUITAPPAFTER,
                             SER_ABSMOUSEMODE, SER_ABSTOUCHMODE, SER_FRAMEPACING, SER_CONNWARNINGS,
                             SER_SHOWPERFOVERLAY, SER_MUTEONFOCUSLOSS, SER_CAPTURESYSKEYS,
@@ -509,6 +515,8 @@ void StreamingPreferences::resetToDefaults()
     emit enableVsyncChanged();
     emit gameOptimizationsChanged();
     emit playAudioOnHostChanged();
+    emit microphoneChanged();
+    emit cameraChanged();
     emit multiControllerChanged();
     emit enableMdnsChanged();
     emit quitAppAfterChanged();

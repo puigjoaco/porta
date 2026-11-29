@@ -79,7 +79,8 @@ CONNECTION_LISTENER_CALLBACKS Session::k_ConnCallbacks = {
     Session::clRumbleTriggers,
     Session::clSetMotionEventState,
     Session::clSetControllerLED,
-    Session::clSetAdaptiveTriggers
+    Session::clSetAdaptiveTriggers,
+    nullptr // No in-session resize support in the Qt client.
 };
 
 Session* Session::s_ActiveSession;
@@ -127,6 +128,12 @@ void Session::clStageFailed(int stage, int errorCode)
 
 void Session::clConnectionTerminated(int errorCode)
 {
+#ifdef Q_OS_LINUX
+    s_ActiveSession->m_Microphone.requestStop();
+#ifdef HAVE_FFMPEG
+    s_ActiveSession->m_Camera.requestStop();
+#endif
+#endif
     unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);
     s_ActiveSession->m_PortTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
 
@@ -764,6 +771,12 @@ Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *prefere
       m_OverlayPixelWidth(0),
       m_OverlayScalePermille(1000),
       m_SlowConnectionChipVisible(false),
+#ifdef Q_OS_LINUX
+      m_Microphone(LiSendMicrophoneFrame),
+#ifdef HAVE_FFMPEG
+      m_Camera(LiSendCameraChunk),
+#endif
+#endif
       m_OpusDecoder(nullptr),
       m_AudioRenderer(nullptr),
       m_AudioSampleCount(0),
@@ -1432,6 +1445,13 @@ private:
 
     void run() override
     {
+#ifdef Q_OS_LINUX
+        // Join capture before any connection/audio teardown or a new session.
+        m_Session->m_Microphone.stop();
+#ifdef HAVE_FFMPEG
+        m_Session->m_Camera.stop();
+#endif
+#endif
         // Only quit the running app if our session terminated gracefully
         bool shouldQuit =
                 !m_Session->m_UnexpectedTermination &&
@@ -1934,6 +1954,16 @@ bool Session::startConnectionAsync()
         return false;
     }
 
+#ifdef Q_OS_LINUX
+    if (!m_InterruptRequested && m_Preferences->microphone && LiSupportsMicrophone()) {
+        m_Microphone.start();
+    }
+#ifdef HAVE_FFMPEG
+    if (!m_InterruptRequested && m_Preferences->camera && LiSupportsCamera()) {
+        m_Camera.start();
+    }
+#endif
+#endif
     emit connectionStarted();
     return true;
 }
@@ -2115,7 +2145,7 @@ void Session::exec()
     m_InputHandler->setWindow(m_Window);
 
     // Porta: the logo is a PNG because QtSvg does not apply its clip path.
-    QImage svgImage = QImage(QStringLiteral(":/res/porta/logo_light.png"))
+    QImage svgImage = QImage(QStringLiteral(":/res/porta/logo_dark.png"))
                           .scaled(ICON_SIZE, ICON_SIZE, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
                           .convertToFormat(QImage::Format_RGBA8888);
     SDL_Surface* iconSurface = SDL_CreateRGBSurfaceWithFormatFrom((void*)svgImage.constBits(),
@@ -2589,6 +2619,12 @@ void Session::exec()
     }
 
 DispatchDeferredCleanup:
+#ifdef Q_OS_LINUX
+    m_Microphone.stop();
+#ifdef HAVE_FFMPEG
+    m_Camera.stop();
+#endif
+#endif
     if (m_GestureHintTimer != 0) {
         SDL_RemoveTimer(m_GestureHintTimer);
         m_GestureHintTimer = 0;

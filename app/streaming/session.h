@@ -11,6 +11,12 @@
 #include "input/input.h"
 #include "video/decoder.h"
 #include "audio/renderers/renderer.h"
+#ifdef Q_OS_LINUX
+#include "audio/microphone.h"
+#ifdef HAVE_FFMPEG
+#include "video/camera.h"
+#endif
+#endif
 #include "video/overlaymanager.h"
 #include "video/latencystats.h"
 
@@ -322,6 +328,12 @@ private:
     int m_ActiveVideoHeight;
     int m_ActiveVideoFrameRate;
 
+#ifdef Q_OS_LINUX
+    MicrophoneCapture m_Microphone;
+#ifdef HAVE_FFMPEG
+    CameraCapture m_Camera;
+#endif
+#endif
     OpusMSDecoder* m_OpusDecoder;
     IAudioRenderer* m_AudioRenderer;
     OPUS_MULTISTREAM_CONFIGURATION m_ActiveAudioConfig;

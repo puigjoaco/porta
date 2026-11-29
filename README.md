@@ -8,6 +8,8 @@ The UI follows the system light/dark scheme and locale; Spanish ships as a trans
 
 Defaults use the primary display’s native pixel size and refresh rate, approximately 80 Mbps for 2880×1800 at 120 Hz, automatic hardware AV1/HEVC negotiation, no V-Sync or frame pacing, absolute mouse input, fullscreen system-key capture, and audio on the client. Settings override these defaults. LAN is tried before the last active/remote addresses; unreachable LAN connections fall back to the saved remote/manual address.
 
+On Linux, **Settings › Sound › Microphone** forwards the default audio input to a compatible Porta Sunshine host (enabled by default). **Camera** is off by default; enable it before connecting to forward the first available V4L2 webcam. The camera uses MJPEG or YUYV capture and FFmpeg’s `libx264` encoder for 720p30 H.264. Both devices run only during a negotiated streaming session, including while minimized, and close on disconnect. Missing or busy devices leave the desktop stream running. No microphone audio or camera frames are recorded to disk. These extensions require the pinned `puigjoaco/moonlight-common-c` fork; official hosts continue without them.
+
 On Linux, first launch copies an existing Moonlight configuration into `~/.config/Porta/Porta.conf`, retaining pairing and host records. The original is preserved. The migrated client starts with Porta’s desktop streaming defaults; subsequent settings changes are retained.
 
 While streaming under KDE, three-finger touchpad swipes down minimize the stream and up restore fullscreen. Porta reads accessible evdev touchpads without grabbing them and uses KWin’s session D-Bus scripting API to activate only its own streaming window. The reader stops when streaming ends. Membership in the input group/access to the touchpad and KWin scripting are required; no privileges are requested at runtime. KWin may also process the same gesture. Ctrl+Alt+Shift+Q disconnects normally. In the first sessions a short hint shows these controls; it retires after the user has minimized and returned once.
@@ -22,7 +24,7 @@ make -j8
 # Result: app/porta
 ```
 
-The Linux desktop entry uses app ID `app.porta`. In a Wayland session, run with `QT_QPA_PLATFORM=wayland` to select native Wayland; SDL follows Qt’s video platform. The VAAPI/EGL renderer provides hardware decoding without a frame-pacing queue. Fork updates are distributed separately; the upstream binary update prompt is disabled.
+The Linux desktop entry uses app ID `app.porta` and the dark Porta launcher icon in both system themes. In a Wayland session, run with `QT_QPA_PLATFORM=wayland` to select native Wayland; SDL follows Qt’s video platform. The VAAPI/EGL renderer provides hardware decoding without a frame-pacing queue. Fork updates are distributed separately; the upstream binary update prompt is disabled.
 
 The gesture recognizer can be tested without a desktop:
 
