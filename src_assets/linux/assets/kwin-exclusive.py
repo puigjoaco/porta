@@ -325,7 +325,11 @@ function rollback() {
 }
 // KWin does not expose geometryRestore to scripts. Read it by leaving the
 // state temporarily, before any output transaction can alter the restore size.
-var pending=rows.filter(function(s){return s.maximized || s.fullscreen;}), phase=0, tries=0, stable={};
+// Minimized clients may never acknowledge the state change (Electron does not),
+// and a hidden window has no visible rectangle to protect: restore keeps
+// KWin's own normal geometry for them, as for legacy snapshots.
+var pending=rows.filter(function(s){return (s.maximized || s.fullscreen) && !s.minimized;}), phase=0, tries=0, stable={};
+function left(s,w) {return stable[s.id] && stable[s.id].count>=2 && !w.fullScreen && !Number(w.maximizeMode);}
 if(!pending.length) report(rows.filter(alive));
 else {
     var timer=new QTimer();timer.interval=50;timer.timeout.connect(function(){
@@ -344,13 +348,15 @@ else {
         if(phase===0) {
             pending.forEach(function(s){
                 var w=alive(s);if(!w) return;
-                if(ready) s.normalGeometry=rect(w.frameGeometry);
+                // A client that never leaves the state keeps KWin's normal geometry
+                // on restore instead of blocking the virtual output for everyone.
+                if(left(s,w)) s.normalGeometry=rect(w.frameGeometry);
             });
             rollback();
             phase=1;tries=0;stable={};return;
         }
         timer.stop();rollback();
-        report(ready && pending.filter(alive).every(function(s){return !!s.normalGeometry;}) ? rows.filter(alive) : null);
+        report(ready ? rows.filter(alive) : null);
       } catch(error) {timer.stop();rollback();report(null);}
     });
     try {
