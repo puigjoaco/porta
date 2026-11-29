@@ -35,6 +35,9 @@ int main(int argc, char** argv) {
     assert(window);
     NvApp nvapp; Session session(nullptr, nvapp); Session::s_ActiveSession = &session;
     Renderer renderer; VIDEO_STATS stats = {}; SessionLatencyStats latency;
+    // Exercise the shared recorder after RTT sampling. A stale Pacer object
+    // built before the RTT fields existed treats these bytes as its mutex.
+    latency.networkRtt(3, 1);
     {
         Pacer pacer(&renderer, &stats, &latency);
         assert(pacer.initialize(window, 120, false));
@@ -77,6 +80,9 @@ int main(int argc, char** argv) {
         assert(freed && pacer.m_RenderQueue.isEmpty());
         assert(SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_USEREVENT, SDL_USEREVENT) == 0);
     }
+    const auto summary = latency.summary("test", "test", 0, 0);
+    assert(summary["network_rtt_ms"].toInt() == 3);
+    assert(summary["network_rtt_variance_ms"].toInt() == 1);
     stats = {};
     {
         Pacer paced(&renderer, &stats);
