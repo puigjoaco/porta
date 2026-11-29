@@ -1,9 +1,9 @@
 Porta is distributed under the GNU General Public License, version 3 (GPL-3.0).
 
-This repository combines Moonlight Android and Sunshine. Their original license
-texts and copyright notices are preserved in android/LICENSE.txt and
-linux/LICENSE. Consult those files for the applicable terms, including any
-permissions to use later GPL versions. Third-party dependencies and assets retain
+This repository combines Moonlight Android, Moonlight Qt, and Sunshine. Their
+original license texts and copyright notices are preserved in android/LICENSE.txt,
+desktop/LICENSE, and linux/LICENSE. Consult those files for the applicable terms,
+including any permissions to use later GPL versions. Third-party dependencies and assets retain
 their own license terms and notices.
 
 GNU GPL version 3: https://www.gnu.org/licenses/gpl-3.0.html

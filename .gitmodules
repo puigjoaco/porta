@@ -64,3 +64,12 @@
 	path = linux/third-party/wlr-protocols
 	url = https://github.com/LizardByte-infrastructure/wlr-protocols.git
 	branch = master
+[submodule "desktop/moonlight-common-c/moonlight-common-c"]
+	path = desktop/moonlight-common-c/moonlight-common-c
+	url = https://github.com/moonlight-stream/moonlight-common-c.git
+[submodule "desktop/qmdnsengine/qmdnsengine"]
+	path = desktop/qmdnsengine/qmdnsengine
+	url = https://github.com/cgutman/qmdnsengine.git
+[submodule "desktop/app/SDL_GameControllerDB"]
+	path = desktop/app/SDL_GameControllerDB
+	url = https://github.com/gabomdq/SDL_GameControllerDB.git
