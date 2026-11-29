@@ -27,6 +27,7 @@ extern "C" {
 #include "config.h"
 #include "display_device.h"
 #include "globals.h"
+#include "host_latency.h"
 #include "input.h"
 #include "logging.h"
 #include "microphone.h"
@@ -1658,6 +1659,8 @@ namespace stream {
 
       auto session = (session_t *) packet->channel_data;
       auto lowseq = session->video.lowseq;
+      const auto trace_origin = packet->frame_timestamp;
+      host_latency::mark("packetize", trace_origin, packet->frame_index());
 
       std::string_view payload {(char *) packet->data(), packet->data_size()};
       std::vector<uint8_t> payload_with_replacements;
@@ -1937,6 +1940,7 @@ namespace stream {
         });
 
         session->video.lowseq = lowseq;
+        host_latency::mark("sent", trace_origin, packet->frame_index());
       } catch (const std::exception &e) {
         BOOST_LOG(error) << "Broadcast video failed "sv << e.what();
         std::this_thread::sleep_for(100ms);
@@ -1945,6 +1949,25 @@ namespace stream {
 
     shutdown_event->raise(true);
   }
+
+#ifdef SUNSHINE_TESTS
+  namespace testing {
+    /**
+     * @brief Create video-only loopback state without input, discovery or live-service ports.
+     * @param peer Private loopback receiver bound to an ephemeral port.
+     * @return State accepted by the production video sender and capture pipeline.
+     */
+    std::shared_ptr<session_t> loopback_video_session(const udp::endpoint &peer) {
+      auto session = std::make_shared<session_t>();
+      session->config.packetsize = 1392;
+      session->config.minRequiredFecPackets = 0;
+      session->video.lowseq = 0;
+      session->video.peer = peer;
+      session->localAddress = peer.address();
+      return session;
+    }
+  }  // namespace testing
+#endif
 
   /**
    * @brief Run the broadcast audio sender thread.

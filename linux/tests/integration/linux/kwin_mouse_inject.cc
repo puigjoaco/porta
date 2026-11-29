@@ -5,6 +5,7 @@
 #include "src/platform/linux/kwin_text.h"
 
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <string_view>
@@ -20,6 +21,12 @@ int main() {
   double x, y;
   while (std::cin >> type >> x >> y) {
     auto result = kwin::text_result::failed;
+    if (type == 'x' || type == 'k') {
+      // Events that may fail while the compositor is stalled; the source must stay usable.
+      const auto stalled = type == 'x' ? source.motion(x, y, true) : source.key(static_cast<std::uint16_t>(x), y != 0);
+      std::cout << (stalled == kwin::text_result::sent ? "ok" : "failed") << std::endl;
+      continue;
+    }
     if (type == 'a' || type == 'r') result = source.motion(x, y, type == 'a');
     else if (type == 'b') result = source.button(static_cast<unsigned>(x), y != 0);
     else if (type == 'v' || type == 'h') result = source.scroll(static_cast<int>(x), type == 'h');

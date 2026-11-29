@@ -165,6 +165,24 @@ def inner():
             delta = tuple(b - a for a, b in zip(start, end))
             assert delta == (100, -100), (case, delta)
             print(json.dumps({"pixels": case["pixels"], "scale": scale, "absolute_cursor": measured, "relative_cursor_delta": delta}), flush=True)
+        # A compositor stall (session-start or resize modeset) must not disable input for the stream.
+        cx, cy = 200, 200  # Inside every tested desktop; the last case may be an offset-only case.
+
+        def stalled(kind, x, y):
+            injector.stdin.write(f"{kind} {x} {y}\n")
+            injector.stdin.flush()
+            assert select.select([injector.stdout], [], [], 10)[0], "stalled input acknowledgment timeout"
+            return injector.stdout.readline().strip()
+
+        kwin.send_signal(signal.SIGSTOP)
+        try:
+            assert stalled("x", cx + 7, cy) == "failed"
+        finally:
+            kwin.send_signal(signal.SIGCONT)
+        assert stalled("x", cx + 11, cy + 11) == "ok"
+        actual = cursor()
+        assert all(abs(a - b) <= 1 for a, b in zip(actual, (cx + 11, cy + 11))), actual
+        print("PASS pointer input recovers after a 2 s compositor stall", flush=True)
         events = directory / "pointer-events.txt"
         app = subprocess.Popen([str(directory / "pointer-app"), str(events)], stdout=log, stderr=log)
         children.append(app)
@@ -188,6 +206,20 @@ def inner():
         assert records[:100] == ["button 1 ctrl 1"] * 100, records
         assert records[100:125] == ["wheel ctrl 1"] * 25, records
         assert records[125:] == ["button 8 ctrl 0", "button 16 ctrl 0"], records
+        # A release that arrives during a stall is still applied afterwards: no stuck modifier.
+        assert stalled("k", 0xA3, 1) == "ok"
+        kwin.send_signal(signal.SIGSTOP)
+        try:
+            assert stalled("k", 0xA3, 0) == "failed"
+        finally:
+            kwin.send_signal(signal.SIGCONT)
+        inject("b", 1, 1); inject("b", 1, 0)
+        deadline = time.monotonic() + 5
+        while len(events.read_text().splitlines()) < 128:
+            assert time.monotonic() < deadline, events.read_text()
+            time.sleep(.05)
+        assert events.read_text().splitlines()[127] == "button 1 ctrl 0", events.read_text()
+        print("PASS a key release during a compositor stall is applied after recovery", flush=True)
         run(str(ROOT / "cmake-build-kwin/tests/test_sunshine"),
             "--gtest_filter=VirtualHidDeviceTest.KwinPlainScrollPreservesValue120AndModifiedScrollUsesTheSharedSource", cwd=directory)
         print("PASS 100 delayed Ctrl-clicks, 25 Ctrl-scrolls, side/extra buttons, plain value120 routing", flush=True)
