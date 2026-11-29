@@ -451,6 +451,8 @@
     "vk_tune_ull": "Ultra Low Latency (ull)",
     "virtual_display": "Virtual display (KWin)",
     "virtual_display_desc": "Create a client-sized virtual display on Linux/KWin. Requires a logged-in KWin session and PipeWire; otherwise Sunshine uses the configured capture backend.",
+    "virtual_display_reduce_effects": "Reduce desktop effects while streaming (KWin)",
+    "virtual_display_reduce_effects_desc": "Temporarily unload blur and background contrast during streaming to reduce compositing work and fractional-scale artifacts. Restores only effects Sunshine unloaded when the last client disconnects. Enabled by default; applies to all clients, including without a virtual display.",
     "virtual_display_mode": "Virtual display mode",
     "virtual_display_mode_desc": "Extend adds a separate display. Exclusive moves windows to the client display and mirrors it to physical monitors when supported. Physical monitors remain powered on; their original layout is restored after streaming.",
     "virtual_display_mode_extend": "Extend desktop",

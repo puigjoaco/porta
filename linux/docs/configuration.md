@@ -1152,6 +1152,25 @@ and camera receivers remain active throughout. `[resize]` logs report capture
 transaction timing and the result's sequence and dimensions. Clients retain the
 existing rotation reconnect fallback for rejection or a four-second timeout.
 
+### virtual_display_reduce_effects
+
+Linux/KWin only. Default `enabled`. Temporarily unloads the `blur` and
+`backgroundcontrast` effects while any stream is active, for all clients and
+both display modes, even when `virtual_display` is disabled. This reduces GPU
+compositing work and avoids known blur artifacts with fractional display scales.
+Set `virtual_display_reduce_effects = disabled` to keep desktop effects unchanged.
+
+The existing KWin guardian owns this runtime-only policy; it never writes
+`kwinrc`. It saves only currently loaded effects before unloading them, then
+reloads only those still unloaded after the last stream ends. An effect explicitly
+disabled in KDE settings during streaming is left disabled. A separate synced
+`kwin-effects.json` record beside `kwin-exclusive.json` keeps effect recovery
+independent of display reconnects and concurrent streams. EOF, the service's
+`kwin-exclusive.py restore` ExecStopPost command, and the next guardian startup
+recover this record. Records from a different boot or compositor session are
+archived without changing the new desktop. Keep the ExecStopPost hook described
+above for recovery if Sunshine and its guardian are killed together.
+
 ### virtual_display_restore_delay
 
 Linux/KWin exclusive mode only. Integer seconds from `0` to `60`; default `5`.

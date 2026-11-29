@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Exercise the real guardian inside headless KWin; never inherits desktop sockets.
 
-Usage: ~/.local/bin/heavy python3 tests/integration/linux/kwin_exclusive_nested.py
+Usage: ~/.local/bin/heavy python3 tests/integration/linux/kwin_exclusive_nested.py [--effects-only]
 All configuration, D-Bus, Wayland, PipeWire, windows and process groups are private.
 """
 import importlib.util
@@ -51,7 +51,7 @@ def outer():
         env.update(WAYLAND_DISPLAY="exclusive-test", QT_QPA_PLATFORM="wayland", QT_QUICK_BACKEND="software",
                    KWIN_WAYLAND_NO_PERMISSION_CHECKS="1", KWIN_COMPOSE="O2", QT_NO_XDG_DESKTOP_PORTAL="1", KDE_DEBUG="1", XDG_CURRENT_DESKTOP="KDE", EXCLUSIVE_TEST_ROOT=directory)
         env["GCOV_PREFIX"] = str(Path(directory) / "gcov")
-        process = subprocess.Popen(["dbus-run-session", "--", sys.executable, str(__file__), "--inner"], env=env, start_new_session=True)
+        process = subprocess.Popen(["dbus-run-session", "--", sys.executable, str(__file__), "--inner", *(["--effects-only"] if "--effects-only" in sys.argv else [])], env=env, start_new_session=True)
         try:
             status = process.wait(timeout=180)
             print("Nested session exit:", status, flush=True)
@@ -168,6 +168,79 @@ var timer=new QTimer();timer.interval=150;timer.timeout.connect(function(){
         bus = dbus.SessionBus()
         wait(lambda: (Path(os.environ["XDG_RUNTIME_DIR"]) / "exclusive-test").is_socket() and bus.name_has_owner("org.kde.KWin"), "private Wayland socket and KWin D-Bus ready")
         wait(lambda: len(state()) == 2, "two private outputs")
+        # Effects use only the private bus/config and do not require Plasma or
+        # a virtual output. Exercise every selected effect this KWin can load;
+        # some versions no longer provide backgroundcontrast.
+        def effects_loaded():
+            return {name: module.effect_call("isEffectLoaded", name) == "true" for name in module.REDUCED_EFFECTS}
+
+        for name in module.REDUCED_EFFECTS:
+            module.effect_call("loadEffect", name)
+        initial_effects = effects_loaded()
+        assert initial_effects["blur"], "Private compositor cannot load blur"
+        print("NESTED_EFFECTS baseline=" + json.dumps(initial_effects), flush=True)
+        effects_path = Path(os.environ["XDG_STATE_HOME"]) / "sunshine/kwin-effects.json"
+        p = guardian()
+        command(p, {"action": "effects", "sessions": 1, "enabled": False})
+        assert effects_loaded() == initial_effects and not effects_path.exists()
+        command(p, {"action": "effects", "sessions": 1, "enabled": True})
+        assert not any(effects_loaded().values())
+        before = effects_path.read_bytes()
+        command(p, {"action": "effects", "sessions": 2, "enabled": True})
+        command(p, {"action": "effects", "sessions": 1, "enabled": True})
+        assert effects_path.read_bytes() == before and not any(effects_loaded().values())
+        command(p, {"action": "restore"})  # Display reinit cannot release stream effects.
+        assert not any(effects_loaded().values())
+        command(p, {"action": "effects", "sessions": 0, "enabled": True})
+        assert effects_loaded() == initial_effects and not effects_path.exists()
+        print("PASS: real Effects API, option off, concurrent streams, display reinit and last-stream restore", flush=True)
+        command(p, {"action": "effects", "sessions": 1, "enabled": True})
+        p.stdin.close()
+        assert p.wait(timeout=15) == 0
+        assert effects_loaded() == initial_effects and not effects_path.exists()
+        print("PASS: EOF restores effects without a display snapshot", flush=True)
+        p = guardian()
+        command(p, {"action": "effects", "sessions": 1, "enabled": True})
+        p.kill()
+        p.wait(timeout=5)
+        p.stdin.close()
+        run(sys.executable, str(HELPER), "restore")
+        assert effects_loaded() == initial_effects and not effects_path.exists()
+        print("PASS: ExecStopPost restores killed guardian's effect-only record", flush=True)
+        p = guardian()
+        command(p, {"action": "effects", "sessions": 1, "enabled": True})
+        p.kill()
+        p.wait(timeout=5)
+        p.stdin.close()
+        p = guardian()
+        command(p, {"action": "effects", "sessions": 1, "enabled": False})
+        assert effects_loaded() == initial_effects and not effects_path.exists()
+        print("PASS: next startup restores stale effects even when option is now off", flush=True)
+        command(p, {"action": "effects", "sessions": 1, "enabled": True})
+        # These tools write only the fixture's private XDG_CONFIG_HOME.
+        run("kwriteconfig6", "--file", "kwinrc", "--group", "Plugins", "--key", "blurEnabled", "false")
+        if initial_effects["backgroundcontrast"]:
+            module.effect_call("loadEffect", "backgroundcontrast")  # User re-enabled it themselves.
+        command(p, {"action": "effects", "sessions": 0, "enabled": True})
+        assert effects_loaded() == dict(initial_effects, blur=False)
+        run("kwriteconfig6", "--file", "kwinrc", "--group", "Plugins", "--key", "blurEnabled", "--delete")
+        module.effect_call("loadEffect", "blur")
+        command(p, {"action": "effects", "sessions": 1, "enabled": True})
+        run(sys.executable, str(HELPER), "restore")
+        p.wait(timeout=15)
+        p.stdin.close()
+        assert effects_loaded() == initial_effects and not effects_path.exists()
+        print("PASS: user changes respected and manual restore forwards effect-only ownership", flush=True)
+        env = os.environ.copy()
+        env.update(SUNSHINE_TEST_KWIN_EFFECTS="1", SUNSHINE_SKIP_CONFIG_MIGRATION="1")
+        result = subprocess.run([str(BUILD / "tests/test_sunshine"), "--gtest_filter=KwinEffectsNestedTest.*"],
+                                env=env, cwd=directory, capture_output=True, text=True, timeout=45)
+        (directory / "native-effects.log").write_text(result.stdout + result.stderr)
+        assert result.returncode == 0 and "[       OK ]" in result.stdout, result.stdout + result.stderr
+        assert effects_loaded() == initial_effects and not effects_path.exists()
+        print("PASS: native C++ all-client stream counter, concurrency and option off", flush=True)
+        if "--effects-only" in sys.argv:
+            return 0
         original = state()
         # Unequal layout, fractional scale and reversed primary exercise exact restore.
         run("kscreen-doctor", f"output.{original[0]['id']}.position.0,100", f"output.{original[1]['id']}.position.1280,0", f"output.{original[1]['id']}.scale.1.25", f"output.{original[1]['id']}.priority.1")

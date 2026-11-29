@@ -7,6 +7,7 @@
 
 // standard includes
 #include <fstream>
+#include <future>
 #include <limits>
 #include <thread>
 #include <utility>
@@ -672,6 +673,208 @@ sys.exit(result.returncode)
   const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - stopping);
   EXPECT_LT(elapsed, std::chrono::seconds(10));
   evidence << "IN_SESSION_DISCONNECT_DURING_RESIZE elapsed_ms=" << elapsed.count() << std::endl;
+}
+
+namespace kwin {
+  /** @brief Construct independent leases with socket guardians, without desktop access. */
+  class exclusive_test_peer {
+  public:
+    /** @brief Install a socket factory before the first stream or display request. */
+    static std::unique_ptr<exclusive_t> make(std::function<int()> channel) {
+      auto lease = std::unique_ptr<exclusive_t>(new exclusive_t);
+      std::scoped_lock lock(lease->mutex, lease->io_mutex);
+      lease->test_channel = std::move(channel);
+      return lease;
+    }
+  };
+}  // namespace kwin
+
+/** @brief Exercise the native worker against private socket guardians only. */
+class KwinEffectsWorkerTest: public ::testing::TestWithParam<std::string> {
+protected:
+  /** @brief Preserve Wayland discovery while preventing any real guardian launch. */
+  void SetUp() override {
+    if (const auto value = std::getenv("WAYLAND_DISPLAY")) {
+      saved_wayland = value;
+    }
+    setenv("WAYLAND_DISPLAY", "kwin-effects-regression-no-socket", 1);
+    lease = kwin::exclusive_test_peer::make([this] {
+      int sockets[2];
+      if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0) {
+        throw std::runtime_error("Cannot create fake guardian socket");
+      }
+      ++connections;
+      guardians.emplace_back([this, socket = sockets[1]] {
+        std::string line;
+        char byte;
+        while (recv(socket, &byte, 1, 0) == 1) {
+          if (byte != '\n') {
+            line += byte;
+            continue;
+          }
+          const auto command = nlohmann::json::parse(std::exchange(line, {}));
+          const auto action = command.at("action").get<std::string>();
+          std::unique_lock lock(gate);
+          if (action == "effects" && command.at("sessions") != 0) {
+            ++effects_requests;
+            received.notify_all();
+            received.wait(lock, [this] {
+              return !stall_effects;
+            });
+          }
+          actions.push_back(action);
+          const bool ok = action != fail_action;
+          lock.unlock();
+          const auto response = nlohmann::json {{"ok", ok}, {"request_id", command.at("request_id")}}.dump() + "\n";
+          if (send(socket, response.data(), response.size(), MSG_NOSIGNAL) < 0) {
+            break;
+          }
+        }
+        close(socket);
+      });
+      return sockets[0];
+    });
+  }
+
+  /** @brief Release stalled I/O, join the lease and reap only fixture-owned threads. */
+  void TearDown() override {
+    release();
+    if (lease) {
+      lease->stream_stopped();
+      lease.reset();
+    }
+    for (auto &guardian : guardians) {
+      guardian.join();
+    }
+    if (saved_wayland) {
+      setenv("WAYLAND_DISPLAY", saved_wayland->c_str(), 1);
+    } else {
+      unsetenv("WAYLAND_DISPLAY");
+    }
+  }
+
+  /** @brief Wait for a numbered active-stream policy request. */
+  bool wait_effects(unsigned count) {
+    std::unique_lock lock(gate);
+    return received.wait_for(lock, std::chrono::seconds(3), [&] {
+      return effects_requests >= count;
+    });
+  }
+
+  /** @brief Allow the stalled guardian to acknowledge its request. */
+  void release() {
+    std::lock_guard lock(gate);
+    stall_effects = false;
+    received.notify_all();
+  }
+
+  std::optional<std::string> saved_wayland;  ///< Original process discovery setting.
+  std::unique_ptr<kwin::exclusive_t> lease;  ///< Independent native worker under test.
+  std::vector<std::thread> guardians;  ///< Private socket responders joined after lease exit.
+  std::mutex gate;  ///< Protects fake guardian behavior and observations.
+  std::condition_variable received;  ///< Signals arrival and release of effect requests.
+  unsigned effects_requests = 0;  ///< Number of active-stream requests observed.
+  std::atomic_uint connections = 0;  ///< Number of guardian connections opened.
+  bool stall_effects = false;  ///< Hold an effects reply until teardown has been measured.
+  std::string fail_action;  ///< Guardian command to reject for fallback tests.
+  std::vector<std::string> actions;  ///< Accepted command order for display recovery assertions.
+};
+
+TEST_F(KwinEffectsWorkerTest, TeardownDoesNotWaitForStalledEffectsRequest) {
+  auto output = std::make_shared<int>(42);
+  ASSERT_TRUE(lease->prepare(output.get()));
+  ASSERT_TRUE(lease->begin(output.get(), "private-output"));
+  {
+    std::lock_guard lock(gate);
+    stall_effects = true;
+  }
+  lease->stream_started(true);
+  ASSERT_TRUE(wait_effects(1));
+  auto teardown = std::async(std::launch::async, [&] {
+    lease->session_stopping(false);
+    lease->finish(std::move(output), 5);
+  });
+  const auto ready = teardown.wait_for(std::chrono::milliseconds(200));
+  release();  // Always unblock the fixture, even if the regression returns.
+  EXPECT_EQ(ready, std::future_status::ready);
+  teardown.get();
+  lease->stream_stopped();
+  lease.reset();
+  const auto outputs = std::find(actions.begin(), actions.end(), "restore-outputs");
+  const auto windows = std::find(actions.begin(), actions.end(), "restore");
+  ASSERT_NE(outputs, actions.end());
+  ASSERT_NE(windows, actions.end());
+  EXPECT_LT(outputs, windows);
+}
+
+TEST_P(KwinEffectsWorkerTest, DisplaySetupFailureReappliesEffectsDuringCaptureFallback) {
+  lease->stream_started(true);
+  ASSERT_TRUE(wait_effects(1));
+  {
+    std::lock_guard lock(gate);
+    fail_action = GetParam();
+  }
+  int output = 42;
+  if (GetParam() == "prepare") {
+    EXPECT_FALSE(lease->prepare(&output));
+  } else {
+    ASSERT_TRUE(lease->prepare(&output));
+    EXPECT_FALSE(lease->begin(&output, "private-output"));
+  }
+  EXPECT_TRUE(wait_effects(2));
+  EXPECT_EQ(connections, 2);
+}
+
+TEST_F(KwinEffectsWorkerTest, RepeatedEffectsFailuresKeepRetryCadence) {
+  {
+    std::lock_guard lock(gate);
+    fail_action = "effects";
+  }
+  lease->stream_started(true);
+  ASSERT_TRUE(wait_effects(2));
+  const auto started = std::chrono::steady_clock::now();
+  ASSERT_TRUE(wait_effects(3));
+  EXPECT_GE(std::chrono::steady_clock::now() - started, std::chrono::milliseconds(200));
+}
+
+INSTANTIATE_TEST_SUITE_P(DisplaySetup, KwinEffectsWorkerTest, ::testing::Values("prepare", "enter"));
+
+TEST(KwinEffectsNestedTest, AllClientsShareRuntimeEffectsUntilLastDisconnect) {
+  const auto runtime = lizardbyte::common::get_env("XDG_RUNTIME_DIR");
+  if (lizardbyte::common::get_env("SUNSHINE_TEST_KWIN_EFFECTS") != "1" || runtime.find("/sunshine-exclusive-") == std::string::npos) {
+    GTEST_SKIP() << "Requires the isolated nested-KWin effect harness";
+  }
+  const auto loaded = [] {
+    namespace bp = boost::process::v1;
+    bp::ipstream output;
+    bp::child query(bp::search_path("qdbus6"), bp::args(std::vector<std::string> {"org.kde.KWin", "/Effects", "org.kde.kwin.Effects.isEffectLoaded", "blur"}), bp::std_out > output, bp::std_err > bp::null);
+    std::string result;
+    std::getline(output, result);
+    query.wait();
+    EXPECT_EQ(query.exit_code(), 0);
+    return result == "true";
+  };
+  const auto wait_loaded = [&](bool expected) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (loaded() != expected && std::chrono::steady_clock::now() < end) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return loaded() == expected;
+  };
+  auto &lease = kwin::exclusive_t::instance();
+  ASSERT_TRUE(loaded());
+  lease.stream_started(false);
+  std::this_thread::sleep_for(std::chrono::milliseconds(350));
+  EXPECT_TRUE(loaded());
+  lease.stream_stopped();
+  lease.stream_started(true);
+  EXPECT_TRUE(wait_loaded(false));
+  lease.stream_started(true);  // Another client uses the same guardian policy.
+  lease.stream_stopped();
+  std::this_thread::sleep_for(std::chrono::milliseconds(350));
+  EXPECT_FALSE(loaded());
+  lease.stream_stopped();
+  EXPECT_TRUE(wait_loaded(true));
 }
 
 TEST(KwinExclusiveNestedTest, ReconnectKeepsOutputAndFinalDisconnectExpires) {

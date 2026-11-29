@@ -783,6 +783,7 @@ namespace config {
     false,  // virtual_display
     100,  // virtual_display_scale
     "extend",  // virtual_display_mode
+    true,  // virtual_display_reduce_effects
     5,  // virtual_display_restore_delay
 
     {
@@ -1705,6 +1706,7 @@ namespace config {
     bool_f(vars, "virtual_display", video.virtual_display);
     int_between_f(vars, "virtual_display_scale", video.virtual_display_scale, {100, 400});
     string_restricted_f(vars, "virtual_display_mode", video.virtual_display_mode, {"extend", "exclusive"});
+    bool_f(vars, "virtual_display_reduce_effects", video.virtual_display_reduce_effects);
     int_between_f(vars, "virtual_display_restore_delay", video.virtual_display_restore_delay, {0, 60});
 
     generic_f(vars, "dd_configuration_option", video.dd.configuration_option, dd::config_option_from_view);

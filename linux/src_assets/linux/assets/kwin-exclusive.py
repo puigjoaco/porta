@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Crash-safe KWin mirrored exclusive-output guardian and emergency restore command.
+"""Crash-safe KWin output/effect guardian and emergency restore command.
 
 The private stdin/stdout channel is a lifeline owned by Sunshine. EOF restores
 immediately. The service must also run `restore` in ExecStopPost because systemd
@@ -30,6 +30,18 @@ SCRIPT_NAME = "sunshine-exclusive"
 RECOVERY_TIMEOUT = 7
 WINDOW_TIMEOUT = 2.5
 OPERATION = threading.local()
+REDUCED_EFFECTS = ("blur", "backgroundcontrast")
+
+
+def effect_call(method, name):
+    """Change/query only the selected compositor's runtime effects over D-Bus."""
+    return run("qdbus6", "org.kde.KWin", "/Effects", "org.kde.kwin.Effects." + method, name)
+
+
+def effect_setting(name):
+    """Read a user preference solely to respect explicit disables during streaming."""
+    return run("kreadconfig6", "--file", "kwinrc", "--group", "Plugins",
+               "--key", name + "Enabled", "--default", "unset").lower()
 
 
 def operation_timeout():
@@ -253,10 +265,17 @@ function report(value) {
 
 
 class Guardian:
-    """Serialize monitor transactions and keep recovery data until verified."""
+    """Serialize monitor/effect transactions and retain recovery until verified."""
 
     def __init__(self, path, reporter):
         self.path, self.reporter = path, reporter
+        self.effects_path = path.with_name("kwin-effects.json")
+        try:
+            self.effects = json.loads(self.effects_path.read_text()) if self.effects_path.exists() else None
+            if self.effects is not None and not isinstance(self.effects, dict):
+                raise ValueError("Invalid effect recovery record")
+        except ValueError:
+            self.effects = {"invalid": True}  # Never block independent display recovery.
         self.pointer = None
         self.recovery_deadline = None
         self.active_output = None
@@ -266,6 +285,75 @@ class Guardian:
                 raise ValueError("Unknown snapshot format")
         except (ValueError, AttributeError):
             self.state = {"invalid": True}  # Preserve the file; still recover visible monitors.
+
+    def reduce_effects(self, sessions, enabled=True):
+        """Reconcile the process-wide stream count without touching display snapshots."""
+        if not sessions or not enabled:
+            self.restore_effects()
+            return
+        if self.effects is not None:
+            return  # Concurrent clients and capture reinitialization share one original.
+        saved = {"version": 1, "identity": recovery_identity(), "unloaded": {},
+                 "guardian_pid": os.getpid(), "guardian_start": process_start(os.getpid())}
+        # Keep even an empty record to avoid re-sampling on concurrent starts.
+        atomic_save(self.effects_path, saved)
+        self.effects = saved
+        for name in REDUCED_EFFECTS:
+            if effect_call("isEffectLoaded", name) != "true":
+                continue
+            saved["unloaded"][name] = effect_setting(name)
+            # Write intent before the D-Bus call: a killed guardian can recover
+            # whether it died just before, during, or just after the unload.
+            atomic_save(self.effects_path, saved)
+            effect_call("unloadEffect", name)
+            if effect_call("isEffectLoaded", name) == "true":
+                raise RuntimeError("KWin did not unload effect " + name)
+            print("exclusive: unloaded effect=" + name, file=sys.stderr)
+
+    def restore_effects(self):
+        """Recover only owned effects once; retain failed loads for the next guardian."""
+        saved = self.effects
+        if saved is None:
+            return
+        if saved.get("version") != 1 or not isinstance(saved.get("unloaded"), dict):
+            raise RuntimeError("Unknown effect recovery format; snapshot retained")
+        if saved.get("identity") != recovery_identity():
+            archive = self.effects_path.with_name("kwin-effects.stale-" + str(uuid.uuid4()) + ".json")
+            self.effects_path.replace(archive)
+            sync_directory(self.effects_path.parent)
+            self.effects = None
+            print("exclusive: stale effect recovery archived; current effects unchanged", file=sys.stderr)
+            return
+        error = None
+        for name, previous_setting in list(saved["unloaded"].items()):
+            if name not in REDUCED_EFFECTS:
+                raise RuntimeError("Unknown owned effect; snapshot retained")
+            try:
+                disabled = previous_setting != "false" and effect_setting(name) == "false"
+                if disabled:
+                    print("exclusive: effect left disabled by user=" + name, file=sys.stderr)
+                elif effect_call("isEffectLoaded", name) != "true":
+                    effect_call("loadEffect", name)
+                    if effect_call("isEffectLoaded", name) != "true":
+                        raise RuntimeError("KWin did not reload effect " + name)
+                    print("exclusive: restored effect=" + name, file=sys.stderr)
+                del saved["unloaded"][name]
+                atomic_save(self.effects_path, saved)
+            except Exception as failure:
+                error = failure
+        if error is not None:
+            raise error
+        self.effects_path.unlink()
+        sync_directory(self.effects_path.parent)
+        self.effects = None
+
+    def restore_all(self, windows=True):
+        """Always attempt effects even when independent display recovery fails."""
+        try:
+            self.restore(windows=windows)
+        finally:
+            with operation_budget(time.monotonic() + RECOVERY_TIMEOUT):
+                self.restore_effects()
 
     def script(self, code, keep=False):
         """Run an acknowledged script; stale script instances are always unloaded."""
@@ -646,8 +734,7 @@ var timer=new QTimer();timer.interval=100;timer.timeout.connect(recover);timer.s
 
     def recover_previous(self):
         """Recover safety-critical state before connect without replaying old windows."""
-        if self.state is not None:
-            self.restore(windows=False)
+        self.restore_all(windows=False)
 
     def restore(self, finish=True, windows=True):
         """Bound the entire recovery cycle, including output/final phases and EOF."""
@@ -896,26 +983,27 @@ def main():
     directory = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "sunshine"
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = directory / "kwin-exclusive.json"
+    effects_path = directory / "kwin-effects.json"
     lock = path.with_suffix(".lock").open("a")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        if args.action == "restore" and not path.exists():
+        if args.action == "restore" and not path.exists() and not effects_path.exists():
             return
         if args.action != "restore":
             raise RuntimeError("Exclusive guardian already running")
-        state = json.loads(path.read_text())
+        state = json.loads((path if path.exists() else effects_path).read_text())
         pid = state["guardian_pid"]
         if process_start(pid) != state["guardian_start"]:
             raise RuntimeError("Guardian identity changed; snapshot retained")
         os.kill(pid, signal.SIGUSR1)
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
-            if not path.exists():
+            if not path.exists() and not effects_path.exists():
                 return
             time.sleep(0.1)
         raise RuntimeError("Guardian restore failed; snapshot retained")
-    if args.action == "restore" and not path.exists():
+    if args.action == "restore" and not path.exists() and not effects_path.exists():
         return  # Pre-login service stop needs neither KWin nor Python D-Bus.
     # Imported only for an actual transaction, allowing pure tests without KDE.
     import dbus
@@ -956,7 +1044,7 @@ def main():
         """Consume lifeline commands while GLib dispatches script callbacks."""
         try:
             if args.action == "restore":
-                guardian.restore()
+                guardian.restore_all()
                 return
             guardian.recover_previous()
             buffer = b""
@@ -983,6 +1071,9 @@ def main():
                             guardian.restore(finish=False)
                         elif request["action"] == "restore":
                             guardian.restore()
+                        elif request["action"] == "effects":
+                            with operation_budget(time.monotonic() + RECOVERY_TIMEOUT):
+                                guardian.reduce_effects(request["sessions"], request["enabled"])
                         else:
                             raise RuntimeError("Unknown guardian action")
                         response = {"ok": True, "pointer": guardian.pointer}
@@ -990,7 +1081,7 @@ def main():
                         print(f"exclusive: {error}", file=sys.stderr)
                         # Initialization recovers immediately. EOF shares the
                         # same deadline and never retries abandoned windows.
-                        if request.get("action") not in ("restore", "restore-outputs", "resize"):
+                        if request.get("action") not in ("restore", "restore-outputs", "resize", "effects"):
                             try:
                                 guardian.restore()
                             except Exception as restore_error:
@@ -1003,7 +1094,7 @@ def main():
             status[0] = 1
         finally:
             try:
-                guardian.restore()
+                guardian.restore_all()
             except Exception as error:
                 print(f"exclusive final restore: {error}", file=sys.stderr)
                 status[0] = 1
