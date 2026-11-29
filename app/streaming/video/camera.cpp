@@ -1,5 +1,6 @@
 #include "camera.h"
 #include "cameraencoder.h"
+#include "camerapipewire.h"
 #include <QDir>
 #include <QFile>
 #include <SDL.h>
@@ -11,6 +12,7 @@
 #include <unistd.h>
 #include <time.h>
 #include <cerrno>
+#include <cstring>
 #include <utility>
 #include <vector>
 
@@ -57,11 +59,30 @@ struct CameraDevice
             v4l2_capability caps{};
             if (cameraIoctl(fd, VIDIOC_QUERYCAP, &caps) == 0) {
                 unsigned capabilities = caps.capabilities & V4L2_CAP_DEVICE_CAPS ? caps.device_caps : caps.capabilities;
-                if ((capabilities & V4L2_CAP_VIDEO_CAPTURE) && (capabilities & V4L2_CAP_STREAMING)) break;
+                const QString card = QString::fromLatin1(reinterpret_cast<const char*>(caps.card),
+                                                          strnlen(reinterpret_cast<const char*>(caps.card), sizeof(caps.card)));
+                const QString driver = QString::fromLatin1(reinterpret_cast<const char*>(caps.driver),
+                                                            strnlen(reinterpret_cast<const char*>(caps.driver), sizeof(caps.driver)));
+                bool webcamFormat = false;
+                v4l2_fmtdesc supported{};
+                supported.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+                for (; supported.index < 256 && cameraIoctl(fd, VIDIOC_ENUM_FMT, &supported) == 0; ++supported.index) {
+                    if (supported.pixelformat == V4L2_PIX_FMT_MJPEG || supported.pixelformat == V4L2_PIX_FMT_YUYV)
+                        webcamFormat = true;
+                }
+                if ((capabilities & V4L2_CAP_VIDEO_CAPTURE) && (capabilities & V4L2_CAP_STREAMING) && webcamFormat &&
+                    !card.contains("isys", Qt::CaseInsensitive) && !driver.contains("ipu", Qt::CaseInsensitive) &&
+                    configure()) return true;
             }
+            for (const auto& buffer : buffers) munmap(buffer.data, buffer.length);
+            buffers.clear();
             close(fd); fd = -1;
         }
-        if (fd < 0) return false;
+        return false;
+    }
+
+    bool configure()
+    {
         bool formatSet = false;
         for (auto pixelFormat : {V4L2_PIX_FMT_MJPEG, V4L2_PIX_FMT_YUYV}) {
             format = {};
@@ -115,6 +136,18 @@ void CameraCapture::run()
     if (m_Stopping.load()) return;
     CameraEncoder encoder;
     bool failed = !encoder.isValid();
+#ifdef HAVE_PIPEWIRE_CAMERA
+    if (!failed && !m_Stopping.load()) {
+        auto result = cameraCapturePipeWire(encoder, m_Stopping, m_Send);
+        if (result != CameraPipeWireResult::NoCamera) {
+            encoder.stop(m_Send);
+            if (result == CameraPipeWireResult::Failed && !m_Stopping.load()) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "Camera unavailable: PipeWire capture, encoding or transport failed; continuing stream");
+            }
+            return;
+        }
+    }
+#endif
     {
         CameraDevice camera;
         if (!failed && !m_Stopping.load()) failed = !camera.openDefault();

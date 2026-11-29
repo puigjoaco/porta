@@ -2,6 +2,7 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/opt.h>
+#include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
 }
 
@@ -14,6 +15,8 @@ CameraEncoder::CameraEncoder()
     if (!m_Encoder) return;
     m_Encoder->width = 1280; m_Encoder->height = 720;
     m_Encoder->pix_fmt = AV_PIX_FMT_YUV420P;
+    m_Encoder->color_range = AVCOL_RANGE_MPEG;
+    m_Encoder->colorspace = AVCOL_SPC_SMPTE170M;
     m_Encoder->time_base = AVRational{1, 30};
     m_Encoder->framerate = AVRational{30, 1};
     m_Encoder->bit_rate = 2000000;
@@ -50,10 +53,8 @@ bool CameraEncoder::encode(const unsigned char* data, int length, int width, int
                            bool mjpeg, uint64_t timestamp, bool forceKey, const CameraPacketizer::Sender& send)
 {
     if (!isValid() || !data || length <= 0 || width < 160 || height < 120 ||
-        width > 1920 || height > 1080 || av_frame_make_writable(m_Frame) < 0) return false;
-    const uint8_t* planes[4] = {data, nullptr, nullptr, nullptr};
-    int strides[4] = {stride, 0, 0, 0};
-    AVPixelFormat pixelFormat = AV_PIX_FMT_YUYV422;
+        width > 1920 || height > 1080) return false;
+    CameraRawFrame frame;
     if (mjpeg) {
         if (!m_Decoder) {
             const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_MJPEG);
@@ -72,13 +73,38 @@ bool CameraEncoder::encode(const unsigned char* data, int length, int width, int
         if (result < 0 || avcodec_receive_frame(m_Decoder, m_Decoded) < 0) return false;
         width = m_Decoded->width; height = m_Decoded->height;
         if (width < 160 || height < 120 || width > 1920 || height > 1080) return false;
-        pixelFormat = static_cast<AVPixelFormat>(m_Decoded->format);
-        for (int i = 0; i < 4; ++i) { planes[i] = m_Decoded->data[i]; strides[i] = m_Decoded->linesize[i]; }
+        frame.width = width; frame.height = height;
+        frame.format = static_cast<AVPixelFormat>(m_Decoded->format);
+        frame.colorRange = m_Decoded->color_range;
+        frame.colorSpace = m_Decoded->colorspace;
+        for (int i = 0; i < 4; ++i) { frame.data[i] = m_Decoded->data[i]; frame.strides[i] = m_Decoded->linesize[i]; }
     }
-    else if (stride < width * 2 || static_cast<int64_t>(stride) * height > length) return false;
-    m_Scale = sws_getCachedContext(m_Scale, width, height, pixelFormat, 1280, 720,
+    else {
+        CameraPlane plane{data, static_cast<size_t>(length), stride};
+        if (!cameraRawFrame(width, height, AV_PIX_FMT_YUYV422, &plane, 1, frame)) return false;
+    }
+    return encodeRaw(frame, timestamp, forceKey, send);
+}
+
+bool CameraEncoder::encodeRaw(const CameraRawFrame& frame, uint64_t timestamp, bool forceKey,
+                              const CameraPacketizer::Sender& send)
+{
+    if (!isValid() || !frame.data[0] || frame.width < 160 || frame.height < 120 ||
+        frame.width > 1920 || frame.height > 1080 || av_frame_make_writable(m_Frame) < 0) return false;
+    m_Scale = sws_getCachedContext(m_Scale, frame.width, frame.height, frame.format, 1280, 720,
                                    AV_PIX_FMT_YUV420P, SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
-    if (!m_Scale || sws_scale(m_Scale, planes, strides, 0, height, m_Frame->data, m_Frame->linesize) != 720) return false;
+    const auto* description = av_pix_fmt_desc_get(frame.format);
+    if (!m_Scale || !description) return false;
+    // Cached contexts can retain the preceding MJPEG frame's full-range setting.
+    // Reset it on every input format/range change, and describe the output in H264.
+    bool fullRange = frame.colorRange == AVCOL_RANGE_JPEG || (description->flags & AV_PIX_FMT_FLAG_RGB) ||
+            frame.format == AV_PIX_FMT_YUVJ420P || frame.format == AV_PIX_FMT_YUVJ422P || frame.format == AV_PIX_FMT_YUVJ444P;
+    int colorspace = frame.colorSpace == AVCOL_SPC_BT709 ? SWS_CS_ITU709 :
+                     frame.colorSpace == AVCOL_SPC_BT2020_NCL ? SWS_CS_BT2020 :
+                     frame.colorSpace == AVCOL_SPC_SMPTE240M ? SWS_CS_SMPTE240M : SWS_CS_DEFAULT;
+    if (sws_setColorspaceDetails(m_Scale, sws_getCoefficients(colorspace), fullRange,
+                                sws_getCoefficients(SWS_CS_DEFAULT), 0, 0, 1 << 16, 1 << 16) < 0 ||
+        sws_scale(m_Scale, frame.data, frame.strides, 0, frame.height, m_Frame->data, m_Frame->linesize) != 720) return false;
     m_Frame->pts = m_FrameNumber++;
     m_Frame->pict_type = forceKey ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
     if (avcodec_send_frame(m_Encoder, m_Frame) < 0) return false;

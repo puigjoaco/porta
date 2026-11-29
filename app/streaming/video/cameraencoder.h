@@ -1,6 +1,7 @@
 #pragma once
 
 #include "camerapacketizer.h"
+#include "cameraframe.h"
 
 struct AVCodecContext;
 struct AVFrame;
@@ -17,6 +18,8 @@ public:
     bool isValid() const;
     bool encode(const unsigned char* data, int length, int width, int height, int stride,
                 bool mjpeg, uint64_t timestamp, bool forceKey, const CameraPacketizer::Sender& send);
+    bool encodeRaw(const CameraRawFrame& frame, uint64_t timestamp, bool forceKey,
+                   const CameraPacketizer::Sender& send);
     void stop(const CameraPacketizer::Sender& send);
 
 private:

@@ -8,7 +8,7 @@ The UI follows the system light/dark scheme and locale; Spanish ships as a trans
 
 Defaults use the primary display’s native pixel size and refresh rate, approximately 80 Mbps for 2880×1800 at 120 Hz, automatic hardware AV1/HEVC negotiation, no V-Sync or frame pacing, absolute mouse input, fullscreen system-key capture, and audio on the client. Settings override these defaults. LAN is tried before the last active/remote addresses; unreachable LAN connections fall back to the saved remote/manual address.
 
-On Linux, **Settings › Sound › Microphone** forwards the default audio input to a compatible Porta Sunshine host (enabled by default). **Camera** is off by default; enable it before connecting to forward the first available V4L2 webcam. The camera uses MJPEG or YUYV capture and FFmpeg’s `libx264` encoder for 720p30 H.264. Both devices run only during a negotiated streaming session, including while minimized, and close on disconnect. Missing or busy devices leave the desktop stream running. No microphone audio or camera frames are recorded to disk. These extensions require the pinned `puigjoaco/moonlight-common-c` fork; official hosts continue without them.
+On Linux, **Settings › Sound › Microphone** forwards the default audio input to a compatible Porta Sunshine host (enabled by default). **Camera** is off by default; enable it before connecting to forward the default PipeWire camera, including MIPI cameras exposed through libcamera. Without a default, the available video source with the highest session priority is selected. PipeWire capture uses raw NV12, YUV or RGB frames and FFmpeg’s `libx264` encoder for up to 720p30 H.264. If PipeWire is unavailable or has no camera, Porta falls back to a V4L2 webcam supporting MJPEG or YUYV, skipping raw ISP/ISYS nodes. A busy or denied PipeWire camera does not trigger that fallback. Both devices run only during a negotiated streaming session, including while minimized, and close on disconnect. Missing or busy devices leave the desktop stream running. No microphone audio or camera frames are recorded to disk. These extensions require the pinned `puigjoaco/moonlight-common-c` fork; official hosts continue without them. Build with `libpipewire-0.3-dev` installed to enable PipeWire camera support.
 
 On Linux, first launch copies an existing Moonlight configuration into `~/.config/Porta/Porta.conf`, retaining pairing and host records. The original is preserved. The migrated client starts with Porta’s desktop streaming defaults; subsequent settings changes are retained.
 
@@ -31,6 +31,17 @@ The gesture recognizer can be tested without a desktop:
 ```sh
 g++ -std=c++17 tests/desktopgestures_test.cpp -o /tmp/porta-gesture-test
 /tmp/porta-gesture-test
+```
+
+The PipeWire camera test captures only a synthetic `videotestsrc` in a private
+PipeWire/WirePlumber session with hardware monitors disabled:
+
+```sh
+g++ -std=c++17 -fPIC -UNDEBUG tests/camera_pipewire_test.cpp \
+    app/streaming/video/cameraencoder.cpp app/streaming/video/camerapipewire.cpp \
+    $(pkg-config --cflags --libs Qt6Core libavcodec libavutil libswscale libpipewire-0.3) \
+    -pthread -o /tmp/porta-camera-pipewire-test
+python3 tests/camera_pipewire_smoke.py /tmp/porta-camera-pipewire-test
 ```
 
 ---

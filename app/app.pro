@@ -253,7 +253,13 @@ linux {
     HEADERS += streaming/input/desktopgestures.h streaming/input/swiperecognizer.h
     ffmpeg {
         SOURCES += streaming/video/camera.cpp streaming/video/cameraencoder.cpp
-        HEADERS += streaming/video/camera.h streaming/video/cameraencoder.h streaming/video/camerapacketizer.h
+        HEADERS += streaming/video/camera.h streaming/video/cameraencoder.h streaming/video/camerapacketizer.h \
+                   streaming/video/cameraframe.h streaming/video/camerapipewire.h
+        packagesExist(libpipewire-0.3) {
+            PKGCONFIG += libpipewire-0.3
+            DEFINES += HAVE_PIPEWIRE_CAMERA
+            SOURCES += streaming/video/camerapipewire.cpp
+        }
     }
 }
 
