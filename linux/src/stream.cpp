@@ -1150,7 +1150,7 @@ namespace stream {
     std::array<uint8_t, 64> encrypted {};
     auto payload = encode_control(session, plaintext, encrypted);
     session->broadcast_ref->control_server.send(payload, session->control.peer);
-    BOOST_LOG(info) << "[resize] Result sequence=" << result.mode.sequence << " status=" << result.failed << " size=" << result.mode.width << 'x' << result.mode.height;
+    BOOST_LOG(info) << "[resize] Result sequence=" << result.mode.sequence << " status=" << (result.failed ? "failed" : "applied") << " size=" << result.mode.width << 'x' << result.mode.height;
   }
 
   /**

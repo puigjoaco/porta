@@ -521,7 +521,7 @@ assert.deepEqual(clients.map(w=>w.writes),before);
                 guardian.restore_windows(saved)
             restore = script.call_args.args[0].split(";\n", 1)[1]
             for maximized, fullscreen, scenario in [(m, f, s) for m, f in [(1, False), (2, False), (3, False), (0, True), (3, True)]
-                                                    for s in ("restore", "timeout-before-capture", "timeout-after-capture", "closed", "script-error")]:
+                                                    for s in ("restore", "timeout-before-capture", "timeout-after-capture", "closed", "script-error", "unresponsive", "minimized")]:
                 with self.subTest(maximized=maximized, fullscreen=fullscreen, scenario=scenario):
                     replay = r"""
 const assert=require('node:assert/strict');
@@ -557,8 +557,21 @@ function rect(g){return copy(g);}
 function windows(){return w.deleted ? [] : [w];}
 function screen(){return target;}
 w.setMaximize(!!(input.maximized&1),!!(input.maximized&2));w.fullScreen=input.fullscreen;
+if(input.scenario==='minimized') w.minimized=true;
 eval(input.snapshot);
 const durableRows=JSON.parse(JSON.stringify(result)), originalBounds=copy(w.frameGeometry);
+if(input.scenario==='unresponsive' || input.scenario==='minimized') {
+    // A client that never acknowledges the state change (Electron while minimized).
+    let writes=0;w.setMaximize=()=>{++writes;};
+    Object.defineProperty(w,'fullScreen',{get(){return full;},set(){++writes;}});
+    eval(input.prepare);tick();
+    assert.ok(Array.isArray(result),'a stuck window must not block the virtual output');
+    assert.equal(result[0].normalGeometry,undefined);
+    assert.equal(w.maximizeMode,input.maximized);assert.equal(w.fullScreen,input.fullscreen);
+    assert.deepEqual(w.frameGeometry,originalBounds);
+    if(input.scenario==='minimized') assert.equal(writes,0,'minimized windows are left alone');
+    process.exit(0);
+}
 eval(input.prepare);
 if(input.scenario.startsWith('timeout')) {
     assert.equal(w.maximizeMode,0);assert.equal(w.fullScreen,false);
