@@ -1742,6 +1742,10 @@ namespace video {
           resize_reinit = true;
           return false;
         }
+        if (capture_ctxs.size() == 1 && capture_ctxs.front().config.display_recovery && capture_ctxs.front().config.display_recovery->ready()) {
+          artificial_reinit = true;
+          return false;
+        }
         if (switch_display_event->peek()) {
           artificial_reinit = true;
           return false;
@@ -1858,6 +1862,11 @@ namespace video {
             }
 
             display_wp = disp;
+            for (auto &ctx : capture_ctxs) {
+              if (ctx.config.resize) {
+                ctx.config.resize->enable(capture_ctxs.size() == 1 && disp->owns_virtual_output());
+              }
+            }
 
             reinit_event.reset();
             continue;
@@ -2893,6 +2902,10 @@ namespace video {
           ++pos;
         })
 
+        if (synced_session_ctxs.size() == 1 && synced_session_ctxs.front()->config.display_recovery && synced_session_ctxs.front()->config.display_recovery->ready()) {
+          ec = platf::capture_e::reinit;
+          return false;
+        }
         if (switch_display_event->peek()) {
           ec = platf::capture_e::reinit;
           return false;
@@ -3066,6 +3079,12 @@ namespace video {
 #endif
   }
 
+#ifdef SUNSHINE_TESTS
+  namespace testing {
+    bool force_sync_capture = false;  ///< Exercise the synchronous reinit path with the software encoder.
+  }
+#endif
+
   /**
    * @brief Capture and encode video for a streaming session.
    *
@@ -3080,11 +3099,16 @@ namespace video {
   ) {
     config = resolve_dynamic_range(*chosen_encoder, config);
     config.client_stream = true;
+    config.display_recovery = std::make_shared<platf::display_recovery_t>();
 
     auto idr_events = mail->event<bool>(mail::idr);
 
     idr_events->raise(true);
-    if (chosen_encoder->flags & PARALLEL_ENCODING) {
+    if ((chosen_encoder->flags & PARALLEL_ENCODING)
+#ifdef SUNSHINE_TESTS
+        && !testing::force_sync_capture
+#endif
+    ) {
       capture_async(std::move(mail), config, channel_data);
     } else {
       safe::signal_t join_event;

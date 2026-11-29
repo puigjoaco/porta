@@ -28,6 +28,7 @@
 #include <nlohmann/json.hpp>
 #include <pipewire/pipewire.h>
 #include <poll.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <wayland-client.h>
 
@@ -364,10 +365,14 @@ namespace kwin {
 
       wl_registry = wl_display_get_registry(wl_display);
       wl_registry_add_listener(wl_registry, &registry_listener, this);
-      wl_display_roundtrip(wl_display);
+      if (!wl::display_t::roundtrip(wl_display)) {
+        return -1;
+      }
 
       // We need a second roundtrip after binding outputs to get wl_output events
-      wl_display_roundtrip(wl_display);
+      if (!wl::display_t::roundtrip(wl_display)) {
+        return -1;
+      }
 
       return 0;
     }
@@ -978,6 +983,100 @@ namespace kwin {
 
 // Public API for misc.cpp
 namespace platf {
+  /**
+   * @brief Check the configured user's endpoint without connecting or changing outputs.
+   * @return True for a socket owned by this user, never the greeter's compositor.
+   */
+  bool kwin_user_endpoint_available() {
+    const auto name = lizardbyte::common::get_env("WAYLAND_DISPLAY");
+    const auto runtime = lizardbyte::common::get_env("XDG_RUNTIME_DIR");
+    if (name.empty() || runtime.empty()) {
+      return false;
+    }
+    const auto path = std::filesystem::path(name).is_absolute() ? std::filesystem::path(name) : std::filesystem::path(runtime) / name;
+    struct stat endpoint {};
+    return stat(path.c_str(), &endpoint) == 0 && S_ISSOCK(endpoint.st_mode) && endpoint.st_uid == getuid();
+  }
+
+  /**
+   * @brief Wait off the capture thread for KWin and a routable exclusive Plasma layout.
+   * @param recovery Session state that owns cancellation and suppresses repeat attempts.
+   * @param exclusive Require Plasma's layout API before the guardian snapshots panels.
+   * @param unavailable Whether the endpoint was absent before the failed virtual request.
+   */
+  void kwin_watch_compositor(const std::shared_ptr<display_recovery_t> &recovery, bool exclusive, bool unavailable) {
+    recovery->arm([exclusive, unavailable](std::stop_token stop) mutable {
+      using readiness_e = display_recovery_t::readiness_e;
+      g_autoptr(GCancellable) cancel = g_cancellable_new();
+      std::stop_callback cancellation(stop, [cancel] {
+        g_cancellable_cancel(cancel);
+      });
+      auto missing = [&] {
+        unavailable = true;
+        return readiness_e::unavailable;
+      };
+      if (!kwin_user_endpoint_available()) {
+        return missing();
+      }
+      const auto address = lizardbyte::common::get_env("DBUS_SESSION_BUS_ADDRESS");
+      if (address.empty()) {
+        return missing();
+      }
+      // Authentication has no GLib timeout parameter. Bound it (and the whole
+      // probe) independently, while session cancellation interrupts it immediately.
+      std::mutex timeout_mutex;
+      std::condition_variable_any timeout_changed;
+      std::jthread timeout([&](std::stop_token timer_stop) {
+        std::unique_lock lock(timeout_mutex);
+        timeout_changed.wait_for(lock, timer_stop, 250ms, [] {
+          return false;
+        });
+        if (!timer_stop.stop_requested()) {
+          g_cancellable_cancel(cancel);
+        }
+      });
+      g_autoptr(GDBusConnection) bus = g_dbus_connection_new_for_address_sync(address.c_str(), GDBusConnectionFlags(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION), nullptr, cancel, nullptr);
+      if (!bus) {
+        return missing();
+      }
+      auto owned = [&](const char *name) {
+        g_autoptr(GVariant) reply = g_dbus_connection_call_sync(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", g_variant_new("(s)", name), G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 250, cancel, nullptr);
+        gboolean value = false;
+        if (reply) {
+          g_variant_get(reply, "(b)", &value);
+        }
+        return bool(value);
+      };
+      if (!owned("org.kde.KWin")) {
+        return missing();
+      }
+      if (exclusive) {
+        if (!owned("org.kde.plasmashell")) {
+          return missing();
+        }
+        // Read only: no virtual output, cursor movement or layout mutation as a probe.
+        const char *script =
+          "var ds=desktops().filter(function(d){return d.screen>=0;});"
+          "print(JSON.stringify(ds.length>0 && ds.length===screenCount && ds.every(function(d){return screenGeometry(d.screen).width>0;})"
+          " && panels().filter(function(p){return p.screen>=0;}).every(function(p){return ds.some(function(d){return d.screen===p.screen;});})));";
+        g_autoptr(GVariant) reply = g_dbus_connection_call_sync(bus, "org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell", "evaluateScript", g_variant_new("(s)", script), G_VARIANT_TYPE("(s)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 250, cancel, nullptr);
+        const char *text = nullptr;
+        if (reply) {
+          g_variant_get(reply, "(&s)", &text);
+        }
+        if (!text || std::string_view(text) != "true") {
+          return missing();
+        }
+      }
+      if (!unavailable) {
+        // An already ready compositor failed for another reason; reconnect may retry.
+        return readiness_e::ineligible;
+      }
+      BOOST_LOG(info) << "[kwingrab] User compositor ready; requesting one in-session virtual capture promotion";
+      return readiness_e::ready;
+    });
+  }
+
   /**
    * @brief Create a KWin screencast display backend.
    *

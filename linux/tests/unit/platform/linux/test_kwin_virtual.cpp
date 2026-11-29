@@ -60,12 +60,16 @@ TEST(KwinVirtualOutputTest, KeepsClient120HzAndFractionalRefresh) {
   #include "src/config.h"
   #include "src/input.h"
   #include "src/platform/linux/kwin_exclusive.h"
+  #include "src/platform/linux/wayland.h"
   #include "src/video.h"
 
   #include <boost/asio.hpp>
+  #include <glad/egl.h>
   #include <lizardbyte/common/env.h>
   #include <nlohmann/json.hpp>
   #include <signal.h>
+  #include <sys/socket.h>
+  #include <wayland-client.h>
 
 namespace platf {
   std::shared_ptr<display_t> kwin_display(mem_type_e type, const std::string &name, const video::config_t &config);
@@ -82,6 +86,239 @@ namespace stream {
     std::shared_ptr<session_t> loopback_video_session(const boost::asio::ip::udp::endpoint &peer);
   }  // namespace testing
 }  // namespace stream
+
+TEST(KwinRecoveryTest, SilentWaylandServerHasBoundedRoundtrip) {
+  int sockets[2];
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets), 0);
+  auto display = wl_display_connect_to_fd(sockets[0]);
+  ASSERT_NE(display, nullptr);
+  const auto cleanup = util::fail_guard([&] {
+    wl_display_disconnect(display);
+    close(sockets[1]);
+  });
+  const auto started = std::chrono::steady_clock::now();
+  EXPECT_FALSE(wl::display_t::roundtrip(display));
+  const auto elapsed = std::chrono::steady_clock::now() - started;
+  EXPECT_GE(elapsed, std::chrono::milliseconds(900));
+  EXPECT_LT(elapsed, std::chrono::seconds(2));
+}
+
+namespace platf::testing {
+  extern std::function<std::shared_ptr<display_t>()> fallback_display;
+  extern std::atomic_bool reject_virtual;
+}  // namespace platf::testing
+
+namespace video::testing {
+  extern bool force_sync_capture;
+}
+
+namespace platf {
+  void kwin_watch_compositor(const std::shared_ptr<display_recovery_t> &recovery, bool exclusive, bool unavailable);
+}
+
+namespace {
+  /** @brief Physical ultrawide substitute; never opens a host capture/input device. */
+  class recovery_fallback_t: public platf::display_t {
+  public:
+    /** @brief Use the defective physical aspect ratio to expose capture reinitialization. */
+    recovery_fallback_t() {
+      width = env_width = 1280;
+      height = env_height = 540;
+    }
+
+    /** @brief Generate identifiable physical frames until common capture requests reinit. */
+    platf::capture_e capture(const push_captured_image_cb_t &push, const pull_free_image_cb_t &pull, bool *) override {
+      while (true) {
+        std::shared_ptr<platf::img_t> image;
+        if (!pull(image)) {
+          return platf::capture_e::ok;
+        }
+        image->frame_timestamp = std::chrono::steady_clock::now();
+        if (!push(std::move(image), true)) {
+          return platf::capture_e::ok;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+      }
+    }
+
+    /** @brief Allocate safe system-memory pixels for the real software encoder. */
+    std::shared_ptr<platf::img_t> alloc_img() override {
+      struct image_t: platf::img_t {
+        std::vector<uint8_t> pixels;  ///< Owned BGR0 frame.
+      };
+
+      auto image = std::make_shared<image_t>();
+      image->width = width;
+      image->height = height;
+      image->pixel_pitch = 4;
+      image->row_pitch = width * 4;
+      image->pixels.resize(width * height * 4, 100);
+      image->data = image->pixels.data();
+      return image;
+    }
+
+    /** @brief The allocated image already contains a valid synthetic physical frame. */
+    int dummy_img(platf::img_t *) override {
+      return 0;
+    }
+
+    /** @brief Select the production BGR0 software converter. */
+    std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(platf::pix_fmt_e) override {
+      return std::make_unique<platf::avcodec_encode_device_t>();
+    }
+  };
+}  // namespace
+
+TEST(KwinRecoveryNestedTest, PromotesThroughCommonCaptureReinitialization) {
+  const auto runtime = lizardbyte::common::get_env("XDG_RUNTIME_DIR");
+  const auto mode = lizardbyte::common::get_env("SUNSHINE_TEST_KWIN_RECOVERY");
+  if (mode.empty() || runtime.find("/sunshine-exclusive-") == std::string::npos) {
+    GTEST_SKIP() << "Requires the private late-compositor harness";
+  }
+  input::testing::set_platform_input({});
+  ASSERT_TRUE(gladLoaderLoadEGL(nullptr));
+  const auto saved = config::video;
+  std::atomic_int opened = 0;
+  platf::testing::fallback_display = [&] {
+    ++opened;
+    return std::make_shared<recovery_fallback_t>();
+  };
+  platf::testing::reject_virtual = true;
+  video::testing::force_sync_capture = mode == "sync";
+  const auto restore = util::fail_guard([&] {
+    config::video = saved;
+    platf::testing::fallback_display = {};
+    platf::testing::reject_virtual = false;
+    video::testing::force_sync_capture = false;
+  });
+  config::video.capture = "kwin";
+  config::video.virtual_display = true;
+  config::video.virtual_display_mode = "exclusive";
+  config::video.virtual_display_scale = 150;
+  config::video.encoder = "software";
+  config::video.hevc_mode = 1;
+  config::video.av1_mode = 1;
+  ASSERT_EQ(video::probe_encoders(), 0);
+  opened = 0;
+  video::config_t client {};
+  client.width = 2880;
+  client.height = 1800;
+  client.framerate = 120;
+  client.bitrate = 12000;
+  client.slicesPerFrame = 1;
+  client.numRefFrames = 1;
+  client.resize = std::make_shared<stream_resize::state_t>(client.width, client.height);
+  const auto mailbox = std::make_shared<safe::mail_raw_t>();
+  const auto shutdown = mailbox->event<bool>(mail::shutdown);
+  const auto geometry = mailbox->event<input::touch_port_t>(mail::touch_port);
+  const auto packets = mail::man->queue<video::packet_t>(mail::video_packets);
+  while (packets->peek()) {
+    packets->pop();
+  }
+  std::jthread capture([&] {
+    video::capture(mailbox, client, nullptr);
+  });
+  const auto stop = util::fail_guard([&] {
+    kwin::exclusive_t::instance().session_stopping(false);
+    shutdown->raise(true);
+    if (capture.joinable()) {
+      capture.join();
+    }
+  });
+  size_t frames = 0;
+  bool promoted = false;
+  bool post_idr = false;
+  auto last_packet = std::chrono::steady_clock::now();
+  std::chrono::milliseconds max_packet_gap {0};
+  const auto started = std::chrono::steady_clock::now();
+  const auto duration = mode == "absent" || mode == "cancel" ? std::chrono::seconds(2) : std::chrono::seconds(18);
+  while (!shutdown->peek() && std::chrono::steady_clock::now() - started < duration) {
+    auto packet = packets->pop(std::chrono::milliseconds(100));
+    if (!packet) {
+      continue;
+    }
+    ++frames;
+    const auto packet_time = std::chrono::steady_clock::now();
+    max_packet_gap = std::max(max_packet_gap, std::chrono::duration_cast<std::chrono::milliseconds>(packet_time - last_packet));
+    last_packet = packet_time;
+    if (frames == 1) {
+      platf::testing::reject_virtual = mode == "failed";
+      std::ofstream(std::filesystem::path(runtime) / "fallback-ready") << "physical frames available";
+    }
+    if (std::filesystem::exists(std::filesystem::path(runtime) / "socket-only") && frames > 5) {
+      EXPECT_EQ(opened.load(), 1);
+      std::ofstream(std::filesystem::path(runtime) / "socket-observed") << frames;
+    }
+    if (std::filesystem::exists(std::filesystem::path(runtime) / "kwin-ready") && frames > 15) {
+      EXPECT_EQ(opened.load(), 1);
+      std::ofstream(std::filesystem::path(runtime) / "shell-observed") << frames;
+    }
+    // The real encoder publishes updated input geometry only after reinitialization.
+    if (geometry->peek()) {
+      const auto port = *geometry->view();
+      promoted = port.env_width == 2880 && port.env_height == 1800;
+      if (promoted) {
+        EXPECT_EQ(port.env_width, 2880);
+        EXPECT_EQ(port.env_height, 1800);
+        EXPECT_EQ(port.env_logical_width, 1920);
+        EXPECT_EQ(port.env_logical_height, 1200);
+        EXPECT_FLOAT_EQ(port.client_offsetX, 0);
+        EXPECT_FLOAT_EQ(port.client_offsetY, 0);
+        EXPECT_FLOAT_EQ(port.scalar_tpcoords, 1.5);
+      }
+    }
+    if (promoted && packet->is_idr()) {
+      std::ofstream frame(std::filesystem::path(runtime) / "recovery-idr.h264", std::ios::binary);
+      frame.write(reinterpret_cast<const char *>(packet->data()), packet->data_size());
+      post_idr = true;
+      const auto snapshot = std::filesystem::path(lizardbyte::common::get_env("XDG_STATE_HOME")) / "sunshine/kwin-exclusive.json";
+      std::ifstream original(snapshot);
+      const auto state = nlohmann::json::parse(original);
+      EXPECT_TRUE(state["plasma"].is_object());
+      EXPECT_EQ(state["plasma"]["desktops"].size(), 2);
+      // A valid panel-less layout can also occur while first-run Plasma creates
+      // its default panel. The harness checks every panel present in this snapshot.
+      EXPECT_TRUE(state["plasma"]["panels"].is_array());
+      std::ofstream(std::filesystem::path(runtime).parent_path() / "recovery-original.json") << state.dump(2);
+      if (mode != "sync") {
+        client.resize->offer({1, 2880, 1800});
+        EXPECT_TRUE(client.resize->needs_capture());
+      }
+      break;
+    }
+    if (mode == "failed" && opened.load() == 2 && frames > 30) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(500));
+      EXPECT_EQ(opened.load(), 2);
+      break;
+    }
+  }
+  EXPECT_FALSE(shutdown->peek());
+  EXPECT_GT(frames, 1);
+  if (mode == "success" || mode == "sync") {
+    EXPECT_TRUE(promoted);
+    EXPECT_TRUE(post_idr);
+  } else {
+    EXPECT_FALSE(promoted);
+    EXPECT_EQ(opened.load(), mode == "failed" ? 2 : 1);
+  }
+  const auto disconnect = std::chrono::steady_clock::now();
+  kwin::exclusive_t::instance().session_stopping(false);
+  shutdown->raise(true);
+  capture.join();
+  const auto cancelled = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - disconnect).count();
+  EXPECT_LT(cancelled, 2000);
+  platf::display_recovery_t idle;
+  const auto polling = std::chrono::steady_clock::now();
+  for (size_t i = 0; i < 1000000; ++i) {
+    static_cast<void>(idle.ready());
+  }
+  const auto polling_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - polling).count() / 1000000.0;
+  std::ofstream evidence(std::filesystem::path(runtime).parent_path() / "recovery.log");
+  evidence << "mode=" << mode << " frames=" << frames << " fallback_opens=" << opened << " promoted=" << promoted
+           << " idr=" << post_idr << " disconnect_ms=" << cancelled << " max_packet_gap_ms=" << max_packet_gap.count()
+           << " readiness_load_ns=" << polling_ns << " elapsed_ms="
+           << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count() << std::endl;
+}
 
 TEST(KwinLatencyNestedTest, CaptureEncodeAndSend) {
   const auto runtime = lizardbyte::common::get_env("XDG_RUNTIME_DIR");

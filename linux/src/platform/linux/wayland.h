@@ -423,9 +423,17 @@ namespace wl {
 
     // Roundtrip with Wayland connection
     /**
-     * @brief Flush pending Wayland requests and wait for replies.
+     * @brief Flush pending Wayland requests and wait up to one second for replies.
+     * @return True after acknowledgement, false on timeout or transport failure.
      */
-    void roundtrip();
+    bool roundtrip();
+
+    /**
+     * @brief Dispatch one registry roundtrip with a one-second protocol deadline.
+     * @param display Borrowed connection, never disconnected by this helper.
+     * @return True after acknowledgement, false on timeout or transport failure.
+     */
+    static bool roundtrip(wl_display *display);
 
     // Wait up to the timeout to read and dispatch new events
     bool dispatch(std::chrono::milliseconds timeout);
