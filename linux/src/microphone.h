@@ -24,6 +24,8 @@ namespace microphone {
     uint32_t sequence;  ///< Monotonic modulo-2^32 packet counter.
     uint64_t timestamp;  ///< Capture timestamp in 48 kHz samples, no clock synchronization needed.
     std::string opus;  ///< One bounded Opus packet, empty for stop.
+
+    int samples = frame_samples;  ///< Negotiated frame duration: v1 960 or v2 240 samples.
   };
 
   /**
@@ -42,24 +44,24 @@ namespace microphone {
   }
 
   /**
-   * @brief Validate the complete v1 envelope before allocating or decoding audio.
+   * @brief Validate the complete v1/v2 envelope before allocating or decoding audio.
    * @param data Complete microphone packet payload.
    * @return Validated frame, or no value if the envelope is invalid.
    */
   inline std::optional<frame_t> parse(std::string_view data) {
-    if (data.size() < 16 || data.size() > 1040 || data[0] != 1 ||
-        (data[1] != 0 && data[1] != 1) || read_le(data, 2, 2) != frame_samples ||
+    if (data.size() < 16 || data.size() > 1040 || (data[0] != 1 && data[0] != 2) ||
+        (data[1] != 0 && data[1] != 1) || read_le(data, 2, 2) != (data[0] == 2 ? 240 : frame_samples) ||
         (data[1] == 0 ? data.size() != 16 : data.size() == 16)) {
       return std::nullopt;
     }
-    return frame_t {data[1] == 1, uint32_t(read_le(data, 4, 4)), read_le(data, 8, 8), std::string(data.substr(16))};
+    return frame_t {data[1] == 1, uint32_t(read_le(data, 4, 4)), read_le(data, 8, 8), std::string(data.substr(16)), int(read_le(data, 2, 2))};
   }
 
   /**
-   * @brief Bounded reorder queue. Caller serializes access, playout runs every 20 ms.
+   * @brief Bounded reorder queue. Caller serializes access; deadlines follow the packet duration.
    *
-   * Starts at 40 ms, grows toward 80 ms on late arrivals, and shrinks after stable
-   * delivery. Sender timestamps detect stale bursts without comparing wall clocks.
+   * v1 starts at 40 ms; v2 starts at 10 ms. Missing deadlines grow the target
+   * toward 80 ms; five seconds of stable delivery remove one frame of delay. Sender timestamps detect stale bursts without comparing wall clocks.
    */
   class jitter_t {
   public:
@@ -70,9 +72,15 @@ namespace microphone {
      * @return True if accepted, false for duplicate or stale input.
      */
     bool push(frame_t frame, clock::time_point now) {
+      if (frame.samples != 240 && frame.samples != frame_samples) {
+        return false;
+      }
+      // A live sender cannot change duration without a sequenced STOP.
+      if (active && frame.samples != samples) {
+        return false;
+      }
       if (have_sequence && int32_t(frame.sequence - newest) <= 0) {
         if (!frame.active || !active || int32_t(frame.sequence - expected) < 0) {
-          target = std::min(4, target + 1);
           return false;
         }
       } else {
@@ -85,9 +93,11 @@ namespace microphone {
       }
       if (!active) {
         active = true;
+        samples = frame.samples;
+        target = 2;
         expected = frame.sequence;
         next_timestamp = frame.timestamp;
-        start = now + std::chrono::milliseconds(20 * target);
+        start = now + period() * target;
       }
       if (started && int32_t(frame.sequence - expected) < 0) {
         return false;
@@ -98,12 +108,12 @@ namespace microphone {
         }
       }
       // Re-anchor after a stall or a sender restart; never replay accumulated old audio.
-      if (int32_t(frame.sequence - expected) > 8 || frame.timestamp > next_timestamp + 8 * frame_samples) {
+      if (int32_t(frame.sequence - expected) > capacity() || frame.timestamp > next_timestamp + uint64_t(capacity() * samples)) {
         frames.clear();
         expected = frame.sequence;
         next_timestamp = frame.timestamp;
-        started = false;
-        start = now + std::chrono::milliseconds(20 * target);
+        started = extended = false;
+        start = now + period() * target;
       }
       last = now;
       auto pos = frames.begin();
@@ -111,7 +121,7 @@ namespace microphone {
         ++pos;
       }
       frames.insert(pos, std::move(frame));
-      while (frames.size() > 8) {
+      while (frames.size() > size_t(capacity())) {
         frames.pop_front();
         expected = frames.front().sequence;
         next_timestamp = frames.front().timestamp;
@@ -129,6 +139,12 @@ namespace microphone {
         return std::nullopt;
       }
       started = true;
+      start += period();
+      // Preserve cadence across ordinary scheduler lateness. Only a full-frame
+      // stall re-anchors; rebasing every wake would accumulate clock drift.
+      if (start < now) {
+        start = now + period();
+      }
       while (!frames.empty() && int32_t(frames.front().sequence - expected) < 0) {
         frames.pop_front();
       }
@@ -137,23 +153,25 @@ namespace microphone {
         output = std::move(frames.front().opus);
         next_timestamp = frames.front().timestamp;
         frames.pop_front();
-        if (++stable >= 250) {
-          if (target > 2) {
+        if (++stable >= 5000 / period().count()) {
+          if (target > 2 && !frames.empty()) {
             --target;
             ++expected;
-            next_timestamp += frame_samples;
+            next_timestamp += samples;
           }
           stable = 0;
         }
       } else {
         stable = 0;
-        if (target < 4) {
+        if (target < max_frames() && (samples == frame_samples || !extended)) {
+          extended = true;
           ++target;
-          return std::nullopt;  // Add 20 ms of real playout delay, then retry this frame.
+          return std::nullopt;  // Add one frame of real playout delay, then retry this frame.
         }
       }
+      extended = false;
       ++expected;
-      next_timestamp += frame_samples;
+      next_timestamp += samples;
       // Trim excessive queue delay rather than making a dictation app hear old speech.
       if (frames.size() > size_t(target + 1)) {
         expected = frames[frames.size() - target].sequence;
@@ -164,8 +182,11 @@ namespace microphone {
 
     /** @brief Clear audio after mute, idle timeout, or disconnect, retaining anti-replay sequence. */
     void clear() {
+      if (active) {
+        ++reset_generation;
+      }
       frames.clear();
-      active = started = false;
+      active = started = extended = false;
       stable = 0;
     }
 
@@ -183,16 +204,49 @@ namespace microphone {
      * @return Target playout delay in milliseconds.
      */
     int target_ms() const {
-      return target * 20;
+      return target * period().count();
+    }
+
+    /** @brief Identify accepted STOP/timeout across a rapid restart. @return Monotonic reset marker. */
+    uint64_t generation() const {
+      return reset_generation;
+    }
+
+    /** @brief Get the current mono frame length for decoding and PLC. @return Samples per packet. */
+    int frame_size() const {
+      return samples;
+    }
+
+    /** @brief Get the next playout deadline. @return Receiver-clock deadline, or max while idle. */
+    clock::time_point deadline() const {
+      return active ? start : clock::time_point::max();
     }
 
   private:
+    /** @brief Get the current packet duration. @return Milliseconds per frame. */
+    std::chrono::milliseconds period() const {
+      return std::chrono::milliseconds(samples / 48);
+    }
+
+    /** @brief Bound queue and adaptive target to 80 ms. @return Maximum frame count. */
+    int max_frames() const {
+      return 3840 / samples;
+    }
+
+    /** @brief Bound pending audio while retaining v1 burst tolerance. @return Maximum queued packets. */
+    int capacity() const {
+      return samples == frame_samples ? 8 : 16;
+    }
+
+    int samples = frame_samples;  ///< Current frame duration, fixed until STOP or timeout.
     std::deque<frame_t> frames;  ///< Bounded, ordered Opus frames.
+    uint64_t reset_generation = 0;  ///< Reset marker survives STOP immediately followed by new audio.
     uint32_t newest = 0;  ///< Newest accepted sequence, retained as the replay boundary.
     uint32_t expected = 0;  ///< Next playout sequence.
     uint64_t next_timestamp = 0;  ///< Next sender capture timestamp.
     bool have_sequence = false;  ///< Whether a replay boundary has been established.
     bool active = false;  ///< Whether audio has arrived since the last stop or clear.
+    bool extended = false;  ///< v2 grows once per missing packet, then conceals real loss.
     bool started = false;  ///< Whether playout has begun after priming.
     int target = 2;  ///< Adaptive target in frames.
     int stable = 0;  ///< Consecutive healthy outputs.
@@ -200,24 +254,40 @@ namespace microphone {
     clock::time_point last {};  ///< Most recent accepted audio packet arrival.
   };
 
-  /** @brief Bounded PCM handoff between 20 ms decoding and variable PipeWire quanta; caller serializes access. */
+  /** @brief Bounded PCM handoff between packet-duration decoding and variable PipeWire quanta; caller serializes access. */
   class pcm_queue_t {
   public:
+    /**
+     * @brief Observe the graph quantum so larger hardware minima do not truncate speech.
+     * @param count Mono samples requested by the source callback; storage remains bounded.
+     */
+    void set_quantum(size_t count) {
+      graph_quantum = std::min(count, pcm.size());
+    }
+
     /** @brief Discard queued speech immediately on mute or disconnect. */
     void clear() {
       read_pos = write_pos;
     }
 
     /**
-     * @brief Append a 20 ms frame, evicting a complete old frame on overrun.
-     * @param samples Exactly frame_samples mono signed 16-bit samples.
+     * @brief Append a frame, bounding queued audio with headroom for fractional graph quanta.
+     * @param samples Mono signed 16-bit samples.
+     * @param count Frame length (240 for v2, 960 for v1).
      */
-    void write(const int16_t *samples) {
-      if (write_pos - read_pos + frame_samples > pcm.size()) {
-        // Leave headroom for graph quanta instead of repeatedly clipping a few samples.
-        read_pos += frame_samples;
+    void write(const int16_t *samples, size_t count = frame_samples) {
+      if (count == 0 || count > frame_samples) {
+        return;
       }
-      for (int i = 0; i < frame_samples; ++i) {
+      // A late 5 ms decode followed by an on-time decode can arrive before
+      // the graph drains either frame. Three short frames absorb this cadence
+      // without clipping; v1 retains its existing 40 ms bound.
+      const size_t capacity = count == 240 ? std::min(pcm.size(), std::max(3 * count, graph_quantum + 2 * count)) : 2 * count;
+      while (write_pos - read_pos + count > capacity) {
+        // Leave headroom for graph quanta instead of repeatedly clipping a few samples.
+        read_pos += std::min<uint64_t>(count, write_pos - read_pos);
+      }
+      for (size_t i = 0; i < count; ++i) {
         pcm[write_pos++ % pcm.size()] = samples[i];
       }
     }
@@ -234,7 +304,8 @@ namespace microphone {
     }
 
   private:
-    std::array<int16_t, 2 * frame_samples> pcm {};  ///< At most 40 ms queued PCM.
+    std::array<int16_t, 2 * frame_samples> pcm {};  ///< Capacity for v1; writes bound v2 occupancy to 15 ms.
+    size_t graph_quantum = 0;  ///< Observed callback size, without changing graph settings.
     uint64_t read_pos = 0;  ///< Monotonic read cursor.
     uint64_t write_pos = 0;  ///< Monotonic write cursor.
   };

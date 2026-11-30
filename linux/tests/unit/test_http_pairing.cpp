@@ -423,9 +423,11 @@ namespace {
 
       server_ = std::make_unique<SimpleWeb::Server<SimpleWeb::HTTP>>();
       server_->config.port = 0;
+      server_->config.address = "127.0.0.1";
       server_->config.reuse_address = true;
       server_->config.timeout_request = 5;
       server_->config.timeout_content = 5;
+      server_->resource["^/serverinfo$"]["GET"] = nvhttp::test_support::serverinfo_http;
       server_->resource["^/pair$"]["GET"] = nvhttp::test_support::pair_http;
       server_thread_ = std::jthread([this]() {
         server_->start([this](const unsigned short assigned_port) {
@@ -782,4 +784,17 @@ TEST_F(PairingSessionRegistryTest, ConcurrentInsertionAndCancellationLeaveConsis
 
   EXPECT_EQ(successful_cancellations, session_count);
   EXPECT_TRUE(get_pending_pairings().empty());
+}
+
+/** @brief Porta identity is additive; the signed compatibility version remains intact. */
+TEST_F(PairingHttpHandlerTest, PortaServerInfoAdvertisesExplicitIdentityWithoutChangingCompatibility) {
+  const auto xml = request("/serverinfo"sv);
+#ifdef SUNSHINE_BUILD_PORTA
+  EXPECT_NE(xml.find("<PortaHost>1</PortaHost>"), std::string::npos);
+#else
+  EXPECT_EQ(xml.find("<PortaHost>"), std::string::npos);
+#endif
+  EXPECT_NE(xml.find(std::string("<appversion>") + VERSION + "</appversion>"), std::string::npos);
+  EXPECT_NE(xml.find("<GfeVersion>"), std::string::npos);
+  EXPECT_NE(xml.find("<uniqueid"), std::string::npos);
 }

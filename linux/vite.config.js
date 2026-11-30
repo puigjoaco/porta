@@ -56,7 +56,7 @@ export default defineConfig({
         // The Codecov vite plugin should be after all other plugins
         codecovVitePlugin({
             enableBundleAnalysis: true,
-            bundleName: "sunshine",
+            bundleName: "porta",
             uploadToken: process.env.CODECOV_TOKEN,
             gitService: "github",
             dryRun: process.env.GITHUB_REPOSITORY !== 'LizardByte/Sunshine',
@@ -65,6 +65,7 @@ export default defineConfig({
     ],
     root: resolve(assetsSrcPath),
     build: {
+        emptyOutDir: true,
         outDir: resolve(assetsDstPath),
         rollupOptions: {
             input: {

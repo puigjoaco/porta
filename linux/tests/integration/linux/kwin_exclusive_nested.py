@@ -42,7 +42,8 @@ def outer():
     """Re-exec in a private bus and remove only this test's process group/state."""
     with tempfile.TemporaryDirectory(prefix="sunshine-exclusive-") as directory:
         env = os.environ.copy()
-        for key in ("DISPLAY", "SESSION_MANAGER", "DBUS_SESSION_BUS_ADDRESS", "DBUS_STARTER_ADDRESS", "DBUS_STARTER_BUS_TYPE", "PIPEWIRE_REMOTE"):
+        for key in ("DISPLAY", "SESSION_MANAGER", "DBUS_SESSION_BUS_ADDRESS", "DBUS_STARTER_ADDRESS", "DBUS_STARTER_BUS_TYPE", "PIPEWIRE_REMOTE",
+                    "PIPEWIRE_RUNTIME_DIR", "PULSE_SERVER", "PULSE_RUNTIME_PATH"):
             env.pop(key, None)
         for name in ("RUNTIME", "CONFIG", "DATA", "STATE", "CACHE"):
             path = Path(directory) / name.lower()
@@ -77,7 +78,7 @@ def inner():
     source_helper = HELPER
     HELPER = directory / "kwin-exclusive.py"
     shutil.copy2(source_helper, HELPER)
-    shutil.copy2(BUILD / "sunshine-kwin-output", directory / "sunshine-kwin-output")
+    shutil.copy2(BUILD / "porta-kwin-output", directory / "porta-kwin-output")
     children = []
     groups = set()
     logs = []
@@ -179,7 +180,7 @@ var timer=new QTimer();timer.interval=150;timer.timeout.connect(function(){
         initial_effects = effects_loaded()
         assert initial_effects["blur"], "Private compositor cannot load blur"
         print("NESTED_EFFECTS baseline=" + json.dumps(initial_effects), flush=True)
-        effects_path = Path(os.environ["XDG_STATE_HOME"]) / "sunshine/kwin-effects.json"
+        effects_path = Path(os.environ["XDG_STATE_HOME"]) / "porta/kwin-effects.json"
         p = guardian()
         command(p, {"action": "effects", "sessions": 1, "enabled": False})
         assert effects_loaded() == initial_effects and not effects_path.exists()
@@ -301,7 +302,7 @@ workspace.stackingOrder.filter(function(w) { return w.caption.indexOf('exclusive
         stalled_source = helper_source.replace("        timer.start();\n    } catch(error)",
                                                "        timer.interval=10000;timer.start();\n    } catch(error)", 1)
         assert stalled_source != helper_source
-        snapshot = Path(os.environ["XDG_STATE_HOME"]) / "sunshine/kwin-exclusive.json"
+        snapshot = Path(os.environ["XDG_STATE_HOME"]) / "porta/kwin-exclusive.json"
         HELPER.write_text(stalled_source)
         try:
             p = guardian()
@@ -330,16 +331,16 @@ workspace.stackingOrder.filter(function(w) { return w.caption.indexOf('exclusive
             print("PASS: guardian killed mid-snapshot recovers original window states from disk", flush=True)
         finally:
             HELPER.write_text(helper_source)
-        first = start("landscape", [str(directory / "owner"), "Sunshine-test-1", "3120", "1440"])
-        wait(lambda: any(o["name"] == "Virtual-Sunshine-test-1" for o in state()), "landscape owned output")
-        target = next(o for o in state() if o["name"] == "Virtual-Sunshine-test-1")
+        first = start("landscape", [str(directory / "owner"), "Porta-test-1", "3120", "1440"])
+        wait(lambda: any(o["name"] == "Virtual-Porta-test-1" for o in state()), "landscape owned output")
+        target = next(o for o in state() if o["name"] == "Virtual-Porta-test-1")
         run("kscreen-doctor", f"output.{target['id']}.scale.2.5")
         p = guardian()
-        command(p, {"action": "enter", "output": "Virtual-Sunshine-test-1"})
-        assert mirrors("Virtual-Sunshine-test-1")
+        command(p, {"action": "enter", "output": "Virtual-Porta-test-1"})
+        assert mirrors("Virtual-Porta-test-1")
         wait(plasma_exclusive, "Plasma desktop and panels on sole virtual output")
         assert plasma()["heights"] == [70] * len(plasma_before["heights"]), plasma()
-        snapshot = Path(os.environ["XDG_STATE_HOME"]) / "sunshine/kwin-exclusive.json"
+        snapshot = Path(os.environ["XDG_STATE_HOME"]) / "porta/kwin-exclusive.json"
         snapshot_before = snapshot.read_text()
         assert [panel["height"] for panel in json.loads(snapshot_before)["plasma"]["panels"]] == [44] * len(plasma_before["heights"])
         assert len(json.loads(snapshot_before)["windows"]) >= (6 if os.environ.get("SUNSHINE_TEST_CHROMIUM") == "1" else 5)
@@ -347,21 +348,21 @@ workspace.stackingOrder.filter(function(w) { return w.caption.indexOf('exclusive
         print("PASS: virtual primary, physical connectors remain enabled and mirror its UUID", flush=True)
         print("PASS: Plasma desktop and panels follow sole virtual output", flush=True)
         # Reuse the output as the C++ lease does: hotplug can restore KWin's layout.
-        target = next(o for o in state() if o["name"] == "Virtual-Sunshine-test-1")
+        target = next(o for o in state() if o["name"] == "Virtual-Porta-test-1")
         run("kscreen-doctor", f"output.{target['id']}.addCustomMode.1440.3120.60000.reduced")
-        target = next(o for o in state() if o["name"] == "Virtual-Sunshine-test-1")
+        target = next(o for o in state() if o["name"] == "Virtual-Porta-test-1")
         portrait_mode = next(m["id"] for m in target["modes"] if m["size"] == {"width": 1440, "height": 3120})
         run("kscreen-doctor", f"output.{target['id']}.mode.{portrait_mode}")
-        assert mirrors("Virtual-Sunshine-test-1")
-        command(p, {"action": "resize", "output": "Virtual-Sunshine-test-1"})
+        assert mirrors("Virtual-Porta-test-1")
+        command(p, {"action": "resize", "output": "Virtual-Porta-test-1"})
         resized = stateful_rectangles("resized-stateful")
         for bounds in resized.values():
             assert bounds["x"] >= 0 and bounds["y"] >= 0 and bounds["x"] + bounds["width"] <= 577 and bounds["y"] + bounds["height"] <= 1249, resized
         print("PASS: maximized/fullscreen windows refit the resized virtual viewport", flush=True)
         assert snapshot.read_text() == snapshot_before, "reconnect overwrote original snapshot"
         assert plasma()["heights"] == [70] * len(plasma_before["heights"]), plasma()
-        assert mirrors("Virtual-Sunshine-test-1")
-        target = next(o for o in state() if o["name"] == "Virtual-Sunshine-test-1")
+        assert mirrors("Virtual-Porta-test-1")
+        target = next(o for o in state() if o["name"] == "Virtual-Porta-test-1")
         assert module.mode_of(target)["size"] == {"width": 1440, "height": 3120}
         print("PASS: landscape→portrait resize keeps physical mirrors enabled and original snapshot", flush=True)
         command(p, {"action": "restore"})
@@ -375,14 +376,14 @@ workspace.stackingOrder.filter(function(w) { return w.caption.indexOf('exclusive
         stateful_rectangles("reapply-stateful", apply_states)
         print("PASS: later unmaximize and fullscreen exit preserve original 600x400 normal rectangles", flush=True)
         print("PASS: exact modes/positions/scale/priority and original window geometry restored", flush=True)
-        second = start("portrait", [str(directory / "owner"), "Sunshine-test-2", "1440", "3120"])
-        wait(lambda: any(o["name"] == "Virtual-Sunshine-test-2" for o in state()), "portrait owned output")
-        portrait = next(o for o in state() if o["name"] == "Virtual-Sunshine-test-2")
+        second = start("portrait", [str(directory / "owner"), "Porta-test-2", "1440", "3120"])
+        wait(lambda: any(o["name"] == "Virtual-Porta-test-2" for o in state()), "portrait owned output")
+        portrait = next(o for o in state() if o["name"] == "Virtual-Porta-test-2")
         run("kscreen-doctor", f"output.{portrait['id']}.scale.2.5")
         assert module.mode_of(portrait)["size"] == {"width": 1440, "height": 3120}
         print("PASS: portrait 1440×3120 protocol-owned output", flush=True)
         # A closed parent lifeline simulates Sunshine dying without teardown.
-        command(p, {"action": "enter", "output": "Virtual-Sunshine-test-2"})
+        command(p, {"action": "enter", "output": "Virtual-Porta-test-2"})
         p.stdin.close()
         assert p.wait(timeout=25) == 0, (directory / "guardian.log").read_text()
         assert module.restored(saved, state()) and not snapshot.exists()
@@ -390,7 +391,7 @@ workspace.stackingOrder.filter(function(w) { return w.caption.indexOf('exclusive
         print("PASS: parent crash/EOF restores immediately", flush=True)
         # Guardian killed with the service: ExecStopPost restores persisted data.
         p = guardian()
-        command(p, {"action": "enter", "output": "Virtual-Sunshine-test-2"})
+        command(p, {"action": "enter", "output": "Virtual-Porta-test-2"})
         p.kill()
         p.wait(timeout=5)
         run(sys.executable, str(HELPER), "restore")
@@ -401,7 +402,7 @@ workspace.stackingOrder.filter(function(w) { return w.caption.indexOf('exclusive
         p.stdin.close()
         p.wait(timeout=10)
         env = os.environ.copy()
-        env["SUNSHINE_TEST_KWIN_EXCLUSIVE_OUTPUT"] = "Virtual-Sunshine-test-2"
+        env["SUNSHINE_TEST_KWIN_EXCLUSIVE_OUTPUT"] = "Virtual-Porta-test-2"
         env["SUNSHINE_SKIP_CONFIG_MIGRATION"] = "1"
         result = subprocess.run([str(BUILD / "tests/test_sunshine"),
                                  "--gtest_filter=KwinExclusiveNestedTest.*"],
@@ -414,7 +415,7 @@ workspace.stackingOrder.filter(function(w) { return w.caption.indexOf('exclusive
         print("PASS: C++ grace/resume/expiration, killed-guardian recovery, immediate exit restore (5 tests)", flush=True)
         # Live manual restore while the helper still owns the lock.
         p = guardian()
-        command(p, {"action": "enter", "output": "Virtual-Sunshine-test-2"})
+        command(p, {"action": "enter", "output": "Virtual-Porta-test-2"})
         run(sys.executable, str(HELPER), "restore")
         assert module.restored(saved, state()) and not snapshot.exists()
         assert plasma()["heights"] == plasma_before["heights"], plasma()
@@ -422,9 +423,9 @@ workspace.stackingOrder.filter(function(w) { return w.caption.indexOf('exclusive
         p.wait(timeout=10)
         # Simulate an older compositor/missing replication helper. Nothing powers
         # off: independent physical desktops are moved outside the stream viewport.
-        (directory / "sunshine-kwin-output").rename(directory / "sunshine-kwin-output.unavailable")
+        (directory / "porta-kwin-output").rename(directory / "porta-kwin-output.unavailable")
         p = guardian()
-        command(p, {"action": "enter", "output": "Virtual-Sunshine-test-2"})
+        command(p, {"action": "enter", "output": "Virtual-Porta-test-2"})
         fallback = json.loads(snapshot.read_text())
         assert fallback["policy"] == "move"
         actual = state()
@@ -432,7 +433,7 @@ workspace.stackingOrder.filter(function(w) { return w.caption.indexOf('exclusive
         assert all(o.get("replicationSource", 0) == 0 for o in actual)
         assert all(o["pos"]["x"] >= 676 for o in actual if not module.owned(o))
         index = json.loads(run("qdbus6", "org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript",
-                               "print(JSON.stringify(screenForConnector('Virtual-Sunshine-test-2')));"))
+                               "print(JSON.stringify(screenForConnector('Virtual-Porta-test-2')));"))
         assert plasma()["panels"] and all(s == index for s in plasma()["panels"])
         assert len(plasma()["desktops"]) == 3
         def windows_in_virtual_viewport():
@@ -452,12 +453,12 @@ workspace.stackingOrder.filter(function(w) { return w.caption.indexOf('exclusive
         assert plasma()["heights"] == plasma_before["heights"], plasma()
         p.stdin.close()
         assert p.wait(timeout=10) == 0
-        (directory / "sunshine-kwin-output.unavailable").rename(directory / "sunshine-kwin-output")
+        (directory / "porta-kwin-output.unavailable").rename(directory / "porta-kwin-output")
 
         # Missing Plasma containments must keep recovery state after restoring
         # outputs. A later guardian must preserve a newly chosen monitor layout.
         p = guardian()
-        command(p, {"action": "enter", "output": "Virtual-Sunshine-test-2"})
+        command(p, {"action": "enter", "output": "Virtual-Porta-test-2"})
         p.kill()
         p.wait(timeout=5)
         pending = json.loads(snapshot.read_text())
@@ -501,7 +502,7 @@ workspace.stackingOrder.filter(function(w) { return w.caption.indexOf('exclusive
         extra = wait(lambda: next((o for o in state() if o["name"] == unplugged_name), None), "removable original connector")
         run("kscreen-doctor", f"output.{extra['id']}.priority.1")
         p = guardian()
-        command(p, {"action": "enter", "output": "Virtual-Sunshine-test-2"})
+        command(p, {"action": "enter", "output": "Virtual-Porta-test-2"})
         unplug.stdin.close()
         unplug.wait(timeout=5)
         wait(lambda: all(o["name"] != unplugged_name for o in state()), "original connector unplugged")

@@ -843,7 +843,11 @@ namespace config {
     CERTIFICATE_FILE,
 
     platf::get_host_name(),  // sunshine_name,
+#ifdef SUNSHINE_BUILD_PORTA
+    "host-state.json"s,  // file_state
+#else
     "sunshine_state.json"s,  // file_state
+#endif
     {},  // external_ip
   };
 
@@ -1081,7 +1085,7 @@ namespace config {
       return false;
     }
 
-    BOOST_LOG(info) << "Automatically selected config option '"sv << name << "' = "sv << value;
+    BOOST_LOG(info) << "Automatically selected config option '"sv << (name == "sunshine_name" ? "host_name" : name) << "' = "sv << value;
     return true;
   }
 
@@ -1610,7 +1614,7 @@ namespace config {
     for (auto &[name, val] : vars) {
       bool is_redacted = std::ranges::find(config::redacted_config, name) != config::redacted_config.end();
 
-      BOOST_LOG(info) << "config: '"sv << name << "' = "sv << (is_redacted ? "[redacted]" : val);
+      BOOST_LOG(info) << "config: '"sv << (name == "sunshine_name" ? "host_name" : name) << "' = "sv << (is_redacted ? "[redacted]" : val);
 
       if (save) {
         modified_config_settings[name] = val;
@@ -1793,7 +1797,7 @@ namespace config {
       }
     }
     if (csrf_invalid_config) {
-      BOOST_LOG(warning) << "Please refer to: https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html#csrf_allowed_origins"sv;
+      BOOST_LOG(warning) << "Please refer to: https://github.com/puigjoaco/porta#readme"sv;
     }
 
     int to = -1;
@@ -2074,7 +2078,7 @@ namespace config {
     // so that service instance will do the work instead.
 
     if (!config_loaded && !shortcut_launch) {
-      BOOST_LOG(fatal) << "To relaunch Sunshine successfully, use the shortcut in the Start Menu. Do not run Sunshine.exe manually."sv;
+      BOOST_LOG(fatal) << "To relaunch Porta successfully, use the shortcut in the Start Menu. Do not run Porta.exe manually."sv;
       std::this_thread::sleep_for(10s);
 #else
     if (!config_loaded) {

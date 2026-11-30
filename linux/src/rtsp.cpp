@@ -1020,6 +1020,7 @@ namespace rtsp_stream {
 
     if (microphone::available()) {
       ss << "a=x-ss-microphone.version:1" << std::endl;
+      ss << "a=x-ss-microphone.version:2" << std::endl;
     }
 
     if (video::resize_supported()) {

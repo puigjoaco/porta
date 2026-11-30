@@ -160,12 +160,12 @@ app=QApplication([]);w=Pattern();w.setWindowTitle('recovery-pattern');w.setWindo
         assert capture.wait(timeout=35) == 0, (directory / "capture.log").read_text()
         print((directory / "recovery.log").read_text(), end="", flush=True)
         if mode not in ("absent", "cancel"):
-            final = wait(lambda: outputs() if not any(o["name"].startswith("Virtual-Sunshine-") for o in outputs()) else None)
+            final = wait(lambda: outputs() if not any(o["name"].startswith("Virtual-Porta-") for o in outputs()) else None)
             spec = importlib.util.spec_from_file_location("exclusive", ROOT / "src_assets/linux/assets/kwin-exclusive.py")
             helper = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(helper)
             assert helper.restored(helper.snapshot_outputs(original), final)
-            assert not (Path(os.environ["XDG_STATE_HOME"]) / "sunshine/kwin-exclusive.json").exists()
+            assert not (Path(os.environ["XDG_STATE_HOME"]) / "porta/kwin-exclusive.json").exists()
             if mode in ("success", "sync"):
                 snapshot = json.loads((directory / "recovery-original.json").read_text())
                 restored_plasma = helper.plasma_snapshot(snapshot["outputs"])

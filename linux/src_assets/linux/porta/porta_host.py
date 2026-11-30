@@ -6,6 +6,7 @@ Plasma session changes its environment, never its uid or network policy. Only
 children started here are signalled. This module is also imported by unit tests.
 """
 import argparse
+import ctypes
 import fcntl
 import json
 import os
@@ -77,33 +78,117 @@ def sync_tree(root):
             os.close(fd)
 
 
-def rebase_config(text, source, destination):
-    """Redirect only host-owned absolute data paths in the copied configuration."""
+def rebase_config(text, source, destination, names=None):
+    """Rebase known absolute data paths and renamed relative host-owned filenames."""
+    names = names or {}
     lines = []
     for line in text.splitlines(keepends=True):
         match = re.match(r"^(\s*)([a-z_]+)(\s*=\s*)([^#\r\n]*)(.*)$", line.rstrip("\r\n"))
         if match and match[2] in PATH_KEYS:
             value = match[4].strip()
+            if not value:
+                lines.append(line)
+                continue
+            candidate = Path(os.path.normpath(value))
             try:
-                # Normalize lexical '..' without following symlinks: legacy
-                # symlinks were copied into independent files, while a path
-                # that actually escapes the old tree must remain external.
-                candidate = Path(os.path.normpath(value))
-                relative = candidate.relative_to(Path(os.path.normpath(source)))
+                # Normalize lexically without following user paths outside the tree.
+                relative = candidate.relative_to(Path(os.path.normpath(source))) if candidate.is_absolute() else candidate
+                if relative.parts and relative.parts[0] == "..":
+                    raise ValueError("external path")
             except ValueError:
-                pass  # Deliberately external paths retain their existing meaning.
+                pass  # External certificates/keys retain their exact existing meaning.
             else:
-                line = f"{match[1]}{match[2]}{match[3]}{destination / relative}{match[5]}\n"
+                renamed = Path(names.get(str(relative), str(relative)))
+                rebased = destination / renamed if candidate.is_absolute() else renamed
+                if str(rebased) != value:
+                    line = f"{match[1]}{match[2]}{match[3]}{rebased}{match[5]}\n"
         lines.append(line)
     return "".join(lines)
 
 
-def migrate(home=None):
-    """Copy legacy config, keys and paired state once; never modify either existing tree.
+def host_filename(name):
+    """Map only exact legacy config/state files and numbered log rotations."""
+    fixed = {"sunshine.conf": "host-legacy.conf",
+             "sunshine-virtual.conf": "host-virtual.conf",
+             "sunshine_state.json": "host-state.json"}
+    if name in fixed:
+        return fixed[name]
+    if re.fullmatch(r"sunshine\.log(?:\.[0-9]+)?", name):
+        return "host.log" + name[len("sunshine.log"):]
+    return None
 
-    A directory rename publishes a complete copy. A failed/interrupted copy is
-    discarded; an existing destination is authoritative, including an empty one.
-    The legacy virtual-host config takes precedence over the upstream config.
+
+def rename_host_files(staging, source, destination):
+    """Rename legacy host-owned files in a private copy, preserving all conflicts and keys.
+
+    Return whether any branding migration was needed. Only known config path
+    options are rebased; certificate bytes, usernames and paired state are opaque.
+    """
+    names = {}
+    for item in sorted(staging.iterdir()):
+        name = item.name
+        new = host_filename(name)
+        if not item.is_file() or new is None:
+            continue
+        target = staging / new
+        counter = 0
+        while target.exists():
+            counter += 1
+            target = staging / (new + f".legacy-{counter}")
+        names[name] = target.name
+        item.rename(target)
+    config = staging / "host.conf"
+    if not config.exists():
+        selected = next((staging / names[name] for name in ("sunshine-virtual.conf", "sunshine.conf")
+                         if name in names), None)
+        if selected:
+            # Preserve both the selected configuration and the alternate one.
+            shutil.copyfile(selected, config)
+            config.chmod(0o600)
+    migrated_state = names.get("sunshine_state.json")
+    state_conflict = migrated_state is not None and migrated_state != "host-state.json"
+    if state_conflict and not config.exists():
+        config.write_text(FRESH_CONFIG)
+        config.chmod(0o600)
+    for item in staging.iterdir():
+        if item.is_file() and (item.name == "host.conf" or
+                               (item.name in names.values() and ".conf" in item.name)):
+            original = item.read_text()
+            updated = rebase_config(original, source, destination, names)
+            # The runtime skips empty assignments and keeps the first non-empty one.
+            explicit_state = any(match[1].strip() for match in re.finditer(
+                r"^[ \t]*file_state[ \t]*=[ \t]*([^#\r\n]*)", original, re.MULTILINE))
+            if state_conflict and not explicit_state:
+                # The old implicit default held pairing and, unless overridden,
+                # admin credentials. Pin it when a neutral filename collides.
+                updated = f"file_state = {migrated_state}\n" + updated
+            if updated != original:
+                item.write_text(updated)
+    return bool(names)
+
+
+def exchange_directories(staging, destination):
+    """Atomically publish an upgraded existing Linux tree, leaving its old copy at staging.
+
+    Fail before changing either tree when atomic exchange is unavailable. The
+    migration lock serializes launchers; no host process has started at this point.
+    """
+    libc = ctypes.CDLL(None, use_errno=True)
+    rename = libc.renameat2
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(-100, os.fsencode(staging), -100, os.fsencode(destination), 2):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
+def migrate(home=None):
+    """Atomically adopt legacy data or upgrade filenames inside an existing Porta tree.
+
+    A fully synced private copy is published once. Existing Porta config wins;
+    every alternate config, state and log survives under a neutral filename.
+    Certificates and keys are copied byte-for-byte and never regenerated. The
+    original upstream directory remains untouched, including on interruption.
     """
     root = config_root(home)
     parent = root / "porta"
@@ -111,38 +196,39 @@ def migrate(home=None):
     parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (parent / ".host-migration.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if destination.exists():
+        existing = destination.exists()
+        if existing and ((destination / ".branding-v1.json").exists() or
+                         not any(p.is_file() and host_filename(p.name) is not None
+                                 for p in destination.iterdir())):
             return destination, "existing"
-        source = root / "sunshine"
+        source = destination if existing else root / "sunshine"
         staging = Path(tempfile.mkdtemp(prefix=".host-migration-", dir=parent))
         try:
             if source.is_dir():
-                # Dereference symlinks: the new host must not write through to the
-                # original key/state files, including during later pairing.
+                # Dereference links so later pairing never writes into the legacy tree.
                 shutil.copytree(source, staging, dirs_exist_ok=True, symlinks=False)
                 for item in staging.rglob("*"):
                     if item.is_file():
                         item.chmod(0o600 | (item.stat().st_mode & stat.S_IXUSR))
                     elif item.is_dir():
                         item.chmod(0o700)
-                selected = next((source / name for name in ("sunshine-virtual.conf", "sunshine.conf")
-                                 if (source / name).is_file()), None)
-                text = rebase_config(selected.read_text(), source, destination) if selected else FRESH_CONFIG
-                result = "copied"
+                rename_host_files(staging, source, destination)
+                result = "existing" if existing else "copied"
             else:
-                text, result = FRESH_CONFIG, "fresh"
+                result = "fresh"
             staging.chmod(0o700)
-            with (staging / "host.conf").open("w") as stream:
-                stream.write(text)
-                stream.flush()
-                os.fsync(stream.fileno())
-            (staging / "host.conf").chmod(0o600)
-            output_json(staging / "migration.json", {"version": 1, "result": result})
-            # New/adopted configs already use the current policy. Mark them
-            # before publication so concurrent launches preserve upstream opt-outs.
-            output_json(staging / ".microphone-default-v1.json", {"version": 1})
+            if not (staging / "host.conf").exists() and not existing:
+                (staging / "host.conf").write_text(FRESH_CONFIG)
+                (staging / "host.conf").chmod(0o600)
+            if not existing:
+                output_json(staging / "migration.json", {"version": 1, "result": result})
+                output_json(staging / ".microphone-default-v1.json", {"version": 1})
+            output_json(staging / ".branding-v1.json", {"version": 1})
             sync_tree(staging)
-            os.rename(staging, destination)
+            if existing:
+                exchange_directories(staging, destination)
+            else:
+                os.rename(staging, destination)
             fd = os.open(parent, os.O_DIRECTORY)
             try:
                 os.fsync(fd)

@@ -50,7 +50,7 @@ namespace {
   void check_topology(const std::string &name, int channels) {
     int sinks = 0, microphones = 0, monitors = 0;
     for (const auto &sink : pulse_query("pactl --format=json list sinks")) {
-      if (sink["name"].get<std::string>().starts_with("sink-sunshine-")) {
+      if ((sink["name"].get<std::string>().starts_with("sink-porta-") || sink["name"].get<std::string>().starts_with("sink-sunshine-"))) {
         ++sinks;
         EXPECT_EQ(sink["name"], name);
         EXPECT_EQ(sink["description"], "Porta (remote speaker)");
@@ -59,11 +59,11 @@ namespace {
       }
     }
     for (const auto &source : pulse_query("pactl --format=json list sources")) {
-      if (source["name"].get<std::string>().starts_with("sunshine_microphone")) {
+      if (source["name"].get<std::string>().starts_with("porta_microphone")) {
         ++microphones;
-        EXPECT_EQ(source["name"], "sunshine_microphone");
+        EXPECT_EQ(source["name"], "porta_microphone");
         EXPECT_EQ(source["description"], "Porta Microphone");
-      } else if (source["name"].get<std::string>().starts_with("sink-sunshine-")) {
+      } else if ((source["name"].get<std::string>().starts_with("sink-porta-") || source["name"].get<std::string>().starts_with("sink-sunshine-"))) {
         ++monitors;
         EXPECT_EQ(source["name"], name + ".monitor");
       }
@@ -71,9 +71,47 @@ namespace {
     EXPECT_EQ(sinks, 1);
     EXPECT_EQ(microphones, 1);
     EXPECT_EQ(monitors, 1);
-    std::cout << "Porta topology: sink=" << name << " channels=" << channels << ", microphone=sunshine_microphone, capture_monitors=" << monitors << std::endl;
+    std::cout << "Porta topology: sink=" << name << " channels=" << channels << ", microphone=porta_microphone, capture_monitors=" << monitors << std::endl;
   }
 }  // namespace
+
+/** @brief An older host retains its microphone lease; the new host creates no duplicate. */
+TEST(PortaAudioIntegration, LegacyMicrophoneOwnerPreventsDuplicateCreation) {
+  if (!std::getenv("SUNSHINE_TEST_MICROPHONE_INTEGRATION")) {
+    GTEST_SKIP() << "Requires the private PipeWire/Pulse integration harness";
+  }
+  const auto previous = pulse_query("pactl --format=json info")["default_source_name"].get<std::string>();
+  const auto module = pulse_query("pactl load-module module-remap-source master=porta_fixture.monitor source_name=sunshine_microphone").get<unsigned>();
+  auto cleanup = util::fail_guard([&]() {
+    const auto command = "pactl unload-module " + std::to_string(module);
+    EXPECT_EQ(std::system(command.c_str()), 0);
+  });
+  int error;
+  auto encoder = opus_encoder_create(48000, 1, OPUS_APPLICATION_VOIP, &error);
+  ASSERT_NE(encoder, nullptr);
+  auto free_encoder = util::fail_guard([&]() {
+    opus_encoder_destroy(encoder);
+  });
+  auto receiver = microphone::create();
+  ASSERT_NE(receiver, nullptr);
+  std::array<int16_t, 960> pcm {};
+  std::array<unsigned char, 1024> encoded {};
+  for (uint32_t seq = 0; seq < 30; ++seq) {
+    const auto size = opus_encode(encoder, pcm.data(), pcm.size(), encoded.data(), encoded.size());
+    ASSERT_GT(size, 0);
+    receiver->push({true, seq, uint64_t(seq) * 960, std::string(reinterpret_cast<char *>(encoded.data()), size)});
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  int legacy_sources = 0;
+  for (const auto &source : pulse_query("pactl --format=json list sources")) {
+    EXPECT_NE(source["name"], "porta_microphone");
+    if (source["name"] == "sunshine_microphone") {
+      ++legacy_sources;
+    }
+  }
+  EXPECT_EQ(legacy_sources, 1);
+  EXPECT_EQ(pulse_query("pactl --format=json info")["default_source_name"], previous);
+}
 
 TEST(PortaAudioIntegration, OneSpeakerAndMicrophoneAcrossStereoSurroundAndRetainedContext) {
   if (!std::getenv("SUNSHINE_TEST_MICROPHONE_INTEGRATION")) {
@@ -92,7 +130,7 @@ TEST(PortaAudioIntegration, OneSpeakerAndMicrophoneAcrossStereoSurroundAndRetain
   auto info = control->sink_info();
   ASSERT_TRUE(info && info->null);
   for (const auto &sink : pulse_query("pactl --format=json list sinks")) {
-    ASSERT_FALSE(sink["name"].get<std::string>().starts_with("sink-sunshine-"));
+    ASSERT_FALSE((sink["name"].get<std::string>().starts_with("sink-porta-") || sink["name"].get<std::string>().starts_with("sink-sunshine-")));
   }
   auto restore_sink = util::fail_guard([&]() {
     control->set_sink(info->host);
@@ -172,7 +210,7 @@ TEST(PortaAudioIntegration, OneSpeakerAndMicrophoneAcrossStereoSurroundAndRetain
   restore_sink.disable();
   control.reset();
   for (const auto &sink : pulse_query("pactl --format=json list sinks")) {
-    EXPECT_FALSE(sink["name"].get<std::string>().starts_with("sink-sunshine-"));
+    EXPECT_FALSE((sink["name"].get<std::string>().starts_with("sink-porta-") || sink["name"].get<std::string>().starts_with("sink-sunshine-")));
   }
 }
 
@@ -202,12 +240,12 @@ TEST(PortaAudioIntegration, CapturePipelineSwitchesAndRestoresWithRetainedDispla
     });
     audio::capture(session, audio::config_t {.packetDuration = 5, .channels = channels}, nullptr);
     ASSERT_TRUE(packets->peek()) << "Audio pipeline produced no encoded packets";
-    const auto name = channels == 2 ? "sink-sunshine-stereo" : channels == 6 ? "sink-sunshine-surround51" :
-                                                                               "sink-sunshine-surround71";
+    const auto name = channels == 2 ? "sink-porta-stereo" : channels == 6 ? "sink-porta-surround51" :
+                                                                            "sink-porta-surround71";
     EXPECT_EQ(pulse_query("pactl --format=json info")["default_sink_name"], name);
     int virtual_sinks = 0;
     for (const auto &sink : pulse_query("pactl --format=json list sinks")) {
-      if (sink["name"].get<std::string>().starts_with("sink-sunshine-")) {
+      if ((sink["name"].get<std::string>().starts_with("sink-porta-") || sink["name"].get<std::string>().starts_with("sink-sunshine-"))) {
         ++virtual_sinks;
         EXPECT_EQ(sink["name"], name);
       }
@@ -249,11 +287,11 @@ TEST(PortaAudioIntegration, CapturePreparesLayoutWhenLegacyVirtualSinkIsAlreadyD
     });
     audio::capture(session, audio::config_t {.packetDuration = 5, .channels = channels}, nullptr);
     ASSERT_TRUE(packets->peek()) << "Audio pipeline produced no encoded packets";
-    const std::string name = channels == 2 ? "sink-sunshine-stereo" : "sink-sunshine-surround51";
+    const std::string name = channels == 2 ? "sink-porta-stereo" : "sink-porta-surround51";
     EXPECT_EQ(pulse_query("pactl --format=json info")["default_sink_name"], name);
     int virtual_sinks = 0;
     for (const auto &sink : pulse_query("pactl --format=json list sinks")) {
-      if (sink["name"].get<std::string>().starts_with("sink-sunshine-")) {
+      if ((sink["name"].get<std::string>().starts_with("sink-porta-") || sink["name"].get<std::string>().starts_with("sink-sunshine-"))) {
         ++virtual_sinks;
         EXPECT_EQ(sink["name"], name);
         EXPECT_EQ(sink["description"], "Porta (remote speaker)");
@@ -284,7 +322,7 @@ TEST(PortaAudioIntegration, AdoptsDesignatedLegacyVirtualModulesWithoutDuplicati
   ASSERT_EQ(control->set_sink(info->null->surround51), 0);
   int virtual_sinks = 0;
   for (const auto &sink : pulse_query("pactl --format=json list sinks")) {
-    if (sink["name"].get<std::string>().starts_with("sink-sunshine-")) {
+    if ((sink["name"].get<std::string>().starts_with("sink-porta-") || sink["name"].get<std::string>().starts_with("sink-sunshine-"))) {
       ++virtual_sinks;
       EXPECT_EQ(sink["name"], info->null->surround51);
       EXPECT_EQ(sink["description"], "Porta (remote speaker)");

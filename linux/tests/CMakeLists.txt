@@ -102,9 +102,9 @@ if(KWIN_FOUND)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_SOURCE_DIR}/src_assets/linux/assets/kwin-exclusive.py"
             "${SUNSHINE_TEST_RUNTIME_DIR}/test_assets/kwin-exclusive.py"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:sunshine-kwin-output>"
-            "${SUNSHINE_TEST_RUNTIME_DIR}/test_assets/sunshine-kwin-output"
-            DEPENDS sunshine-kwin-output "${CMAKE_SOURCE_DIR}/src_assets/linux/assets/kwin-exclusive.py")
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:porta-kwin-output>"
+            "${SUNSHINE_TEST_RUNTIME_DIR}/test_assets/porta-kwin-output"
+            DEPENDS porta-kwin-output "${CMAKE_SOURCE_DIR}/src_assets/linux/assets/kwin-exclusive.py")
 endif()
 
 if(NOT WIN32)
@@ -126,8 +126,8 @@ if(SUNSHINE_ENABLE_TRAY AND (WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux
     file(MAKE_DIRECTORY "${SUNSHINE_TRAY_TEST_ICON_DESTINATION_DIR}")
 
     configure_file(
-            "${CMAKE_SOURCE_DIR}/sunshine.svg"
-            "${SUNSHINE_TRAY_TEST_ICON_DESTINATION_DIR}/logo-sunshine.svg"
+            "${SUNSHINE_TRAY_TEST_ICON_SOURCE_DIR}/porta.png"
+            "${SUNSHINE_TRAY_TEST_ICON_DESTINATION_DIR}/porta.png"
             COPYONLY)
 
     if(WIN32)
@@ -136,18 +136,6 @@ if(SUNSHINE_ENABLE_TRAY AND (WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux
                 "${SUNSHINE_TRAY_TEST_ICON_DESTINATION_DIR}/logo-libvirtualhid.svg"
                 COPYONLY)
     endif()
-
-    set(SUNSHINE_TRAY_TEST_ICONS
-            sunshine-locked.svg
-            sunshine-playing.svg
-            sunshine-pausing.svg)
-
-    foreach(icon IN LISTS SUNSHINE_TRAY_TEST_ICONS)
-        configure_file(
-                "${SUNSHINE_TRAY_TEST_ICON_SOURCE_DIR}/${icon}"
-                "${SUNSHINE_TRAY_TEST_ICON_DESTINATION_DIR}/${icon}"
-                COPYONLY)
-    endforeach()
 
     add_library(sunshine_tray_test_helpers STATIC
             ${CMAKE_SOURCE_DIR}/third-party/tray/tests/notification_utils.cpp

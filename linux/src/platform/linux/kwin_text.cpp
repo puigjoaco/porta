@@ -386,7 +386,7 @@ namespace kwin {
         reset();
         return text_result::unavailable;
       }
-      org_kde_kwin_fake_input_authenticate(bound.input, "Sunshine", "Remote keyboard and text");
+      org_kde_kwin_fake_input_authenticate(bound.input, "Porta", "Remote keyboard and text");
       return settle();
     }
 

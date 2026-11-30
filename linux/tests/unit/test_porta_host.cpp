@@ -27,6 +27,8 @@
 
 TEST(PortaDefaults, WebUiAndTrayAreLocalAndRemoteMicrophoneSwitchesByDefault) {
   EXPECT_EQ(config::nvhttp.origin_web_ui_allowed, "pc");
+  EXPECT_EQ(config::nvhttp.file_state, "host-state.json");
+  EXPECT_EQ(std::filesystem::path(config::sunshine.log_file).filename(), "host.log");
   EXPECT_FALSE(config::sunshine.system_tray);
   EXPECT_TRUE(config::audio.microphone_switch_default);
   EXPECT_EQ(platf::appdata().filename(), "host");
@@ -357,7 +359,10 @@ TEST(PortaNetworkPolicy, DualStackAdminAcceptsHttpsOnIpv4Loopback) {
     };
     client.config.timeout = 3;
     client.config.timeout_connect = 3;
-    EXPECT_EQ(client.request("GET", "/api/config")->status_code, "401 Unauthorized");
+    const auto response = client.request("GET", "/api/config");
+    EXPECT_EQ(response->status_code, "401 Unauthorized");
+    ASSERT_NE(response->header.find("WWW-Authenticate"), response->header.end());
+    EXPECT_NE(response->header.find("WWW-Authenticate")->second.find("realm=\"Porta Host\""), std::string::npos);
   }
 }
 #endif
