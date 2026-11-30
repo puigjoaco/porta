@@ -62,6 +62,11 @@ import okhttp3.ResponseBody;
 
 public class NvHTTP {
     private String uniqueId;
+    private String deviceName = com.limelight.utils.ClientDeviceName.normalize(null, Build.MODEL);
+
+    public void setDeviceName(String name) {
+        deviceName = com.limelight.utils.ClientDeviceName.normalize(name, Build.MODEL);
+    }
     private PairingManager pm;
 
     private static final int DEFAULT_HTTPS_PORT = 47984;
@@ -428,12 +433,13 @@ public class NvHTTP {
     }
 
     private HttpUrl getCompleteUrl(HttpUrl baseUrl, String path, String query) {
-        return baseUrl.newBuilder()
+        HttpUrl.Builder builder = baseUrl.newBuilder()
                 .addPathSegment(path)
                 .query(query)
                 .addQueryParameter("uniqueid", uniqueId)
-                .addQueryParameter("uuid", UUID.randomUUID().toString())
-                .build();
+                .addQueryParameter("uuid", UUID.randomUUID().toString());
+        if ("pair".equals(path)) builder.addQueryParameter("devicename", deviceName);
+        return builder.build();
     }
 
     private ResponseBody openHttpConnection(OkHttpClient client, HttpUrl baseUrl, String path) throws IOException {
@@ -723,12 +729,12 @@ public class NvHTTP {
 
     String executePairingCommand(String additionalArguments, boolean enableReadTimeout) throws HostHttpResponseException, IOException {
         return openHttpConnectionToString(enableReadTimeout ? httpClientLongConnectTimeout : httpClientLongConnectNoReadTimeout,
-                baseUrlHttp, "pair", "devicename=roth&updateState=1&" + additionalArguments);
+                baseUrlHttp, "pair", "updateState=1&" + additionalArguments);
     }
 
     String executePairingChallenge() throws HostHttpResponseException, IOException {
         return openHttpConnectionToString(httpClientLongConnectTimeout, getHttpsUrl(true),
-                "pair", "devicename=roth&updateState=1&phrase=pairchallenge");
+                "pair", "updateState=1&phrase=pairchallenge");
     }
 
     public void unpair() throws IOException {

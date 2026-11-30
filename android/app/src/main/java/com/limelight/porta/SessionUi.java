@@ -44,6 +44,7 @@ public final class SessionUi {
     private ReconnectPresentation reconnect;
     private boolean closed;
     private boolean showing;
+    private PortaPortal portal;
 
     public boolean isShowing() { return showing; }
 
@@ -63,6 +64,7 @@ public final class SessionUi {
         handler.removeCallbacksAndMessages(null);
         layer.animate().cancel();
         layer.removeAllViews();
+        portal = null;
         layer.setAlpha(1);
         layer.setBackgroundColor(android.graphics.Color.TRANSPARENT);
         layer.setClickable(true);
@@ -81,61 +83,27 @@ public final class SessionUi {
     public void failed(SessionFailure.Cause cause) { portal(cause); }
 
     private void portal(SessionFailure.Cause cause) {
+        if (cause != null && portal != null && portal.getParent() == layer) {
+            portal.setRetryAction(cause == SessionFailure.Cause.PAIRING_REVOKED ? pairAgain : retry);
+            portal.error(failureMessage(cause));
+            return;
+        }
         reset();
         reconnect = null;
-        layer.setBackgroundColor(PortaViews.color(activity, R.color.porta_background));
-        LinearLayout screen = PortaViews.column(activity);
-        screen.setPadding(PortaViews.dp(activity, 16), PortaViews.dp(activity, 16),
-                PortaViews.dp(activity, 16), PortaViews.dp(activity, 32));
-        layer.addView(screen, new FrameLayout.LayoutParams(-1, -1));
-        ScrollView scroll = new ScrollView(activity);
-        scroll.setFillViewport(true);
-        screen.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        LinearLayout center = PortaViews.column(activity);
-        center.setGravity(Gravity.CENTER);
-        scroll.addView(center, new ScrollView.LayoutParams(-1, -1));
-        boolean compact = activity.getResources().getConfiguration().orientation
-                == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
-        center.addView(new SessionPortalView(activity, cause == null), PortaViews.size(activity, -1, compact ? 220 : 330));
-        String message = name;
-        if (cause != null) {
-            switch (cause) {
-                case SERVICE_UNAVAILABLE: message = activity.getString(R.string.porta_service_unavailable, name); break;
-                case PAIRING_REVOKED: message = activity.getString(R.string.porta_pair_revoked, name); break;
-                case PORTS_BLOCKED: message = activity.getString(R.string.porta_ports_blocked); break;
-                default: message = activity.getString(R.string.porta_no_response, name); break;
-            }
+        String route = activity.getIntent().getStringExtra("portaRoute");
+        portal = new PortaPortal(activity, name, route == null ? "" : route, null,
+                cancel, cause == SessionFailure.Cause.PAIRING_REVOKED ? pairAgain : retry);
+        layer.addView(portal, new FrameLayout.LayoutParams(-1, -1));
+        if (cause != null) portal.post(() -> portal.error(failureMessage(cause)));
+    }
+
+    private String failureMessage(SessionFailure.Cause cause) {
+        switch (cause) {
+            case SERVICE_UNAVAILABLE: return activity.getString(R.string.porta_service_unavailable, name);
+            case PAIRING_REVOKED: return activity.getString(R.string.porta_pair_revoked, name);
+            case PORTS_BLOCKED: return activity.getString(R.string.porta_ports_blocked);
+            default: return activity.getString(R.string.porta_check_host, name);
         }
-        TextView title = PortaViews.text(activity, message, cause == null ? 28 : 24, true);
-        title.setGravity(Gravity.CENTER);
-        title.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        LinearLayout.LayoutParams titleParams = PortaViews.size(activity, -1, -2);
-        titleParams.topMargin = PortaViews.dp(activity, compact ? -40 : -60);
-        titleParams.leftMargin = titleParams.rightMargin = PortaViews.dp(activity, 16);
-        center.addView(title, titleParams);
-        if (cause == null) {
-            TextView status = PortaViews.text(activity, activity.getString(R.string.porta_connecting), 14, false);
-            status.setTextColor(PortaViews.color(activity, R.color.porta_on_surface_variant));
-            status.setGravity(Gravity.CENTER);
-            status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-            PortaViews.space(center, 4);
-            center.addView(status);
-        }
-        LinearLayout footer = PortaViews.column(activity);
-        footer.setGravity(Gravity.CENTER);
-        screen.addView(footer, new LinearLayout.LayoutParams(-1, -2));
-        if (cause != null) {
-            boolean pairing = cause == SessionFailure.Cause.PAIRING_REVOKED;
-            MaterialButton primary = PortaViews.button(activity, pairing ? R.string.porta_pair_again : R.string.porta_retry, true);
-            primary.setOnClickListener(v -> { primary.setEnabled(false); (pairing ? pairAgain : retry).run(); });
-            footer.addView(primary, PortaViews.size(activity, -1, -2));
-            primary.setMinHeight(PortaViews.dp(activity, 56));
-            PortaViews.space(footer, 8);
-        }
-        MaterialButton back = PortaViews.button(activity, cause == null ? R.string.porta_cancel : R.string.porta_back, false);
-        back.setOnClickListener(v -> cancel.run());
-        footer.addView(back);
-        fadeIn(layer, 150);
     }
 
     public ReconnectPresentation reconnecting(ReconnectPresentation retained) {
@@ -240,9 +208,9 @@ public final class SessionUi {
                         ? PortaViews.dp(activity, 2) : 0);
             dialog.getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             android.widget.Button button = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-            button.setTextColor(PortaViews.color(activity, R.color.porta_on_primary));
-            button.setBackgroundTintList(ColorStateList.valueOf(PortaViews.color(activity, R.color.porta_primary)));
-            if (button instanceof MaterialButton) ((MaterialButton) button).setCornerRadius(PortaViews.dp(activity, 100));
+            button.setTextColor(PortaViews.color(activity, R.color.porta_on_solid));
+            button.setBackgroundTintList(ColorStateList.valueOf(PortaViews.color(activity, R.color.porta_solid)));
+            if (button instanceof MaterialButton) ((MaterialButton) button).setCornerRadius(PortaViews.dp(activity, 16));
             button.setPadding(PortaViews.dp(activity, 20), 0, PortaViews.dp(activity, 20), 0);
         });
         dialog.show();
@@ -261,16 +229,21 @@ public final class SessionUi {
         showing = false;
         handler.removeCallbacksAndMessages(null);
         layer.animate().cancel();
-        layer.animate().alpha(0).setDuration(150).withEndAction(() -> {
-            layer.setVisibility(View.GONE); layer.removeAllViews();
-        }).start();
+        Runnable remove = () -> { layer.setVisibility(View.GONE); layer.removeAllViews(); portal = null; };
+        if (portal != null && portal.getParent() == layer) portal.through(remove);
+        else layer.animate().alpha(0).setDuration(PortaViews.reducedMotion(activity) ? 0 : 150).withEndAction(remove).start();
         reconnect = null;
         if (dialog != null) { dialog.dismiss(); dialog = null; }
     }
 
     private static void fadeIn(View view, long duration) {
         view.setAlpha(0);
-        view.animate().alpha(1).setDuration(duration).start();
+        view.animate().alpha(1).setDuration(PortaViews.reducedMotion(view.getContext()) ? 0 : duration).start();
+    }
+
+    public boolean cancelTransition() {
+        if(!showing || portal==null || portal.phase()==PortaPortal.Phase.THROUGH)return false;
+        portal.close(cancel);return true;
     }
 
     public void close() {

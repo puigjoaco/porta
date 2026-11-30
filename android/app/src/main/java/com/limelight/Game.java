@@ -189,6 +189,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         boolean enabled = connected && microphoneSupported && microphoneEnabled();
         if (keyboardOverlay != null) keyboardOverlay.setMicrophoneControl(enabled,
                 microphoneMuted || !capturePermissionGranted(android.Manifest.permission.RECORD_AUDIO), this::toggleMicrophone);
+        if (keyboardOverlay != null) keyboardOverlay.setMicrophoneStatus(connected && microphoneSupported);
         if (!enabled || !microphoneForeground || microphoneMuted || rotationRestart || stopped ||
                 (Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode())) {
             stopMicrophone(); return;
@@ -1475,6 +1476,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public void onBackPressed() {
+        if (sessionUi != null && sessionUi.cancelTransition()) return;
         if (keyboardOverlay != null && keyboardOverlay.isOpen()) keyboardOverlay.close();
         else super.onBackPressed();
     }
@@ -1667,6 +1669,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         finish();
                         break;
 
+                    case KeyEvent.KEYCODE_B:
+                        if (connected && microphoneSupported) toggleMicrophone();
+                        break;
+                    case KeyEvent.KEYCODE_W:
+                        if (connected && cameraSupported) toggleCamera();
+                        break;
                     // Toggle cursor visibility
                     case KeyEvent.KEYCODE_C:
                         if (!grabbedInput) {
@@ -1697,6 +1705,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             switch (androidKeyCode) {
                 case KeyEvent.KEYCODE_Z:
                 case KeyEvent.KEYCODE_Q:
+                case KeyEvent.KEYCODE_B:
+                case KeyEvent.KEYCODE_W:
                 case KeyEvent.KEYCODE_C:
                     // Remember that a special key combo was activated, so we can consume all key
                     // events until the modifiers come up

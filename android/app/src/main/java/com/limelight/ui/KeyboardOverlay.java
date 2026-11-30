@@ -44,7 +44,7 @@ public final class KeyboardOverlay {
     // This is the complete main strip. Landscape adds the navigation group below.
     private static final VirtualKey[] STRIP_KEYS = { ESC, TAB, SHIFT, CTRL, ALT, WIN, CAPS };
     private static final VirtualKey[] LANDSCAPE_KEYS = { LEFT, UP, DOWN, RIGHT, DELETE };
-    private static final int BACKGROUND = 0xF2212121, ACCENT = 0xFF80CBC4;
+    private static final int BACKGROUND = 0xF2212121, ACCENT = 0xFFFF7A45;
     private final Activity activity;
     private final StreamView stream;
     private final NvConnection connection;
@@ -64,9 +64,11 @@ public final class KeyboardOverlay {
     private boolean cameraAvailable, cameraOn;
     private int cameraUnavailableMessage;
     private Button cameraButton;
+    private final com.limelight.porta.CaptureChip captureChip;
     public void setCameraControl(boolean available, boolean on, int unavailableMessage, Runnable toggle) {
         cameraAvailable = available; cameraOn = on; cameraToggle = toggle;
         cameraUnavailableMessage = unavailableMessage;
+        if (captureChip != null) captureChip.camera(available,on,unavailableMessage!=0,toggle);
         if (cameraButton != null) {
             cameraButton.setVisibility(available ? View.VISIBLE : View.INVISIBLE);
             cameraButton.setText(activity.getString(unavailableMessage == 0 ? R.string.phone_camera : R.string.phone_camera_unavailable));
@@ -76,11 +78,13 @@ public final class KeyboardOverlay {
         }
     }
     private Runnable microphoneToggle;
-    private boolean microphoneAvailable, microphoneMuted;
+    private boolean microphoneAvailable, microphoneMuted, microphoneHostSupported;
     private Button microphoneButton;
     /** The mic key shares the panel's existing empty navigation cell. */
     public void setMicrophoneControl(boolean available, boolean muted, Runnable toggle) {
         microphoneAvailable = available; microphoneMuted = muted; microphoneToggle = toggle;
+        if (captureChip != null) captureChip.microphone(microphoneHostSupported,
+                !available || muted, available ? toggle : null);
         if (microphoneButton != null) {
             microphoneButton.setVisibility(available ? View.VISIBLE : View.INVISIBLE);
             microphoneButton.setText(muted ? "Mic ×" : "Mic");
@@ -88,6 +92,12 @@ public final class KeyboardOverlay {
             microphoneButton.setSelected(!muted);
             microphoneButton.setTextColor(muted ? 0xFFFFFFFF : ACCENT);
         }
+    }
+    /** A disabled saved default is Off; only protocol support maps to Unsupported. */
+    public void setMicrophoneStatus(boolean supported) {
+        microphoneHostSupported = supported;
+        captureChip.microphone(supported, !microphoneAvailable || microphoneMuted,
+                microphoneAvailable ? microphoneToggle : null);
     }
     private Mode mode = Mode.CLOSED;
     private boolean connected, suspended, pip, caps, imeSeen, waitingForIme, imeVisible;
@@ -118,6 +128,10 @@ public final class KeyboardOverlay {
         overlay.setClipChildren(false);
         overlay.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         ((FrameLayout)stream.getParent()).addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+        captureChip = new com.limelight.porta.CaptureChip(activity);
+        FrameLayout.LayoutParams chipParams = new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL);
+        chipParams.topMargin=dp(14);chipParams.leftMargin=chipParams.rightMargin=dp(12);
+        overlay.addView(captureChip,chipParams);
         tray = new LinearLayout(activity);
         tray.setOrientation(LinearLayout.VERTICAL);
         FrameLayout.LayoutParams trayParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
@@ -475,8 +489,10 @@ public final class KeyboardOverlay {
         close();
         if (snapAnimator != null) snapAnimator.cancel();
         handler.removeCallbacksAndMessages(null);
+        captureChip.close();
     }
     private void refreshVisibility() {
+        captureChip.setActive(connected && !suspended && !pip);
         boolean enabled = PreferenceManager.getDefaultSharedPreferences(activity).getBoolean("checkbox_keyboard_button", true);
         floating.setVisibility(connected && !suspended && !pip && !isOpen() && enabled ? View.VISIBLE : View.GONE);
         if (floating.getVisibility() == View.VISIBLE) wakeFloating();
