@@ -11,6 +11,7 @@
 #include <QImageReader>
 #include <QtEndian>
 #include <QNetworkProxy>
+#include <QtMath>
 
 #define FAST_FAIL_TIMEOUT_MS 2000
 #define REQUEST_TIMEOUT_MS 5000
@@ -43,6 +44,7 @@ NvHTTP::NvHTTP(NvAddress address, uint16_t httpsPort, QSslCertificate serverCert
 NvHTTP::NvHTTP(NvComputer* computer, QNetworkAccessManager* nam) :
     NvHTTP(computer->activeAddress, computer->activeHttpsPort, computer->serverCert, !computer->isNvidiaServerSoftware, nam)
 {
+    m_IsPortaHost = computer->isPortaHost;
 }
 
 void NvHTTP::setServerCert(QSslCertificate serverCert)
@@ -205,12 +207,27 @@ NvHTTP::startApp(QString verb,
                  bool localAudio,
                  int gamepadMask,
                  bool persistGameControllersOnDisconnect,
-                 QString& rtspSessionUrl)
+                 QString& rtspSessionUrl,
+                 QSize nativeDisplaySize,
+                 qreal displayScale)
 {
     int riKeyId;
 
     memcpy(&riKeyId, streamConfig->remoteInputAesIv, sizeof(riKeyId));
     riKeyId = qFromBigEndian(riKeyId);
+
+    QString displayScaleQuery;
+    if (m_IsPortaHost) {
+        // A lower-resolution stream is already enlarged to fit the panel. Only
+        // mirror its DPI at native resolution, and always override host defaults.
+        int percent = 100;
+        if (!nativeDisplaySize.isEmpty() &&
+            nativeDisplaySize == QSize(streamConfig->width, streamConfig->height) &&
+            qIsFinite(displayScale)) {
+            percent = qRound(qBound(qreal(1.0), displayScale, qreal(4.0)) * 100);
+        }
+        displayScaleQuery = QStringLiteral("&virtualDisplayScale=") + QString::number(percent);
+    }
 
     QString response =
             openConnectionToString(m_BaseUrlHttps,
@@ -234,6 +251,7 @@ NvHTTP::startApp(QString verb,
                                    "&remoteControllersBitmap="+QString::number(gamepadMask)+
                                    "&gcmap="+QString::number(gamepadMask)+
                                    "&gcpersist="+QString::number(persistGameControllersOnDisconnect ? 1 : 0)+
+                                   displayScaleQuery+
                                    LiGetLaunchUrlQueryParameters(),
                                    LAUNCH_TIMEOUT_MS);
 

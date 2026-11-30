@@ -210,6 +210,8 @@ private:
 
     int getAudioRendererCapabilities(int audioConfiguration);
 
+    int getDisplayIndex();
+
     void getWindowDimensions(int& x, int& y,
                              int& width, int& height);
 
@@ -305,6 +307,8 @@ private:
     bool m_AudioMuted;
     Uint32 m_FullScreenFlag;
     QQuickWindow* m_QtWindow;
+    QSize m_TargetScreenNativeSize;
+    qreal m_TargetScreenScale = 1.0;
     bool m_UnexpectedTermination;
     SdlInputHandler* m_InputHandler;
     int m_MouseEmulationRefCount;
