@@ -1,4 +1,4 @@
-QT += core quick network quickcontrols2 svg
+QT += core quick network quickcontrols2 svg concurrent
 linux: QT += dbus
 CONFIG += c++17
 
@@ -167,6 +167,10 @@ macx {
 }
 
 SOURCES += \
+    backend/phonebackend.cpp \
+    backend/phonemanager.cpp \
+    backend/localroleguard.cpp \
+    cli/phone.cpp \
     backend/nvaddress.cpp \
     backend/nvapp.cpp \
     cli/pair.cpp \
@@ -209,6 +213,10 @@ SOURCES += \
     wm.cpp
 
 HEADERS += \
+    backend/phonebackend.h \
+    backend/phonemanager.h \
+    backend/localroleguard.h \
+    cli/phone.h \
     SDL_compat.h \
     backend/nvaddress.h \
     backend/nvapp.h \

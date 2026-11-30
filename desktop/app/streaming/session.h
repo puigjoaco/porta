@@ -19,6 +19,7 @@
 #endif
 #include "video/overlaymanager.h"
 #include "video/latencystats.h"
+#include "backend/localroleguard.h"
 
 class SupportedVideoFormatList : public QList<int>
 {
@@ -305,6 +306,7 @@ private:
     QStringList m_LaunchWarnings;
     bool m_ShouldExit;
     bool m_VideoInitialized = false;
+    std::unique_ptr<OutgoingRoleLease> m_OutgoingRole;
 
     bool m_AsyncConnectionSuccess;
     int m_PortTestResults;
