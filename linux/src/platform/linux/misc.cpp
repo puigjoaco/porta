@@ -278,6 +278,15 @@ namespace platf {
    * @return The path of the appdata directory that should be used.
    */
   fs::path appdata() {
+#ifdef SUNSHINE_BUILD_PORTA
+    // Porta migration is an atomic, non-destructive copy in porta-host-launch.
+    // Avoid Sunshine's optional migration, which removes the legacy directory.
+    fs::path root {lizardbyte::common::get_env("XDG_CONFIG_HOME")};
+    if (!root.is_absolute()) {
+      root = fs::path(getpwuid(geteuid())->pw_dir) / ".config";
+    }
+    return root / "porta" / "host";
+#else
     static std::once_flag migration_flag;
     static fs::path config_path;
 
@@ -350,6 +359,7 @@ namespace platf {
     });
 
     return config_path;
+#endif
   }
 
   /**

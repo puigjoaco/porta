@@ -1,0 +1,24 @@
+[Unit]
+Description=Porta host for %i (available before desktop login)
+After=network.target systemd-user-sessions.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# Decode the systemd-escaped login name (including names containing a hyphen).
+User=%I
+SupplementaryGroups=input video render
+UMask=0077
+ExecStartPre=+@PORTA_LIBEXEC_DIR@/porta-host-runtime -- %I
+ExecStart=@PORTA_LIBEXEC_DIR@/porta-host-launch serve
+ExecStopPost=@PORTA_LIBEXEC_DIR@/porta-host-launch restore
+Restart=always
+RestartSec=5
+# SIGTERM goes to the supervisor, allowing its guardian to finish independently.
+KillMode=mixed
+# Host exit (45s), guardian restore (50s), and scheduling headroom.
+TimeoutStopSec=120
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_NICE
+
+[Install]
+WantedBy=multi-user.target

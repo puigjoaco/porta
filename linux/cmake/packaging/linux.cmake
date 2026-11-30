@@ -1,18 +1,31 @@
 # linux specific packaging
+if(SUNSHINE_BUILD_PORTA)
+    include(${CMAKE_MODULE_PATH}/packaging/porta.cmake)
+endif()
 if(KWIN_FOUND)
     install(TARGETS sunshine-kwin-output DESTINATION "${SUNSHINE_ASSETS_DIR}")
 endif()
 
 install(DIRECTORY "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/assets/"
-        DESTINATION "${SUNSHINE_ASSETS_DIR}")
+        DESTINATION "${SUNSHINE_ASSETS_DIR}"
+        PATTERN "__pycache__" EXCLUDE
+        PATTERN "*.pyc" EXCLUDE)
 
 # copy assets (excluding shaders) to build directory, for running without install
 file(COPY "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/assets/"
         DESTINATION "${CMAKE_BINARY_DIR}/assets"
-        PATTERN "shaders" EXCLUDE)
+        PATTERN "shaders" EXCLUDE
+        PATTERN "__pycache__" EXCLUDE
+        PATTERN "*.pyc" EXCLUDE)
 # use symbolic link for shaders directory
 file(CREATE_LINK "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/assets/shaders"
         "${CMAKE_BINARY_DIR}/assets/shaders" COPY_ON_ERROR SYMBOLIC)
+
+if(SUNSHINE_BUILD_PORTA)
+    # A fresh Plasma host offers Desktop without upstream X11 output commands.
+    install(FILES "${PORTA_SOURCE_DIR}/apps.json" DESTINATION "${SUNSHINE_ASSETS_DIR}")
+    configure_file("${PORTA_SOURCE_DIR}/apps.json" "${CMAKE_BINARY_DIR}/assets/apps.json" COPYONLY)
+endif()
 
 if(${SUNSHINE_BUILD_APPIMAGE} OR ${SUNSHINE_BUILD_FLATPAK})
     install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/misc/60-sunshine.rules"
@@ -28,7 +41,7 @@ elseif(${SUNSHINE_BUILD_HOMEBREW})
             DESTINATION "${CMAKE_INSTALL_LIBDIR}/modules-load.d")
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/app-${PROJECT_FQDN}.service"
             DESTINATION ".")
-else()
+elseif(NOT SUNSHINE_BUILD_PORTA)
     find_package(Systemd)
     find_package(Udev)
 
@@ -65,8 +78,13 @@ set(CPACK_FREEBSD_PACKAGE_ORIGIN "misc/${CPACK_PACKAGE_NAME}")
 set(CPACK_FREEBSD_PACKAGE_LICENSE "GPLv3")
 
 # Post install
-set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/misc/postinst")
-set(CPACK_RPM_POST_INSTALL_SCRIPT_FILE "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/misc/postinst")
+if(SUNSHINE_BUILD_PORTA)
+    set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA "${CMAKE_CURRENT_BINARY_DIR}/porta/postinst")
+    set(CPACK_RPM_POST_INSTALL_SCRIPT_FILE "${CMAKE_CURRENT_BINARY_DIR}/porta/postinst")
+else()
+    set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/misc/postinst")
+    set(CPACK_RPM_POST_INSTALL_SCRIPT_FILE "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/misc/postinst")
+endif()
 
 # FreeBSD post install/deinstall scripts
 if(FREEBSD)
@@ -86,7 +104,11 @@ endif()
 
 # Apply setcap for RPM
 # https://github.com/coreos/rpm-ostree/discussions/5036#discussioncomment-10291071
-set(CPACK_RPM_USER_FILELIST "%caps(cap_sys_admin,cap_sys_nice+p) ${SUNSHINE_EXECUTABLE_PATH}")
+if(SUNSHINE_BUILD_PORTA)
+    set(CPACK_RPM_USER_FILELIST "%caps(cap_sys_admin,cap_sys_nice+p) ${PORTA_HOST_BINARY}")
+else()
+    set(CPACK_RPM_USER_FILELIST "%caps(cap_sys_admin,cap_sys_nice+p) ${SUNSHINE_EXECUTABLE_PATH}")
+endif()
 
 # Dependencies
 set(CPACK_DEB_COMPONENT_INSTALL ON)
@@ -107,6 +129,12 @@ set(CPACK_DEBIAN_PACKAGE_DEPENDS "\
             libx11-6, \
             miniupnpc, \
             openssl | libssl3")
+if(SUNSHINE_BUILD_PORTA)
+    string(APPEND CPACK_DEBIAN_PACKAGE_DEPENDS
+            ", python3, python3-dbus, python3-gi, gir1.2-glib-2.0, polkitd, pkexec, systemd, libcap2-bin"
+            ", plasma-workspace (>= 6), kscreen, qdbus6 | qdbus-qt6, libkf6config-bin"
+            ", pipewire, pipewire-pulse, wireplumber")
+endif()
 set(CPACK_RPM_PACKAGE_REQUIRES "\
             ${CPACK_RPM_PLATFORM_PACKAGE_REQUIRES} \
             libcap >= 2.22, \
@@ -202,17 +230,19 @@ if(${SUNSHINE_TRAY} STREQUAL 1)
 endif()
 
 # desktop file
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_FQDN}.desktop"
-        DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/applications")
-if(NOT ${SUNSHINE_BUILD_APPIMAGE} AND NOT ${SUNSHINE_BUILD_FLATPAK})
-    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_FQDN}.terminal.desktop"
+if(NOT SUNSHINE_BUILD_PORTA)
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_FQDN}.desktop"
             DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/applications")
-    if(${SUNSHINE_ENABLE_KWIN})
-        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_FQDN}.kwin.desktop"
+    if(NOT ${SUNSHINE_BUILD_APPIMAGE} AND NOT ${SUNSHINE_BUILD_FLATPAK})
+        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_FQDN}.terminal.desktop"
                 DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/applications")
+        if(${SUNSHINE_ENABLE_KWIN})
+            install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_FQDN}.kwin.desktop"
+                    DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/applications")
+        endif()
     endif()
-endif()
 
-# metadata file
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_FQDN}.metainfo.xml"
-        DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/metainfo")
+    # metadata file
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_FQDN}.metainfo.xml"
+            DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/metainfo")
+endif()

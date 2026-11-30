@@ -158,6 +158,17 @@ namespace net {
     return std::string(af_to_any_address_string(af));
   }
 
+  std::string get_web_bind_address(const af_e af) {
+#ifdef SUNSHINE_BUILD_PORTA
+    // IPv4 loopback for every address family: an IPv6 loopback socket would not
+    // accept 127.0.0.1, and clients resolving "localhost" fall back to IPv4.
+    if (config::nvhttp.origin_web_ui_allowed == "pc") {
+      return "127.0.0.1";
+    }
+#endif
+    return get_bind_address(af);
+  }
+
   boost::asio::ip::address normalize_address(boost::asio::ip::address address) {
     // Convert IPv6-mapped IPv4 addresses into regular IPv4 addresses
     if (address.is_v6()) {

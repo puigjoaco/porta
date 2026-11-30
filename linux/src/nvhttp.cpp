@@ -40,6 +40,10 @@
 #include "uuid.h"
 #include "video.h"
 
+#ifdef SUNSHINE_BUILD_PORTA
+  #include "porta_host.h"
+#endif
+
 using namespace std::literals;
 
 namespace nvhttp {
@@ -1351,6 +1355,12 @@ namespace nvhttp {
       }
     });
 
+#ifdef SUNSHINE_BUILD_PORTA
+    if (porta::reject_incoming_session(tree, "gamesession")) {
+      return;
+    }
+#endif
+
     auto args = request->parse_query_string();
     if (
       args.find("rikey"s) == std::end(args) ||
@@ -1463,6 +1473,12 @@ namespace nvhttp {
       response->write(data.str());
       response->close_connection_after_response = true;
     });
+
+#ifdef SUNSHINE_BUILD_PORTA
+    if (porta::reject_incoming_session(tree, "resume")) {
+      return;
+    }
+#endif
 
     auto current_appid = proc::proc.running();
     if (current_appid == 0) {

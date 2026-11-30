@@ -1,0 +1,6 @@
+#!/usr/bin/python3 -I
+"""Start or recover the unprivileged Porta host."""
+import runpy
+import sys
+sys.path.insert(0, "@PORTA_LIBEXEC_DIR@")
+runpy.run_path("@PORTA_LIBEXEC_DIR@/porta_host.py", run_name="__main__")

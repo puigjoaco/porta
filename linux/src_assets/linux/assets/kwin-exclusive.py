@@ -239,7 +239,7 @@ def sync_directory(path):
 
 def recovery_identity():
     """Scope recovery to this boot and this exact KWin/Wayland session."""
-    socket = Path(os.environ["XDG_RUNTIME_DIR"]) / os.environ.get("WAYLAND_DISPLAY", "wayland-0")
+    socket = Path(os.environ["XDG_RUNTIME_DIR"]) / os.environ["WAYLAND_DISPLAY"]
     stat = socket.stat()
     return {"boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
             "session": run("qdbus6", "org.freedesktop.DBus", "/org/freedesktop/DBus",
@@ -980,7 +980,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["watch", "restore"])
     args = parser.parse_args()
-    directory = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "sunshine"
+    state_home = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state")))
+    directory = Path(os.environ.get("PORTA_HOST_STATE_DIR", str(state_home / "sunshine")))
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = directory / "kwin-exclusive.json"
     effects_path = directory / "kwin-effects.json"
@@ -997,7 +998,7 @@ def main():
         if process_start(pid) != state["guardian_start"]:
             raise RuntimeError("Guardian identity changed; snapshot retained")
         os.kill(pid, signal.SIGUSR1)
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
             if not path.exists() and not effects_path.exists():
                 return
@@ -1012,7 +1013,10 @@ def main():
     from gi.repository import GLib
     DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus()
-    socket = Path(os.environ.get("XDG_RUNTIME_DIR", "")) / os.environ.get("WAYLAND_DISPLAY", "wayland-0")
+    display = os.environ.get("WAYLAND_DISPLAY")
+    if not display:
+        raise RuntimeError("No selected Wayland display; saved recovery state retained")
+    socket = Path(os.environ.get("XDG_RUNTIME_DIR", "")) / display
     if not socket.is_socket() or not bus.name_has_owner("org.kde.KWin"):
         raise RuntimeError("No desktop KWin/Wayland session; saved recovery state retained")
 

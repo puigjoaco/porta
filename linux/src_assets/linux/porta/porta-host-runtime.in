@@ -1,0 +1,6 @@
+#!/usr/bin/python3 -I
+"""Root-only systemd ExecStartPre; no persistent account configuration changes."""
+import sys
+sys.path.insert(0, "@PORTA_LIBEXEC_DIR@")
+from porta_hostctl import entry, runtime_main
+sys.exit(entry(runtime_main))

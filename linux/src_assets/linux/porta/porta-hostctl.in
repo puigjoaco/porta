@@ -1,0 +1,6 @@
+#!/usr/bin/python3 -I
+"""Unprivileged Porta hosting toggle for the desktop client."""
+import sys
+sys.path.insert(0, "@PORTA_LIBEXEC_DIR@")
+from porta_hostctl import entry, main
+sys.exit(entry(main))

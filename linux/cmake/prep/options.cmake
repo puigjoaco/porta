@@ -77,3 +77,9 @@ elseif(UNIX)  # Linux
     option(SUNSHINE_ENABLE_PORTAL
             "Enable XDG portal grab if available" ON)
 endif()
+
+# Opt-in integration for the host half of the combined Porta application.
+option(SUNSHINE_BUILD_PORTA "Build the generic Porta system host integration (Linux only)" OFF)
+if(SUNSHINE_BUILD_PORTA AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "Porta host integration requires Linux")
+endif()

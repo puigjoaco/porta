@@ -1,0 +1,2 @@
+# Hosting is an explicit per-user, administrator-authorized opt-in.
+disable porta-host@*.service

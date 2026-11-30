@@ -51,7 +51,16 @@ endif()
 
 # setup assets directory
 if(NOT SUNSHINE_ASSETS_DIR)
-    set(SUNSHINE_ASSETS_DIR "assets")
+    if(SUNSHINE_BUILD_PORTA)
+        set(SUNSHINE_ASSETS_DIR "${CMAKE_INSTALL_DATADIR}/porta/host")
+    else()
+        set(SUNSHINE_ASSETS_DIR "assets")
+    endif()
+endif()
+
+if(SUNSHINE_BUILD_PORTA)
+    list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_BUILD_PORTA)
+    list(APPEND PLATFORM_TARGET_FILES "${CMAKE_SOURCE_DIR}/src/porta_host.cpp")
 endif()
 
 # platform specific compile definitions

@@ -45,7 +45,7 @@ namespace config {
    * @brief Configuration keys whose values must be hidden in logs.
    */
   inline constexpr std::array redacted_config = {
-    "csrf_allowed_origins"
+    "csrf_allowed_origins", "username", "password", "password_salt", "salt"
   };
 
   /**
@@ -234,6 +234,7 @@ namespace config {
     std::string virtual_sink;  ///< Virtual audio sink for audio routing
     bool stream;  ///< Enable audio streaming to clients
     bool install_steam_drivers;  ///< Install Steam audio drivers for enhanced compatibility
+    bool microphone_switch_default;  ///< Automatically select the phone source as the default input (off in Porta).
   };
 
   /**
