@@ -444,6 +444,7 @@ namespace platf {
     struct sleeping_output_t {
       std::string name;  ///< Stable DRM connector name.
       connector_t connector;  ///< Connection, power, and preferred mode metadata.
+      file_t render_fd;  ///< Render node belonging to this output's GPU.
     };
 
     static std::vector<sleeping_output_t> sleeping_outputs;  ///< Sleeping outputs from the latest DRM enumeration.
@@ -1025,20 +1026,24 @@ namespace platf {
       }
     };
 
-#ifdef SUNSHINE_BUILD_CUDA
+#if defined(SUNSHINE_BUILD_CUDA) || defined(SUNSHINE_BUILD_VAAPI)
     /**
-     * @brief Probe NVENC with a blank GPU texture while a real DRM output is asleep.
+     * @brief Probe a hardware encoder with a blank GPU texture while a real DRM output is asleep.
      *
      * This is never returned to a client capture request. Encoder validation still opens
-     * the CUDA device, converts pixels, and encodes an IDR frame; only scanout is deferred.
+     * the GPU device, converts pixels, and encodes an IDR frame; only scanout is deferred.
      */
     class sleeping_probe_t final: public platf::display_t {
     public:
       /**
        * @brief Initialize probe geometry from a connected output's preferred mode.
        * @param connector Sleeping DRM connector with a valid preferred mode.
+       * @param mem_type Hardware encoder memory type.
+       * @param render_fd Render node belonging to the sleeping output's GPU.
        */
-      explicit sleeping_probe_t(const connector_t &connector) {
+      sleeping_probe_t(const connector_t &connector, mem_type_e mem_type, file_t render_fd):
+          mem_type {mem_type},
+          render_fd {std::move(render_fd)} {
         width = env_width = logical_width = env_logical_width = connector.width;
         height = env_height = logical_height = env_logical_height = connector.height;
       }
@@ -1075,12 +1080,26 @@ namespace platf {
       }
 
       /**
-       * @brief Open the same OpenGL/CUDA conversion device used by KMS video.
-       * @return CUDA encode device, or nullptr when GPU initialization fails.
+       * @brief Open the same GPU conversion device used by KMS video.
+       * @return Hardware encode device, or nullptr when GPU initialization fails.
        */
       std::unique_ptr<avcodec_encode_device_t> make_avcodec_encode_device(pix_fmt_e) override {
-        return cuda::make_avcodec_gl_encode_device(width, height, 0, 0);
+  #ifdef SUNSHINE_BUILD_VAAPI
+        if (mem_type == mem_type_e::vaapi) {
+          return va::make_avcodec_encode_device(width, height, dup(render_fd.el), 0, 0, true);
+        }
+  #endif
+  #ifdef SUNSHINE_BUILD_CUDA
+        if (mem_type == mem_type_e::cuda) {
+          return cuda::make_avcodec_gl_encode_device(width, height, 0, 0);
+        }
+  #endif
+        return nullptr;
       }
+
+    private:
+      mem_type_e mem_type;  ///< Encoder memory type requested by the probe.
+      file_t render_fd;  ///< Retained output GPU render node, independent of DRM re-enumeration.
     };
 #endif
 
@@ -2177,6 +2196,25 @@ namespace platf {
 
   }  // namespace kms
 
+#if defined(SUNSHINE_TESTS) && (defined(SUNSHINE_BUILD_CUDA) || defined(SUNSHINE_BUILD_VAAPI))
+  namespace testing {
+    /**
+     * @brief Construct the sleeping probe without opening a real DRM device in unit tests.
+     * @param mem_type Encoder memory type.
+     * @param width Preferred output width.
+     * @param height Preferred output height.
+     * @param render_fd Owned test descriptor standing in for the output's render node.
+     * @return Probe using the production image, device selection and descriptor ownership paths.
+     */
+    std::shared_ptr<display_t> make_kms_sleeping_probe(mem_type_e mem_type, int width, int height, file_t render_fd) {
+      kms::connector_t connector {};
+      connector.width = width;
+      connector.height = height;
+      return std::make_shared<kms::sleeping_probe_t>(connector, mem_type, std::move(render_fd));
+    }
+  }  // namespace testing
+#endif
+
   /**
    * @brief Create a KMS display capture backend.
    *
@@ -2200,11 +2238,11 @@ namespace platf {
       return std::ranges::find(kms::sleeping_outputs, selected, &kms::sleeping_output_t::name);
     };
     if (auto output = sleeping(); output != kms::sleeping_outputs.end()) {
-#ifdef SUNSHINE_BUILD_CUDA
+#if defined(SUNSHINE_BUILD_CUDA) || defined(SUNSHINE_BUILD_VAAPI)
       const auto &connector = output->connector;
-      if (hwdevice_type == mem_type_e::cuda && kms::can_probe_sleeping_output(connector.connected, connector.dpms_off, connector.width, connector.height, config.client_stream)) {
-        BOOST_LOG(info) << "KMS output " << selected << " is asleep; probing NVENC without waking scanout (" << connector.width << 'x' << connector.height << ')';
-        return std::make_shared<kms::sleeping_probe_t>(connector);
+      if ((hwdevice_type == mem_type_e::cuda || hwdevice_type == mem_type_e::vaapi) && kms::can_probe_sleeping_output(connector.connected, connector.dpms_off, connector.width, connector.height, config.client_stream)) {
+        BOOST_LOG(info) << "KMS output " << selected << " is asleep; probing " << (hwdevice_type == mem_type_e::vaapi ? "VAAPI" : "NVENC") << " without waking scanout (" << connector.width << 'x' << connector.height << ')';
+        return std::make_shared<kms::sleeping_probe_t>(connector, hwdevice_type, dup(output->render_fd.el));
       }
 #endif
       if (!config.client_stream) {
@@ -2375,6 +2413,7 @@ namespace platf {
           kms::sleeping_outputs.push_back({
             std::format("{}-{}", drmModeGetConnectorTypeName(connector.type), connector.index),
             connector,
+            dup(card.render_fd.el),
           });
           // A powered-down CRTC can retain stale plane/FB IDs and zero geometry.
           crtc_to_monitor.erase(connector.crtc_id);

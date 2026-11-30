@@ -33,9 +33,9 @@ ENV_KEYS = ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY",
             "XDG_STATE_HOME", "PORTA_HOST_STATE_DIR")
 PATH_KEYS = {"pkey", "cert", "credentials_file", "file_state", "file_apps", "log_path"}
 FRESH_CONFIG = """# Porta host; managed independently of the desktop client.
-# Automatic startup capture keeps KMS/greeter access when available. Real client
-# sessions are promoted to KWin virtual capture by the existing host backend.
-capture =
+# KMS probes never request interactive portal consent. Real client sessions
+# are promoted to KWin virtual capture by the existing host backend.
+capture = kms
 virtual_display = enabled
 virtual_display_mode = exclusive
 origin_web_ui_allowed = pc

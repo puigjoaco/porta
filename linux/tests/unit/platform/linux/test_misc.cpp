@@ -17,6 +17,7 @@
   // local includes
   #include "src/config.h"
   #include "src/logging.h"
+  #include "src/platform/linux/graphics.h"
   #include "src/platform/linux/misc.h"
   #include "src/video.h"
 
@@ -112,6 +113,44 @@ TEST_F(ProcessEnvironmentSecurity, PreservesTraySessionVariables) {
 }
 
   #ifdef SUNSHINE_BUILD_DRM
+    #if defined(SUNSHINE_BUILD_CUDA) || defined(SUNSHINE_BUILD_VAAPI)
+namespace platf::testing {
+  /** @brief Construct the production sleeping probe with an isolated descriptor. */
+  std::shared_ptr<display_t> make_kms_sleeping_probe(mem_type_e mem_type, int width, int height, file_t render_fd);
+}  // namespace platf::testing
+
+TEST(PortaKmsSleepingProbe, HardwareProbesUseBlankFramesAndRetainTheirGpuDescriptor) {
+  for (const auto type : {platf::mem_type_e::vaapi, platf::mem_type_e::cuda}) {
+    const int fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    ASSERT_GE(fd, 0);
+    auto display = platf::testing::make_kms_sleeping_probe(type, 1920, 1080, fd);
+    ASSERT_TRUE(display);
+    EXPECT_EQ(display->width, 1920);
+    EXPECT_EQ(display->height, 1080);
+    EXPECT_EQ(display->env_width, 1920);
+    EXPECT_EQ(display->env_height, 1080);
+    auto img = display->alloc_img();
+    ASSERT_TRUE(img);
+    EXPECT_EQ(img->width, 1920);
+    EXPECT_EQ(img->height, 1080);
+    EXPECT_EQ(img->pixel_pitch, 4);
+    auto descriptor = dynamic_cast<egl::img_descriptor_t *>(img.get());
+    ASSERT_NE(descriptor, nullptr);
+    EXPECT_EQ(descriptor->sequence, 0);
+    for (const auto dma_fd : descriptor->sd.fds) {
+      EXPECT_EQ(dma_fd, -1);
+    }
+    EXPECT_EQ(display->dummy_img(img.get()), 0);
+    bool cursor = false;
+    EXPECT_EQ(display->capture({}, {}, &cursor), platf::capture_e::error);
+    EXPECT_NE(fcntl(fd, F_GETFD), -1);
+    display.reset();
+    EXPECT_EQ(fcntl(fd, F_GETFD), -1);
+    EXPECT_EQ(errno, EBADF);
+  }
+}
+    #endif
+
 TEST(KmsCapturePolicy, ExplicitKmsRemainsRequiredWithoutDiscoveredDisplays) {
   // Discovery may fail at the greeter or during an exclusive-output restore.
   // Both privilege retention and fatal startup handling must follow configuration.

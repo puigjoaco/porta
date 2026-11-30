@@ -143,7 +143,9 @@ class MigrationTest(unittest.TestCase):
         destination, result = self.adopt()
         self.assertEqual(result, "fresh")
         text = (destination / "host.conf").read_text()
-        self.assertIn("capture =\n", text)
+        # Automatic discovery contacts the interactive ScreenCast portal even
+        # when KMS is available. Unattended startup must select KMS explicitly.
+        self.assertIn("capture = kms\n", text)
         self.assertIn("origin_web_ui_allowed = pc", text)
         self.assertIn("system_tray = disabled", text)
         self.assertIn("microphone_switch_default = disabled", text)
