@@ -7,38 +7,60 @@ import SystemProperties 1.0
 // Porta design tokens (from the Android app's porta_colors.xml).
 // The scheme follows the system; Unknown falls back to light.
 QtObject {
-    readonly property bool dark: SystemProperties.colorSchemeOverride !== ""
+    readonly property bool dark: appearance !== "system" ? appearance === "dark" : SystemProperties.colorSchemeOverride !== ""
                                  ? SystemProperties.colorSchemeOverride === "dark"
                                  : Application.styleHints.colorScheme === Qt.ColorScheme.Dark
     readonly property bool reducedMotion: SystemProperties.reducedMotion
 
-    // Color
-    readonly property color background: dark ? "#121019" : "#FBF8F4"
-    readonly property color surfaceContainerLow: dark ? "#18151F" : "#F6F1EB"
-    readonly property color surfaceContainer: dark ? "#1C1924" : "#F1EBE4"
-    readonly property color surfaceContainerHigh: dark ? "#26222E" : "#EBE4DC"
-    readonly property color surfaceContainerHighest: dark ? "#312C39" : "#E5DDD4"
-    readonly property color surfaceText: dark ? "#ECE7EF" : "#1B1720"
-    readonly property color surfaceTextVariant: dark ? "#A59DAE" : "#5E5765"
-    readonly property color outline: dark ? "#6E6779" : "#8A8290"
-    readonly property color outlineVariant: dark ? "#3A3444" : "#D8CFC6"
-    readonly property color primary: dark ? "#FFB27A" : "#A8401B"
-    readonly property color primaryContent: dark ? "#3A1606" : "#FFFFFF"
-    readonly property color primaryContainer: dark ? "#5A2410" : "#FFDCC8"
-    readonly property color primaryContainerContent: dark ? "#FFDCC8" : "#3A1406"
-    readonly property color secondaryContainer: dark ? "#6A2338" : "#FFD9E0"
-    readonly property color secondaryContainerContent: dark ? "#FFD9E0" : "#3E0418"
-    readonly property color tertiaryContainer: dark ? "#44328A" : "#E6DEFF"
-    readonly property color tertiaryContainerContent: dark ? "#E6DEFF" : "#1A0A55"
-    readonly property color error: dark ? "#FFB4AB" : "#BA1A1A"
-    readonly property color errorContent: dark ? "#690005" : "#FFFFFF"
-    readonly property color inverseSurface: dark ? "#ECE7EF" : "#302B33"
-    readonly property color inverseSurfaceText: dark ? "#2A2631" : "#F5EFF2"
-    readonly property color inversePrimary: dark ? "#A8401B" : "#FFB27A"
-    readonly property color online: dark ? "#5FD39A" : "#1E7F4F"
-    readonly property color warning: dark ? "#F2B33D" : "#8A5A00"
-    readonly property color scrim: dark ? Qt.rgba(0, 0, 0, 0.5) : Qt.rgba(0, 0, 0, 0.32)
-    readonly property color shadow: dark ? Qt.rgba(0, 0, 0, 0.45) : Qt.rgba(0.106, 0.09, 0.125, 0.16)
+    property string appearance: "system"
+    readonly property color bg: dark ? "#09090A" : "#E6E6E8"
+    readonly property color tile: dark ? "#141415" : "#FFFFFF"
+    readonly property color tile2: dark ? "#1D1D1F" : "#F1F1F2"
+    readonly property color tile3: dark ? "#262628" : "#E6E6E8"
+    readonly property color hero: dark ? "#111112" : "#FFFFFF"
+    readonly property color edge: dark ? "#0FFFFFFF" : "#0D000000"
+    readonly property color edge2: dark ? "#21FFFFFF" : "#1F000000"
+    readonly property color ink: dark ? "#F3F2EF" : "#0C0C0D"
+    readonly property color ink2: dark ? "#9EF3F2EF" : "#9E0C0C0D"
+    readonly property color ink3: dark ? "#66F3F2EF" : "#700C0C0D"
+    readonly property color ink4: dark ? "#1AF3F2EF" : "#140C0C0D"
+    readonly property color acc: dark ? "#FF5A1F" : "#FF4F12"
+    readonly property color accHi: dark ? "#FF7A45" : "#FF6A33"
+    readonly property color accInk: dark ? "#170700" : "#140500"
+    readonly property color accGlow: dark ? "#8CFF5A1F" : "#73FF4F12"
+    readonly property color attn: dark ? "#FFC21A" : "#E0A100"
+    readonly property color attnInk: dark ? "#FFC21A" : "#8A5C00"
+    readonly property color live: dark ? "#FF2E55" : "#E8193F"
+    readonly property color liveBtn: dark ? "#E8194A" : "#E8193F"
+    readonly property color solid: dark ? "#F3F2EF" : "#0C0C0D"
+    readonly property color solidInk: dark ? "#0B0B0C" : "#FFFFFF"
+    readonly property color focus: dark ? "#FF8A50" : "#E6460C"
+    readonly property color background: bg
+    readonly property color surfaceContainerLow: hero
+    readonly property color surfaceContainer: tile
+    readonly property color surfaceContainerHigh: tile2
+    readonly property color surfaceContainerHighest: tile3
+    readonly property color surfaceText: ink
+    readonly property color surfaceTextVariant: ink2
+    readonly property color outline: ink3
+    readonly property color outlineVariant: edge2
+    readonly property color primary: acc
+    readonly property color primaryContent: accInk
+    readonly property color primaryContainer: tile2
+    readonly property color primaryContainerContent: ink
+    readonly property color secondaryContainer: tile3
+    readonly property color secondaryContainerContent: ink
+    readonly property color tertiaryContainer: tile2
+    readonly property color tertiaryContainerContent: ink
+    readonly property color error: attnInk
+    readonly property color errorContent: accInk
+    readonly property color inverseSurface: solid
+    readonly property color inverseSurfaceText: solidInk
+    readonly property color inversePrimary: acc
+    readonly property color online: dark ? "#FF7A45" : "#E6460C"
+    readonly property color warning: attnInk
+    readonly property color scrim: dark ? "#8C000000" : "#471E1E28"
+    readonly property color shadow: dark ? "#CC000000" : "#471E1E28"
 
     // State layers
     function hover(base) { return Qt.rgba(base.r, base.g, base.b, 0.08) }
@@ -52,18 +74,18 @@ QtObject {
     readonly property string fontFamily: "Inter"
 
     // Radii
-    readonly property int radiusSmall: 4
-    readonly property int radiusDigit: 8
-    readonly property int radiusTile: 12
-    readonly property int radiusGroup: 16
-    readonly property int radiusDialog: 28
+    readonly property int radiusSmall: 0
+    readonly property int radiusDigit: 10
+    readonly property int radiusTile: 14
+    readonly property int radiusGroup: 18
+    readonly property int radiusDialog: 26
 
     // Layout
     readonly property int contentMaxWidth: 720
     function gutter(width) { return width < 600 ? 16 : 24 }
 
     // Motion
-    readonly property int pageDuration: reducedMotion ? 0 : 150
+    readonly property int pageDuration: reducedMotion ? 0 : 300
     readonly property int fadeDuration: reducedMotion ? 0 : 200
 
     // "hace 5 min", "ayer", "25 nov"... (Android PortaViews.subtitle)
@@ -101,7 +123,7 @@ QtObject {
     function failureText(kind, name, detail) {
         switch (kind) {
         case 1: // FK_NO_RESPONSE
-            return { "title": qsTr("%1 isn't responding").arg(name), "detail": "" }
+            return { "title": qsTr("Could not open %1").arg(name), "detail": qsTr("Check that %1 is switched on and connected to the internet.").arg(name) }
         case 2: // FK_SERVICE
             return { "title": qsTr("Porta isn't running on %1").arg(name), "detail": "" }
         case 3: // FK_REVOKED

@@ -47,6 +47,7 @@ public:
     QString licenseNotices() const;
 
     Q_INVOKABLE void startAsyncLoad();
+    static bool isReducedMotion();
     Q_INVOKABLE void waitForAsyncLoad();
     Q_INVOKABLE void refreshDisplays();
 

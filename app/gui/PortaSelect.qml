@@ -21,7 +21,7 @@ AbstractButton {
 
     signal activated(var value)
 
-    implicitHeight: 36
+    implicitHeight: 34
     implicitWidth: valueRow.implicitWidth + 12 + 6
     hoverEnabled: true
     focusPolicy: Qt.StrongFocus
@@ -52,7 +52,8 @@ AbstractButton {
             PIcon {
                 anchors.verticalCenter: parent.verticalCenter
                 glyph: "chevron_down"
-                size: 20
+                size: 15
+                rotation: 90
                 color: control.hovered || menu.visible ? Porta.surfaceText : Porta.surfaceTextVariant
             }
         }
@@ -61,14 +62,15 @@ AbstractButton {
     background: Item {
         Rectangle {
             anchors.fill: parent
-            radius: height / 2
-            color: Porta.surfaceText
-            opacity: control.hovered || menu.visible ? 0.08 : 0
+            radius: 10
+            color: Porta.tile3
+            border.width: 1
+            border.color: menu.visible ? Porta.focus : Porta.edge2
         }
         Rectangle {
             anchors.fill: parent
             anchors.margins: -4
-            radius: height / 2
+            radius: 10
             color: "transparent"
             border.width: 2
             border.color: Porta.primary

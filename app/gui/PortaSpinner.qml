@@ -40,7 +40,7 @@ Item {
             to: 360
             duration: 1000
             loops: Animation.Infinite
-            running: spinner.running && spinner.visible
+            running: spinner.running && spinner.visible && !Porta.reducedMotion
         }
     }
 }

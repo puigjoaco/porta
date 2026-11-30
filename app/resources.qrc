@@ -112,5 +112,55 @@
         <file alias="d3d11_ayuv_pixel.fxc">shaders/d3d11_ayuv_pixel.fxc</file>
         <file alias="d3d11_y410_pixel.fxc">shaders/d3d11_y410_pixel.fxc</file>
         <file alias="vt_renderer.metal">shaders/vt_renderer.metal</file>
+</qresource>
+    <qresource prefix="/">
+        <file>res/porta/v3/door/DoorArt.qml</file>
+    <file>res/porta/v3/door/DoorColors.js</file>
+    <file>res/porta/v3/door/DoorGeometry.js</file>
+    <file>res/porta/v3/door/small/door-attn-dark.svg</file>
+    <file>res/porta/v3/door/small/door-attn-light.svg</file>
+    <file>res/porta/v3/door/small/door-dashed-dark.svg</file>
+    <file>res/porta/v3/door/small/door-dashed-light.svg</file>
+    <file>res/porta/v3/door/small/door-linking-dark.svg</file>
+    <file>res/porta/v3/door/small/door-linking-light.svg</file>
+    <file>res/porta/v3/door/small/door-lit-dark.svg</file>
+    <file>res/porta/v3/door/small/door-lit-light.svg</file>
+    <file>res/porta/v3/door/small/door-live-dark.svg</file>
+    <file>res/porta/v3/door/small/door-live-light.svg</file>
+    <file>res/porta/v3/door/small/door-off-dark.svg</file>
+    <file>res/porta/v3/door/small/door-off-light.svg</file>
+    <file>res/porta/v3/door/small/door-ring-live.svg</file>
+    <file>res/porta/v3/icons/alert.svg</file>
+    <file>res/porta/v3/icons/arrow.svg</file>
+    <file>res/porta/v3/icons/back.svg</file>
+    <file>res/porta/v3/icons/cam.svg</file>
+    <file>res/porta/v3/icons/camoff.svg</file>
+    <file>res/porta/v3/icons/check.svg</file>
+    <file>res/porta/v3/icons/chev.svg</file>
+    <file>res/porta/v3/icons/gear.svg</file>
+    <file>res/porta/v3/icons/link.svg</file>
+    <file>res/porta/v3/icons/lock.svg</file>
+    <file>res/porta/v3/icons/mic.svg</file>
+    <file>res/porta/v3/icons/micoff.svg</file>
+    <file>res/porta/v3/icons/plus.svg</file>
+    <file>res/porta/v3/icons/porta-mark.svg</file>
+    <file>res/porta/v3/icons/power.svg</file>
+    <file>res/porta/v3/icons/refresh.svg</file>
+    <file>res/porta/v3/icons/search.svg</file>
+    <file>res/porta/v3/icons/x.svg</file>
+    <file>res/porta/v3/light/halo-attn.png</file>
+    <file>res/porta/v3/light/halo-attn@2x.png</file>
+    <file>res/porta/v3/light/halo-live.png</file>
+    <file>res/porta/v3/light/halo-live@2x.png</file>
+    <file>res/porta/v3/light/halo-warm.png</file>
+    <file>res/porta/v3/light/halo-warm@2x.png</file>
+    <file>res/porta/v3/light/leak-warm.png</file>
+    <file>res/porta/v3/light/leak-warm@2x.png</file>
+    <file>res/porta/v3/light/spill-attn.png</file>
+    <file>res/porta/v3/light/spill-attn@2x.png</file>
+    <file>res/porta/v3/light/spill-live.png</file>
+    <file>res/porta/v3/light/spill-live@2x.png</file>
+    <file>res/porta/v3/light/spill-warm.png</file>
+    <file>res/porta/v3/light/spill-warm@2x.png</file>
     </qresource>
 </RCC>

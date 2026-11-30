@@ -17,6 +17,8 @@
 #include <QTimer>
 #include <QMutex>
 #include <QWaitCondition>
+#include <memory>
+#include <atomic>
 
 class ComputerManager;
 
@@ -210,6 +212,9 @@ private:
 class ComputerManager : public QObject
 {
     Q_OBJECT
+    QHash<QString, std::shared_ptr<std::atomic_bool>> m_PairCancellation;
+    QSet<QString> m_DeleteAfterPairing;
+    QHash<QString, QString> m_PairRetries;
 
     friend class DeferredHostDeletionTask;
     friend class PendingAddTask;
@@ -232,6 +237,7 @@ public:
     QString generatePinString();
 
     void pairHost(NvComputer* computer, QString pin);
+    void cancelPairing(const QString& uuid);
 
     void quitRunningApp(NvComputer* computer);
 

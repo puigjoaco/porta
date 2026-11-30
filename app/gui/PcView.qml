@@ -8,6 +8,7 @@ import StreamingPreferences 1.0
 import SystemProperties 1.0
 import SdlGamepadKeyNavigation 1.0
 import PortaTheme 1.0
+import PhoneManager 1.0
 
 // Home: the list of computers. Clicking an online paired computer opens its
 // desktop; that is the only path (besides the opt-in startup setting) that
@@ -16,7 +17,7 @@ FocusScope {
     id: pcView
 
     property ComputerModel computerModel: createModel()
-    readonly property bool scrolled: list.contentY > list.originY + 1
+    readonly property bool scrolled: surface.scrolled
     property bool hasPairedComputer: false
     readonly property bool firstRun: !StreamingPreferences.hasPaired && !hasPairedComputer
     property bool startupHandled: false
@@ -39,15 +40,14 @@ FocusScope {
     // for command-line initiated streams.
     StackView.onActivated: {
         computerModel.refreshLastUsed()
-        if (list.currentIndex === -1 && SdlGamepadKeyNavigation.getConnectedGamepads() > 0) {
-            list.currentIndex = 0
-        }
-        list.forceActiveFocus()
+        surface.forceActiveFocus()
+        PhoneManager.startDiscovery()
         startupTimer.restart()
     }
 
     StackView.onDeactivating: {
         startupTimer.stop()
+        PhoneManager.stopDiscovery()
     }
 
     // ---- Actions -------------------------------------------------------
@@ -58,7 +58,8 @@ FocusScope {
         var segue = component.createObject(stackView, {
             "computerIndex": index, "computerName": name, "computerModel": computerModel
         })
-        stackView.push(segue)
+        window.portalOrigin = surface.openingRect(window.contentItem)
+        stackView.push(segue, StackView.Immediate)
     }
 
     function openPairing(index, name, uuid) {
@@ -82,6 +83,7 @@ FocusScope {
 
     function primaryAction(index, data) {
         startupHandled = true
+        if (!data || window.hostController.incoming) return
         if (data.statusUnknown) {
             // Conectando waits for the status, then continues.
             openDesktop(index, data.name)
@@ -206,157 +208,65 @@ FocusScope {
         }
     }
 
-    // ---- List ------------------------------------------------------------
-
-    readonly property int gutter: Porta.gutter(width)
-    readonly property int columnWidth: Math.min(Porta.contentMaxWidth, width - 2 * gutter)
-    readonly property int columnX: Math.round((width - columnWidth) / 2)
-
-    ListView {
-        id: list
-        anchors.fill: parent
-        model: computerModel
-        spacing: 2
-        focus: true
-        currentIndex: -1
-        keyNavigationEnabled: true
-        activeFocusOnTab: true
-        boundsBehavior: Flickable.StopAtBounds
-        topMargin: pcView.firstRun ? 0 : 8
-        bottomMargin: 32
-        visible: count > 0 || pcView.firstRun
-
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-
-        header: Loader {
-            width: list.width
-            active: pcView.firstRun
-            visible: active
-            height: active ? implicitHeight : 0
-            sourceComponent: Item {
-                implicitHeight: heroColumn.implicitHeight + 8
-
-                ColumnLayout {
-                    id: heroColumn
-                    x: pcView.columnX
-                    width: pcView.columnWidth
-                    spacing: 0
-
-                    Item {
-                        Layout.alignment: Qt.AlignHCenter
-                        Layout.preferredWidth: 264
-                        Layout.preferredHeight: 144
-                        Layout.topMargin: 0
-
-                        PortaHalo {
-                            width: 264
-                            height: 264
-                            anchors.centerIn: parent
-                            middleStop: 0.5
-                        }
-                        Image {
-                            anchors.centerIn: parent
-                            width: 96
-                            height: 96
-                            source: Porta.dark ? "qrc:/res/porta/logo_dark.png" : "qrc:/res/porta/logo_light.png"
-                            sourceSize.width: 256
-                            sourceSize.height: 256
-                            mipmap: true
-                            smooth: true
-                        }
-                    }
-
-                    PortaWordmark {
-                        Layout.alignment: Qt.AlignHCenter
-                        Layout.topMargin: 4
-                        Layout.preferredWidth: 116
-                        Layout.preferredHeight: 42
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Layout.topMargin: 40
-                        Layout.preferredHeight: 56
-                        spacing: 16
-
-                        PText {
-                            Layout.fillWidth: true
-                            text: qsTr("Pair a computer")
-                            size: 22
-                            lineHeightPx: 28
-                            weight: 500
-                            Accessible.role: Accessible.Heading
-                        }
-                        PortaSpinner {
-                            size: 24
-                            visible: StreamingPreferences.enableMdns
-                        }
-                    }
+    property var deviceRows: []
+    property bool preselected: false
+    function openingRect(target) { return surface.openingRect(target) }
+    function refreshDevices() {
+        var rows=[]
+        var latest=0, latestKey=""
+        for (var i=0;i<modelMirror.count;i++) {
+            var d=dataAt(i)
+            if(!d) continue
+            var live=window.hostController.incoming && d.name===window.hostController.controllerName
+            var mode=live ? "live" : d.waking ? "waking" : !d.online && !d.statusUnknown ? "off" : !d.paired && !d.statusUnknown ? "dashed" : "open"
+            var status=live ? qsTr("Is controlling this computer") : d.waking ? qsTr("Waking up…") : d.statusUnknown ? qsTr("Checking…") : mode==="off" ? qsTr("Off") : mode==="dashed" ? qsTr("Not paired") : d.route===1 ? qsTr("Online · Same network") : qsTr("Online · Remote")
+            rows.push({key:d.uuid,index:i,name:d.name,mode:mode,smallMode:mode==="open" || mode==="waking"?"lit":mode,status:status,
+                       action:live ? qsTr("Disconnect") : d.waking ? "" : mode==="off" ? qsTr("Turn on") : mode==="dashed" ? qsTr("Pair") : qsTr("Connect"),
+                       actionKind:live?"live":mode==="open"?"go":"solid",lastUsedText:d.lastUsed>0?Porta.lastUsedText(d.lastUsed):""})
+            if(d.lastUsed>=latest) { latest=d.lastUsed; latestKey=d.uuid }
+        }
+        for(var j=0;j<phoneMirror.count;j++) {
+            var ph=phoneMirror.itemAt(j)
+            if(!ph) continue
+            var opened=PhoneManager.activeSerial===ph.serial
+            var pm=ph.state==="unauthorized"?"wait":ph.state!=="device" || (PhoneManager.lastError!=="" && (PhoneManager.errorSerial==="" || PhoneManager.errorSerial===ph.serial))?"attn":"open"
+            rows.push({key:"phone:"+ph.serial,serial:ph.serial,phone:true,name:ph.name,mode:pm,smallMode:pm==="open" || pm==="wait"?"lit":pm,
+                       status:opened?qsTr("Open in its own window"):pm==="wait"?qsTr("Accept the prompt on the phone"):pm==="attn"?qsTr("Permission needed"):ph.transport==="wireless"?qsTr("Ready · Wi-Fi"):qsTr("Ready · Cable"),
+                       action:opened?qsTr("Close"):pm==="wait"?"":pm==="attn"?qsTr("See how"):qsTr("Connect"),actionKind:opened||pm!=="open"?"solid":"go",opened:opened,error:ph.state==="missing"?qsTr("This phone is no longer connected. Reconnect it or enable Wireless debugging."):PhoneManager.errorSerial===ph.serial?PhoneManager.lastError:""})
+        }
+        if(JSON.stringify(rows)!==JSON.stringify(deviceRows)) deviceRows=rows
+        if(!preselected && latestKey!=="") { surface.selectedKey=latestKey; preselected=true }
+    }
+    Timer { interval: 250; repeat: true; running: true; triggeredOnStart: true; onTriggered: pcView.refreshDevices() }
+    HomeSurface {
+        id: surface; anchors.fill: parent
+        devices: pcView.deviceRows
+        blocked: window.hostController.incoming
+        controllerName: window.hostController.controllerName
+        onSelectedDevice: pcView.startupHandled=true
+        onAddRequested: window.openAddDialog()
+        onAction: function(d) {
+            pcView.startupHandled=true
+            if(d.mode==="live") window.hostController.disconnectClient()
+            else if(d.phone) {
+                if(d.opened) PhoneManager.close()
+                else if(d.mode==="attn") PhoneManager.check(d.serial)
+                else if(d.mode==="open" && !window.hostController.incoming) {
+                    window.portalOrigin=surface.openingRect(window.contentItem)
+                    stackView.push("qrc:/gui/PhoneSegue.qml",{serial:d.serial,computerName:d.name},StackView.Immediate)
                 }
             }
+            else pcView.primaryAction(d.index,pcView.dataAt(d.index))
         }
-
-        delegate: FocusScope {
-            id: wrapper
-            required property int index
+        onMenuRequested: function(d,anchor,atPointer) { if(!d.phone) pcView.openMenu(d.index,pcView.dataAt(d.index),anchor,atPointer) }
+    }
+    Repeater {
+        id: phoneMirror; model: PhoneManager
+        delegate: Item {
+            required property string serial
             required property string name
-            required property bool online
-            required property bool paired
-            required property bool statusUnknown
-            required property bool wakeable
-            required property bool serverSupported
-            required property string uuid
-            required property int route
-            required property double lastUsed
-            required property bool waking
-
-            function snapshot() {
-                return pcView.dataAt(index)
-            }
-
-            width: list.width
-            height: pcRow.height
-
-            PcRow {
-                id: pcRow
-                x: pcView.columnX
-                width: pcView.columnWidth
-                focus: true
-
-                name: wrapper.name
-                online: wrapper.online
-                paired: wrapper.paired
-                statusUnknown: wrapper.statusUnknown
-                waking: wrapper.waking
-                wakeable: wrapper.wakeable
-                route: wrapper.route
-                lastUsed: wrapper.lastUsed
-                firstRun: pcView.firstRun
-                firstInGroup: wrapper.index === 0
-                lastInGroup: wrapper.index === list.count - 1
-                wideEnough: pcView.width >= 560
-
-                onPrimaryAction: pcView.primaryAction(wrapper.index, wrapper.snapshot())
-                onPairRequested: pcView.openPairing(wrapper.index, wrapper.name, wrapper.uuid)
-                onWakeRequested: { pcView.startupHandled = true; computerModel.wakeComputer(wrapper.index) }
-                onMenuRequested: (anchor, atPointer) => pcView.openMenu(wrapper.index, wrapper.snapshot(), anchor, atPointer)
-                onRenameRequested: pcView.openRename(wrapper.index, wrapper.name)
-                onRemoveRequested: pcView.openRemove(wrapper.index, wrapper.name, wrapper.uuid)
-                onActiveFocusChanged: if (activeFocus) list.currentIndex = wrapper.index
-            }
-        }
-
-        footer: Item {
-            width: list.width
-            height: addRow.height + 16
-
-            AddRow {
-                id: addRow
-                x: pcView.columnX
-                y: list.count > 0 ? 16 : 8
-                width: pcView.columnWidth
-                onClicked: window.openAddDialog()
-            }
+            required property string state
+            required property string transport
         }
     }
 
@@ -374,13 +284,15 @@ FocusScope {
             required property bool serverSupported
             required property string uuid
             required property bool waking
+            required property int route
+            required property double lastUsed
             required property var detailsMap
 
             function snapshot() {
                 return {
                     "name": name, "online": online, "paired": paired, "statusUnknown": statusUnknown,
                     "wakeable": wakeable, "serverSupported": serverSupported, "uuid": uuid,
-                    "waking": waking, "detailsMap": detailsMap
+                    "waking": waking, "detailsMap": detailsMap, "route": route, "lastUsed": lastUsed
                 }
             }
 
@@ -427,50 +339,13 @@ FocusScope {
         }
     }
 
-    // Empty state: paired before, list now empty.
-    ColumnLayout {
-        anchors.centerIn: parent
-        anchors.verticalCenterOffset: -32
-        visible: list.count === 0 && !pcView.firstRun
-        spacing: 0
-
-        Rectangle {
-            Layout.alignment: Qt.AlignHCenter
-            Layout.preferredWidth: 64
-            Layout.preferredHeight: 88
-            color: Porta.surfaceContainerHigh
-            border.width: 1.5
-            border.color: Porta.outlineVariant
-            topLeftRadius: 32
-            topRightRadius: 32
-        }
-        PText {
-            Layout.alignment: Qt.AlignHCenter
-            Layout.topMargin: 24
-            text: qsTr("No computers yet")
-            size: 22
-            lineHeightPx: 28
-            weight: 500
-            horizontalAlignment: Text.AlignHCenter
-        }
-        PortaButton {
-            Layout.alignment: Qt.AlignHCenter
-            Layout.topMargin: 24
-            kind: "container"
-            elevated: true
-            iconName: "add"
-            text: qsTr("Add")
-            onClicked: window.openAddDialog()
-        }
-    }
-
     // ---- Menu and dialogs -------------------------------------------------
 
     NavigableMenu {
         id: pcMenu
         property int pcIndex: -1
         property var pcData: ({})
-        initiator: list.currentItem
+        initiator: surface
 
         NavigableMenuItem {
             text: qsTr("Applications")
@@ -491,6 +366,11 @@ FocusScope {
             text: pcMenu.pcData.paired ? qsTr("Pair again") : qsTr("Pair")
             visible: !!pcMenu.pcData.online
             onTriggered: pcView.openPairing(pcMenu.pcIndex, pcMenu.pcData.name, pcMenu.pcData.uuid)
+        }
+        NavigableMenuItem {
+            text: qsTr("Enter a code")
+            visible: !!pcMenu.pcData.online && !pcMenu.pcData.paired
+            onTriggered: stackView.push("qrc:/gui/PairingView.qml", {computerIndex:pcMenu.pcIndex,computerName:pcMenu.pcData.name,computerUuid:pcMenu.pcData.uuid,computerModel:pcView.computerModel,enterCode:true})
         }
         NavigableMenuItem {
             text: qsTr("Rename")

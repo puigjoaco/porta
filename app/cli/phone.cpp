@@ -65,6 +65,7 @@ int runPhoneCommand(const QStringList& arguments)
     int result = 1;
     QObject::connect(&phones, &PhoneManager::logMessage, &playback, [](const QString& text) { QTextStream(stderr) << text; });
     QObject::connect(&phones, &PhoneManager::streamFinished, &playback, [&](int code) { result = code; playback.quit(); });
+    QObject::connect(&phones, &PhoneManager::openFinished, &playback, [&](const QString&, bool success) { if (!success) playback.quit(); });
     QObject::connect(&phones, &PhoneManager::activeChanged, &playback, [&] { if (phones.activeSerial().isEmpty()) playback.quit(); });
     if (!phones.open(positional[2])) { QTextStream(stderr) << phones.lastError() << '\n'; return 1; }
     playback.exec();

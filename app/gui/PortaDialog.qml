@@ -11,11 +11,11 @@ NavigableDialog {
     id: dialog
 
     property string titleText
-    property int dialogWidth: 440
+    property int dialogWidth: 460
     property alias actions: actionRow.data
 
     width: Math.min(dialogWidth, (parent ? parent.width : dialogWidth) - 32)
-    padding: 24
+    padding: 28
     topPadding: titleText !== "" ? 0 : 24
     bottomPadding: 24
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -52,7 +52,9 @@ NavigableDialog {
 
     background: Rectangle {
         radius: Porta.radiusDialog
-        color: Porta.surfaceContainerHigh
+        color: Porta.tile
+        border.width: 1
+        border.color: Porta.edge2
 
         Rectangle {
             visible: !Porta.dark
@@ -72,15 +74,16 @@ NavigableDialog {
         implicitHeight: dialog.titleText !== "" ? titleLabel.implicitHeight + 24 + 16 : 0
         visible: dialog.titleText !== ""
 
+        PortaIconButton {anchors.top:parent.top;anchors.right:parent.right;anchors.margins:14;iconName:"close";tip:qsTr("Close");onClicked:dialog.reject()}
         PText {
             id: titleLabel
             x: 24
             y: 24
-            width: parent.width - 48
+            width: parent.width - 88
             text: dialog.titleText
-            size: 22
+            size: 25
             lineHeightPx: 28
-            weight: 500
+            weight: 640
             wrapMode: Text.Wrap
         }
     }
@@ -95,7 +98,7 @@ NavigableDialog {
             anchors.rightMargin: 24
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 24
-            spacing: 8
+            spacing: 10
             Keys.onRightPressed: dialog.focusAction(1)
             Keys.onLeftPressed: dialog.focusAction(-1)
             Keys.onDownPressed: dialog.focusAction(1)

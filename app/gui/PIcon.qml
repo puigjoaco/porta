@@ -8,7 +8,8 @@ IconImage {
     property string glyph
     property int size: 24
 
-    source: glyph ? "qrc:/res/porta/" + glyph + ".svg" : ""
+    readonly property var designIcons: ({"settings":"gear","add":"plus","close":"x","back":"back","search":"search","power":"power","link":"link","refresh":"refresh","mic":"mic","camera":"cam","chevron_down":"chev"})
+    source: glyph ? designIcons[glyph] ? "qrc:/res/porta/v3/icons/"+designIcons[glyph]+".svg" : "qrc:/res/porta/"+glyph+".svg" : ""
     sourceSize.width: size
     sourceSize.height: size
     width: size

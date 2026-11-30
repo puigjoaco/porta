@@ -12,8 +12,8 @@ AbstractButton {
     property string tip: ""
     property bool pressedLook: false
 
-    implicitWidth: 40
-    implicitHeight: 40
+    implicitWidth: 36
+    implicitHeight: 36
     hoverEnabled: true
     focusPolicy: Qt.StrongFocus
 
@@ -30,7 +30,7 @@ AbstractButton {
         PIcon {
             anchors.centerIn: parent
             glyph: control.iconName
-            size: 24
+            size: 18
             color: control.iconColor
         }
     }
@@ -38,7 +38,7 @@ AbstractButton {
     background: Item {
         Rectangle {
             anchors.fill: parent
-            radius: 20
+            radius: 11
             color: Porta.surfaceText
             opacity: control.down || control.pressedLook ? 0.10 : (control.hovered ? 0.08 : 0)
         }

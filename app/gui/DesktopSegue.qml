@@ -31,10 +31,11 @@ PortalPage {
 
     lit: failureKind === 0
     title: failureKind === 0 ? computerName : Porta.failureText(failureKind, computerName, "").title
+    detail: failureKind===0?"":Porta.failureText(failureKind,computerName,"").detail
     status: failureKind === 0 ? qsTr("Connecting") : ""
     primaryText: {
         if (failureKind === 0) return ""
-        if (failureKind === Session.FK_NO_RESPONSE) return wakeable ? qsTr("Turn on") : qsTr("Retry")
+        if (failureKind === Session.FK_NO_RESPONSE) return qsTr("Retry")
         if (failureKind === "desktopMissing") return qsTr("View applications")
         return qsTr("Retry")
     }
@@ -63,12 +64,7 @@ PortalPage {
     }
 
     onPrimaryClicked: {
-        if (failureKind === Session.FK_NO_RESPONSE && wakeable) {
-            // Turning on only wakes it; the list shows when it is online.
-            computerModel.wakeComputer(computerIndex)
-            stackView.pop()
-        }
-        else if (failureKind === "desktopMissing") {
+        if (failureKind === "desktopMissing") {
             var component = Qt.createComponent("AppView.qml")
             stackView.replace(segue, component.createObject(stackView, {
                 "computerIndex": computerIndex, "computerName": computerName,
@@ -85,7 +81,7 @@ PortalPage {
         finished = true
         poll.stop()
         deadline.stop()
-        stackView.pop()
+        closeToHome(function(){stackView.pop(null,StackView.Immediate)})
     }
     function handleBack() { leave() }
 
@@ -187,6 +183,9 @@ PortalPage {
     function startStream(isResume) {
         var component = Qt.createComponent("StreamSegue.qml")
         stackView.replace(segue, component.createObject(stackView, {
+            "skipOpening": segue.phase !== "opening", "progress": segue.progress,
+            "backdrop": segue.backdrop, "angle": segue.angle, "startRect": segue.startRect,
+            "openingDuration": Math.max(0,segue.openingDuration-(Date.now()-segue.openingStarted)),
             "session": apps.createDesktopSession(), "appName": qsTr("Desktop"),
             "computerName": computerName, "computerIndex": computerIndex,
             "computerModel": computerModel, "isResume": isResume,

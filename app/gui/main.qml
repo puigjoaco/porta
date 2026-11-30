@@ -11,9 +11,12 @@ import StreamingPreferences 1.0
 import SystemProperties 1.0
 import SdlGamepadKeyNavigation 1.0
 import PortaTheme 1.0
+import HostController 1.0
 
 ApplicationWindow {
     property bool pollingActive: false
+    readonly property var hostController: HostController
+    property var portalOrigin: ({x:width/2-96,y:height/2-180,width:192,height:254})
 
     // Set by SettingsView to force the back operation to pop all
     // pages except the initial view. This is required when doing
@@ -24,7 +27,7 @@ ApplicationWindow {
     title: "Porta"
     width: 1280
     height: 800
-    minimumWidth: 480
+    minimumWidth: 360
     minimumHeight: 560
     color: Porta.background
 
@@ -44,6 +47,7 @@ ApplicationWindow {
         property int width: 1280
         property int height: 800
     }
+    Settings { id:appearanceSettings; category:"appearance"; property string theme:"system" }
     onWidthChanged: if (visibility === Window.Windowed && visible) windowSettings.width = width
     onHeightChanged: if (visibility === Window.Windowed && visible) windowSettings.height = height
 
@@ -53,6 +57,8 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
+        Porta.appearance=appearanceSettings.theme
+        hostController.startMonitoring()
         width = Math.max(minimumWidth, windowSettings.width)
         height = Math.max(minimumHeight, windowSettings.height)
 
@@ -314,95 +320,45 @@ ApplicationWindow {
         }
     }
 
-    // Porta header: 64 px, same centered column as the content. Home shows the
-    // brand and Settings; sub-pages show back plus the page title. Pages with
-    // hideHeader (pairing, connecting) have no header.
-    header: Item {
-        id: toolBar
-
-        readonly property var page: stackView.currentItem
-        readonly property bool isHome: stackView.depth <= 1
-        readonly property bool firstRun: isHome && page && page.firstRun === true
-        readonly property int gutter: Porta.gutter(window.width)
-        readonly property int columnWidth: Math.min(Porta.contentMaxWidth, window.width - 2 * gutter)
-
-        height: visible ? 64 : 0
-        visible: !(page && page.hideHeader === true)
-
-        Rectangle {
-            anchors.fill: parent
-            color: Porta.surfaceContainer
-            opacity: toolBar.page && toolBar.page.scrolled === true ? 1 : 0
-            Behavior on opacity { NumberAnimation { duration: Porta.fadeDuration } }
+    header: Column {
+        width: window.width
+        visible: !(stackView.currentItem && stackView.currentItem.hideHeader === true)
+        height: visible ? implicitHeight : 0
+        PortaHeader {
+            width: parent.width
+            height: implicitHeight
+            computerName: window.hostController.computerName
+            hosting: window.hostController.enabled
+            settings: stackView.currentItem instanceof SettingsView
+            subpage: stackView.depth>1 && !settings && !(stackView.currentItem instanceof PairingView)
+            pageTitle: stackView.currentItem ? stackView.currentItem.objectName : ""
+            onSettingsRequested: window.openSettings()
+            onAddRequested: { if(stackView.depth>1) stackView.pop(null); window.openAddDialog() }
+            onBackRequested: window.goBack()
         }
-
         Item {
-            id: column
-            width: toolBar.columnWidth
-            height: parent.height
-            anchors.horizontalCenter: parent.horizontalCenter
-
-            // Home: logo and wordmark
-            Row {
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 10
-                visible: toolBar.isHome && !toolBar.firstRun
-
-                Image {
-                    width: 30
-                    height: 30
-                    anchors.verticalCenter: parent.verticalCenter
-                    source: Porta.dark ? "qrc:/res/porta/logo_dark.png" : "qrc:/res/porta/logo_light.png"
-                    sourceSize.width: 256
-                    sourceSize.height: 256
-                    mipmap: true
-                    smooth: true
-                    Accessible.ignored: true
-                }
-                PortaWordmark {
-                    width: 72
-                    height: 26
-                    anchors.verticalCenter: parent.verticalCenter
-                }
+            width: parent.width
+            height: window.hostController.incoming ? controlled.implicitHeight+12 : 0
+            visible: height>0
+            ControlledBanner {
+                id: controlled; x:16; width:parent.width-32; height:implicitHeight
+                controllerName: window.hostController.controllerName
+                onDisconnectRequested: window.hostController.disconnectClient()
             }
+        }
+    }
 
-            // Sub-pages: back and title
-            RowLayout {
-                anchors.left: parent.left
-                anchors.leftMargin: -8
-                anchors.right: settingsButton.left
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 4
-                visible: !toolBar.isHome
+    IncomingPairing {
+        z:100
+        host:window.hostController
+        onPaired:function(name){snackbar.show(qsTr("%1 paired").arg(name))}
+    }
 
-                PortaIconButton {
-                    id: backButton
-                    iconName: "back"
-                    tip: qsTr("Back")
-                    onClicked: goBack()
-                }
-                PText {
-                    Layout.fillWidth: true
-                    text: toolBar.page ? toolBar.page.objectName : ""
-                    size: 22
-                    lineHeightPx: 28
-                    weight: 500
-                    elide: Text.ElideRight
-                    Accessible.role: Accessible.Heading
-                }
-            }
-
-            PortaIconButton {
-                id: settingsButton
-                anchors.right: parent.right
-                anchors.rightMargin: -8
-                anchors.verticalCenter: parent.verticalCenter
-                visible: toolBar.isHome
-                iconName: "settings"
-                tip: qsTr("Settings") + " (Ctrl+,)"
-                onClicked: window.openSettings()
-                Keys.onDownPressed: stackView.currentItem.forceActiveFocus(Qt.TabFocus)
-            }
+    Connections {
+        target:window.hostController
+        function onActionFinished(action,success){
+            if(action==="session.end"&&success)snackbar.show(qsTr("%1 disconnected").arg(window.hostController.controllerName))
+            else if(!success&&action!=="pairing.approve")snackbar.show(window.hostController.error)
         }
     }
 

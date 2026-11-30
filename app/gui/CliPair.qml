@@ -16,13 +16,14 @@ Item {
 
     function onFailed(message) {
         stageIndicator.visible = false
-        errorDialog.text = message
-        errorDialog.open()
+        console.error(message)
+        Qt.exit(1)
     }
 
     function onSuccess(appName) {
         stageIndicator.visible = false
-        pairCompleteDialog.open()
+        // CLI pairing must finish without waiting for an invisible OK dialog.
+        Qt.quit()
     }
 
     // Allow user to back out of pairing
@@ -75,22 +76,4 @@ Item {
         }
     }
 
-    ErrorMessageDialog {
-        id: errorDialog
-
-        onClosed: {
-            Qt.quit();
-        }
-    }
-
-    NavigableMessageDialog {
-        id: pairCompleteDialog
-        closePolicy: Popup.CloseOnEscape
-
-        text:qsTr("Pairing completed successfully")
-        standardButtons: Dialog.Ok
-        onClosed: {
-            Qt.quit()
-        }
-    }
 }

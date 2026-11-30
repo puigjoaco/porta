@@ -1,3 +1,4 @@
+#include <QScopeGuard>
 #include "computermanager.h"
 #include "boxartmanager.h"
 #include "nvhttp.h"
@@ -563,6 +564,11 @@ private:
 
 void ComputerManager::deleteHost(NvComputer* computer)
 {
+    if (m_PairCancellation.contains(computer->uuid)) {
+        m_DeleteAfterPairing.insert(computer->uuid);
+        cancelPairing(computer->uuid);
+        return; // The pairing result releases its host before deferred deletion.
+    }
     // Punt to a worker thread to avoid stalling the
     // UI while waiting for the polling thread to die
     QThreadPool::globalInstance()->start(new DeferredHostDeletionTask(this, computer));
@@ -603,28 +609,38 @@ class PendingPairingTask : public QObject, public QRunnable
     Q_OBJECT
 
 public:
-    PendingPairingTask(ComputerManager* computerManager, NvComputer* computer, QString pin)
+    PendingPairingTask(ComputerManager* computerManager, NvComputer* computer, QString pin, std::shared_ptr<std::atomic_bool> cancelled)
         : m_ComputerManager(computerManager),
           m_Computer(computer),
-          m_Pin(pin)
+          m_Pin(pin), m_Cancelled(std::move(cancelled))
     {
-        connect(this, &PendingPairingTask::pairingCompleted,
-                computerManager, &ComputerManager::pairingCompleted);
-        connect(this, &PendingPairingTask::pairingResult,
-                computerManager, &ComputerManager::pairingResult);
+        connect(this, &PendingPairingTask::pairingCompleted, computerManager,
+                [computerManager, token=m_Cancelled](NvComputer* host, const QString& error) {
+            if (!token->load()) emit computerManager->pairingCompleted(host, error);
+        });
+        connect(this, &PendingPairingTask::pairingResult, computerManager,
+                [computerManager, token=m_Cancelled](NvComputer* host, int result) {
+            if (!token->load()) emit computerManager->pairingResult(host, result);
+        });
     }
 
 signals:
     void pairingCompleted(NvComputer* computer, QString error);
     void pairingResult(NvComputer* computer, int result);
+    void finished(NvComputer* computer);
 
 private:
     void run()
     {
-        NvPairingManager pairingManager(m_Computer);
-
+        // Destruction of NvPairingManager performs remote cancellation cleanup.
+        // Release this attempt only after that destructor has returned.
+        const auto completion = qScopeGuard([this] { emit finished(m_Computer); });
         try {
-           NvPairingManager::PairState result = pairingManager.pair(m_Computer->appVersion, m_Pin, m_Computer->serverCert);
+           NvComputer snapshot;
+           { QReadLocker lock(&m_Computer->lock); snapshot = *m_Computer; }
+           NvPairingManager pairingManager(&snapshot, m_Cancelled);
+           QSslCertificate certificate;
+           NvPairingManager::PairState result = pairingManager.pair(snapshot.appVersion, m_Pin, certificate);
            switch (result)
            {
            case NvPairingManager::PairState::PIN_WRONG:
@@ -633,7 +649,7 @@ private:
                break;
            case NvPairingManager::PairState::FAILED:
                emit pairingResult(m_Computer, ComputerManager::PR_FAILED);
-               if (m_Computer->currentGameId != 0) {
+               if (snapshot.currentGameId != 0) {
                    emit pairingCompleted(m_Computer, tr("You cannot pair while a previous session is still running on the host PC. Quit any running games or reboot the host PC, then try pairing again."));
                }
                else {
@@ -645,7 +661,7 @@ private:
                emit pairingCompleted(m_Computer, tr("Another pairing attempt is already in progress."));
                break;
            case NvPairingManager::PairState::PAIRED:
-               // Persist the newly pinned server certificate for this host
+               { QWriteLocker lock(&m_Computer->lock); m_Computer->serverCert = certificate; }
                m_ComputerManager->saveHost(m_Computer);
 
                emit pairingResult(m_Computer, ComputerManager::PR_PAIRED);
@@ -664,14 +680,37 @@ private:
     ComputerManager* m_ComputerManager;
     NvComputer* m_Computer;
     QString m_Pin;
+    std::shared_ptr<std::atomic_bool> m_Cancelled;
 };
 
 void ComputerManager::pairHost(NvComputer* computer, QString pin)
 {
     // Punt to a worker thread to avoid stalling the
     // UI while waiting for pairing to complete
-    PendingPairingTask* pairing = new PendingPairingTask(this, computer, pin);
+    if (auto token = m_PairCancellation.value(computer->uuid)) {
+        if (token->load()) m_PairRetries.insert(computer->uuid, pin);
+        else emit pairingResult(computer, PR_BUSY);
+        return;
+    }
+    auto cancelled = std::make_shared<std::atomic_bool>(false);
+    m_PairCancellation.insert(computer->uuid, cancelled);
+    PendingPairingTask* pairing = new PendingPairingTask(this, computer, pin, cancelled);
+    connect(pairing, &PendingPairingTask::finished, this, [this, uuid=computer->uuid](NvComputer* host) {
+        m_PairCancellation.remove(uuid);
+        if (m_DeleteAfterPairing.remove(uuid)) {
+            m_PairRetries.remove(uuid);
+            deleteHost(host);
+        }
+        else if (m_PairRetries.contains(uuid)) pairHost(host, m_PairRetries.take(uuid));
+    });
     QThreadPool::globalInstance()->start(pairing);
+}
+
+void ComputerManager::cancelPairing(const QString& uuid)
+{
+    m_PairRetries.remove(uuid);
+    auto token = m_PairCancellation.value(uuid);
+    if (token) token->store(true);
 }
 
 class PendingQuitTask : public QObject, public QRunnable

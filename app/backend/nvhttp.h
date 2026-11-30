@@ -7,6 +7,8 @@
 #include <Limelight.h>
 
 #include <QUrl>
+#include <atomic>
+#include <memory>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 
@@ -182,6 +184,8 @@ public:
     QVector<NvDisplayMode>
     getDisplayModeList(QString serverInfo);
 
+    void setCancellation(std::shared_ptr<std::atomic_bool> token) { m_Cancelled = std::move(token); }
+
     QUrl m_BaseUrlHttp;
     QUrl m_BaseUrlHttps;
 signals:
@@ -198,6 +202,7 @@ private:
                    int timeoutMs,
                    NvLogLevel logLevel);
 
+    std::shared_ptr<std::atomic_bool> m_Cancelled;
     NvAddress m_Address;
     QNetworkAccessManager* m_Nam;
     QSslCertificate m_ServerCert;

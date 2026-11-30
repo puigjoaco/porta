@@ -47,16 +47,19 @@ private:
     SystemProperties* m_Properties;
 };
 
+bool SystemProperties::isReducedMotion()
+{
+    const QString kdeGlobals=QStandardPaths::locate(QStandardPaths::GenericConfigLocation,QStringLiteral("kdeglobals"));
+    return !kdeGlobals.isEmpty() && QSettings(kdeGlobals,QSettings::IniFormat).value(QStringLiteral("KDE/AnimationDurationFactor"),1.0).toDouble()<=0;
+}
+
 SystemProperties::SystemProperties()
 {
     versionString = QString(VERSION_STR);
 
     {
-        const QString kdeGlobals = QStandardPaths::locate(QStandardPaths::GenericConfigLocation,
-                                                          QStringLiteral("kdeglobals"));
         colorSchemeOverride = qEnvironmentVariable("PORTA_COLOR_SCHEME").toLower();
-        reducedMotion = !kdeGlobals.isEmpty() &&
-                QSettings(kdeGlobals, QSettings::IniFormat).value(QStringLiteral("KDE/AnimationDurationFactor"), 1.0).toDouble() <= 0;
+        reducedMotion = isReducedMotion();
     }
     hasDesktopEnvironment = WMUtils::isRunningDesktopEnvironment();
     isRunningWayland = WMUtils::isRunningWayland();

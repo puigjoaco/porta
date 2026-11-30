@@ -21,4 +21,15 @@ QImage renderHint(int pixelWidth, qreal scale, const QList<HintItem>& items, qre
 // Top strip with the "slow connection" chip 16 logical px below the top edge.
 QImage renderSlowConnectionChip(int pixelWidth, qreal scale, const QString& text);
 
+struct CaptureAnimationFrame {
+    bool visible;
+    qreal opacity, spinnerDegrees;
+    unsigned nextTick; // Zero means no timer is needed.
+};
+CaptureAnimationFrame captureAnimationFrame(unsigned now, unsigned shownAt, unsigned until,
+                                             bool muted, bool reducedMotion, bool busy);
+
+// Rasterized only on state/size changes and scheduled animation ticks.
+QImage renderCaptureChip(int pixelWidth, qreal scale, int microphone, int camera, const QString& hostName, bool shortcuts, qreal opacity = 1, qreal spinnerDegrees = 0);
+
 }
