@@ -4,6 +4,70 @@
 #include <gtest/gtest.h>
 #include <src/camera.h>
 
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTA)
+  #include <filesystem>
+  #include <fstream>
+  #include <nlohmann/json.hpp>
+  #include <sys/stat.h>
+  #include <unistd.h>
+
+/** @brief Private sysfs/runtime fixture; /dev/null is statted but never opened. */
+TEST(Camera, ReadinessRecoversAndRejectsStaleManifestWithoutDeviceIoInAvailable) {
+  char pattern[] = "/tmp/porta-camera-test-XXXXXX";
+  const auto temporary = mkdtemp(pattern);
+  ASSERT_NE(temporary, nullptr);
+  const std::filesystem::path root = temporary;
+
+  struct cleanup_t {
+    std::filesystem::path path;  ///< Fixture directory to remove.
+
+    /** @brief Remove only this fixture and restore the production cache. */
+    ~cleanup_t() {
+      std::filesystem::remove_all(path);
+      camera::refresh();
+    }
+  } cleanup {root};
+
+  auto refresh = [&](const std::string &ffmpeg = "/usr/bin/true") {
+    camera::refresh_for_test(root.string(), (root / "sys").string(), (root / "dev").string(), ffmpeg, getuid());
+  };
+  refresh();
+  EXPECT_FALSE(camera::available());
+  auto receiver = camera::create();
+  ASSERT_NE(receiver, nullptr);  // A first lookup failure must not kill this session's receiver.
+  std::filesystem::create_directories(root / "sys/video7");
+  std::filesystem::create_directory(root / "dev");
+  std::filesystem::create_symlink("/dev/null", root / "dev/video7");
+  std::ofstream(root / "sys/video7/name") << "Porta Camera\n";
+  struct stat sysfs {}, node {};
+  ASSERT_EQ(stat((root / "sys/video7").c_str(), &sysfs), 0);
+  ASSERT_EQ(stat("/dev/null", &node), 0);
+  auto manifest = nlohmann::json {{"number", 7}, {"sysfs_inode", sysfs.st_ino}, {"rdev", node.st_rdev}};
+  std::ofstream(root / "device.json") << manifest;
+  ASSERT_EQ(chmod((root / "device.json").c_str(), 0644), 0);
+  refresh("/missing/ffmpeg");
+  EXPECT_FALSE(camera::available());
+  EXPECT_EQ(camera::status().error, "ffmpeg_missing");
+  refresh();
+  EXPECT_TRUE(camera::available());
+  EXPECT_TRUE(camera::status().error.empty());
+  std::filesystem::remove(root / "device.json");
+  EXPECT_TRUE(camera::available());  // The callback consults only the cache.
+  refresh();
+  EXPECT_FALSE(camera::available());
+  manifest["sysfs_inode"] = 0;
+  std::ofstream(root / "device.json") << manifest;
+  ASSERT_EQ(chmod((root / "device.json").c_str(), 0644), 0);
+  refresh();
+  EXPECT_EQ(camera::status().error, "device_identity_mismatch");
+  std::ofstream(root / "status.json") << R"({"ready":false,"error":"module_unavailable"})";
+  ASSERT_EQ(chmod((root / "status.json").c_str(), 0644), 0);
+  refresh();
+  EXPECT_EQ(camera::status().error, "module_unavailable");
+  receiver.reset();
+}
+#endif
+
 namespace {
   /** @brief Build a canonical two-chunk frame. */
   camera::chunk_t chunk(uint32_t seq, int index = 0, bool key = true) {

@@ -41,6 +41,7 @@ setuid. Keep the client executable, desktop launcher and icon in the same packag
 | `/usr/libexec/porta/porta-host-admin` | Polkit root entry point, 0755 |
 | `/usr/libexec/porta/porta-host-runtime` | Root-only systemd pre-start helper, 0755 |
 | `/usr/libexec/porta/porta_host.py` | Supervisor/migration implementation, 0644 |
+| `/usr/libexec/porta/porta_camera.py` | Root-only runtime camera provisioner, 0644 |
 | `/usr/libexec/porta/porta_hostctl.py` | Control/status implementation, 0644 |
 | `/usr/libexec/porta/porta_paths.py` | CMake-generated fixed package paths, 0644 |
 | `/usr/lib/systemd/system/porta-host@.service` | System template, 0644 |
@@ -95,6 +96,17 @@ and the root-only runtime-preparation helper, which resolves the numeric uid via
 NSS and starts `user@UID.service`. This replaces the old hardcoded `Wants=` without
 changing linger or account settings. `%i` would break escaped names containing a
 hyphen. The supervisor itself always runs as that desktop user.
+
+The same authorized root pre-start path provisions one **Porta Camera** using
+plain `modprobe v4l2loopback` and the v0.15.3 dynamic control ABI. A serialized,
+root-owned `/run/porta-camera/` manifest validates number, sysfs inode and device
+identity before reuse. Devices are dynamically numbered with exclusive caps and
+a two-second driver null-frame timeout (whose displayed color depends on pixel
+format). The control node stays root-only. Camera failures are soft and never block desktop streaming or the microphone. The package does
+not provision cameras at install time, configure global module options, unload
+the module or modify another device. See [phone_camera.md](phone_camera.md) for
+package dependencies, real-device checks and manual retirement of the torre's
+personal Sunshine Camera setup.
 
 The supervisor derives HOME and `/run/user/UID` from passwd, then the D-Bus,
 PulseAudio and PipeWire endpoints. It starts the host immediately with no guessed
@@ -207,14 +219,22 @@ from pkexec's `PKEXEC_UID`; user/unit/uid/command overrides are rejected. Isolat
 Python entry points ignore caller Python path/site configuration.
 
 Successful output is one JSON object with `schema_version: 1`, `unit`, `installed`,
-`enabled`, `active`, `state`, `substate`, `streaming`, `clients` and `current_client`.
+`enabled`, `active`, `state`, `substate`, `streaming`, `clients`, `current_client`, `camera_ready` and `camera_error`.
 `streaming` is `false` for an inactive unit, or a boolean when valid host state is
 available, or `null` while state is unknown. `clients` is an array of active paired
 names, or `null` when unknown; `current_client` is its first item or `null`. Names
 are untrusted display text, never markup. A process PID, its start ticks and its
 supervisor parent must match before status is accepted, preventing stale names
 after crashes or PID reuse. Multiple clients are represented without selecting a
-secret certificate as an identifier. No network service/port is added for status.
+secret certificate as an identifier. `camera_ready` is a boolean for accessible prepared camera/ffmpeg prerequisites,
+not a claim of active frame delivery. `camera_error` is null when ready, or a
+bounded diagnostic code such as `module_unavailable`, `device_create_failed`,
+`device_timeout_failed`, `ffmpeg_missing`, `device_identity_mismatch`,
+`hosting_inactive` or `status_unknown`. The host refreshes camera readiness and
+its status file every second on a maintenance worker; DESCRIBE only reads the
+cache. The same PID, start-time and parent validation applies to camera fields;
+malformed camera fields invalidate the status record. No network service/port
+is added for status.
 
 Failure exits nonzero. Mutation/authorization failures return JSON with
 `ok: false`, `error: authorization_or_action_failed` and `exit_code`; execution
@@ -285,6 +305,7 @@ authorization, policy annotation, Optimus selection and stale status validation:
 
 ```sh
 python3 tests/unit/platform/linux/test_porta_host.py
+python3 tests/unit/platform/linux/test_porta_camera.py
 python3 tests/unit/platform/linux/test_kwin_exclusive.py
 heavy cmake-build-porta/tests/test_sunshine
 heavy python3 tests/integration/linux/kwin_exclusive_nested.py

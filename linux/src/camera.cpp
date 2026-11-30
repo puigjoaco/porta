@@ -6,15 +6,18 @@
 
 #include "logging.h"
 #ifdef __linux__
+  #include <array>
   #include <atomic>
   #include <condition_variable>
   #include <fcntl.h>
   #include <filesystem>
   #include <fstream>
   #include <mutex>
+  #include <nlohmann/json.hpp>
   #include <poll.h>
   #include <signal.h>
   #include <spawn.h>
+  #include <sys/stat.h>
   #include <sys/wait.h>
   #include <thread>
   #include <unistd.h>
@@ -23,11 +26,36 @@ extern char **environ;  ///< Child inherits only the host environment.
 namespace camera {
   namespace {
     std::atomic_bool claimed = false;  ///< One session owns the fixed camera device.
+    std::mutex readiness_mutex;  ///< Protect cached capability and resolved device.
+    status_t readiness {false, "not_prepared"};  ///< Refreshed outside control/RTSP callbacks.
+    std::string prepared_device;  ///< Validated device belonging to this Porta runtime.
+
+    /** @brief Read a small root-owned JSON file without following a substituted symlink. */
+    nlohmann::json read_root_json(const char *path, uid_t owner) {
+      int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+      if (fd < 0) {
+        return nullptr;
+      }
+      struct stat info {};
+      std::array<char, 4096> bytes;
+      const bool safe = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_uid == owner &&
+                        !(info.st_mode & 0022) && info.st_size > 0 && info.st_size < static_cast<off_t>(bytes.size());
+      const auto count = safe ? read(fd, bytes.data(), bytes.size()) : -1;
+      close(fd);
+      return count == info.st_size && count > 0 ? nlohmann::json::parse(bytes.data(), bytes.data() + count, nullptr, false) : nlohmann::json(nullptr);
+    }
+
+    /** @brief Snapshot the already validated path; no device or filesystem access. */
+    std::string device_path() {
+      std::lock_guard lock(readiness_mutex);
+      return readiness.ready ? prepared_device : std::string {};
+    }
 
     /** @brief Worker owns decoder, all pipes and all device I/O. */
     class receiver_impl final: public receiver_t {
     public:
-      receiver_impl():
+      explicit receiver_impl(std::string test_device = {}):
+          test_device(std::move(test_device)),
           worker([this] {
             run();
           }) {}  ///< Start asynchronous discovery.
@@ -49,9 +77,6 @@ namespace camera {
        */
       void push(chunk_t c) override {
         std::lock_guard lock(mutex);
-        if (disabled) {
-          return;
-        }
         if (!c.stop) {
           last_packet = microphone::clock::now();
         }
@@ -215,31 +240,13 @@ namespace camera {
         return true;
       }
 
-      /** @brief Discover dependencies once and run bounded frame processing until session teardown. */
+      /** @brief Use cached readiness and run bounded frame processing until session teardown. */
       void run() {
         // A dead ffmpeg must never deliver SIGPIPE to Sunshine.
         sigset_t signals;
         sigemptyset(&signals);
         sigaddset(&signals, SIGPIPE);
         pthread_sigmask(SIG_BLOCK, &signals, nullptr);
-        std::error_code ec;
-        auto entry = std::filesystem::directory_iterator("/sys/class/video4linux", ec);
-        for (; !ec && entry != std::filesystem::directory_iterator(); entry.increment(ec)) {
-          std::ifstream name(entry->path() / "name");
-          std::string label;
-          std::getline(name, label);
-          if (label == "Sunshine Camera") {
-            device = "/dev/" + entry->path().filename().string();
-            break;
-          }
-        }
-        if (device.empty() || access(device.c_str(), R_OK | W_OK) || access("/usr/bin/ffmpeg", X_OK)) {
-          BOOST_LOG(warning) << "Phone camera disabled: /usr/bin/ffmpeg or writable Sunshine Camera device unavailable";
-          std::lock_guard lock(mutex);
-          disabled = true;
-          frames.clear();
-          return;
-        }
         uint64_t seen_generation = 0;
         bool need_idr = true;
         while (true) {
@@ -262,6 +269,18 @@ namespace camera {
               f = std::move(frames.front());
               frames.pop_front();
             }
+          }
+          auto resolved = test_device.empty() ? device_path() : test_device;
+          if (device != resolved) {
+            stop();
+            device = std::move(resolved);
+            need_idr = true;
+          }
+          if (device.empty()) {
+            std::lock_guard lock(mutex);
+            frames.clear();
+            assembler.invalidate();
+            continue;
           }
           if (!f) {
             if (shown && idle) {
@@ -304,7 +323,7 @@ namespace camera {
       std::condition_variable wake;  ///< Worker notification.
       assembler_t assembler;  ///< At most one 384 KiB frame.
       std::deque<frame_t> frames;  ///< At most three complete frames.
-      bool quitting = false, disabled = false;  ///< Lifecycle flags under mutex.
+      bool quitting = false;  ///< Lifecycle flag under mutex.
       microphone::clock::time_point last_packet {};  ///< Last input activity, including P frames suppressed after loss.
       uint64_t generation = 0;  ///< Queue loss forces decoder recovery.
       std::string device;  ///< Discovered by the exact sysfs card label.
@@ -312,12 +331,85 @@ namespace camera {
       pid_t child = -1;  ///< Owned decoder/black-generator process, worker only.
       uint16_t rotation = 0;  ///< Current decoder rotation.
       bool shown = false;  ///< The device may still show a phone image that stop() must black out, worker only.
+      std::string test_device;  ///< Explicit test-only factory path, empty in production.
       std::thread worker;  ///< Joined before session resources disappear.
     };
   }  // namespace
 
   bool available() {
-    return true;
+    std::lock_guard lock(readiness_mutex);
+    return readiness.ready;
+  }
+
+  status_t status() {
+    std::lock_guard lock(readiness_mutex);
+    return readiness;
+  }
+
+  /** @brief Probe injectable filesystem boundaries on the maintenance worker. */
+  void refresh_paths(const std::filesystem::path &runtime, const std::filesystem::path &sysfs_root, const std::filesystem::path &device_root, const std::filesystem::path &ffmpeg, uid_t owner) {
+    status_t next {false, "device_unavailable"};
+    std::string path;
+    try {
+  #ifdef SUNSHINE_BUILD_PORTA
+      auto provision = read_root_json((runtime / "status.json").c_str(), owner);
+      if (provision.is_object() && provision.value("ready", false) == false) {
+        auto error = provision.value("error", std::string("provision_failed"));
+        if (error != "ffmpeg_missing") {
+          throw std::runtime_error(error.size() <= 256 ? error : "provision_failed");
+        }
+      }
+      auto manifest = read_root_json((runtime / "device.json").c_str(), owner);
+      auto number = manifest.at("number").get<int>();
+      if (number < 0) {
+        throw std::runtime_error("device_unavailable");
+      }
+      auto entry = sysfs_root / ("video" + std::to_string(number));
+      path = (device_root / ("video" + std::to_string(number))).string();
+      struct stat sysfs {}, node {};
+      std::ifstream name(entry / "name");
+      std::string label;
+      std::getline(name, label);
+      if (label != "Porta Camera" || stat(entry.c_str(), &sysfs) || stat(path.c_str(), &node) ||
+          !S_ISCHR(node.st_mode) || manifest.at("sysfs_inode") != sysfs.st_ino || manifest.at("rdev") != node.st_rdev) {
+        throw std::runtime_error("device_identity_mismatch");
+      }
+  #else
+      std::error_code ec;
+      for (auto entry = std::filesystem::directory_iterator(sysfs_root, ec);
+           !ec && entry != std::filesystem::directory_iterator();
+           entry.increment(ec)) {
+        std::ifstream name(entry->path() / "name");
+        std::string label;
+        std::getline(name, label);
+        if (label == "Sunshine Camera") {
+          path = (device_root / entry->path().filename()).string();
+          break;
+        }
+      }
+  #endif
+      if (path.empty() || access(path.c_str(), R_OK | W_OK)) {
+        throw std::runtime_error("device_unavailable");
+      }
+      if (access(ffmpeg.c_str(), X_OK)) {
+        throw std::runtime_error("ffmpeg_missing");
+      }
+      next = {true, {}};
+    } catch (const nlohmann::json::exception &) {
+      next.error = "manifest_invalid";
+    } catch (const std::exception &error) {
+      next.error = error.what();
+    }
+    std::lock_guard lock(readiness_mutex);
+    if (readiness.ready != next.ready || readiness.error != next.error) {
+      BOOST_LOG(info) << "Camera " << (next.ready ? "ready" : "unavailable: " + next.error);
+    }
+    readiness = std::move(next);
+    prepared_device = readiness.ready ? std::move(path) : std::string {};
+  }
+
+  void refresh() {
+    refresh_paths("/run/porta-camera", "/sys/class/video4linux", "/dev", "/usr/bin/ffmpeg", 0);
   }
 
   std::unique_ptr<receiver_t> create() {
@@ -331,11 +423,34 @@ namespace camera {
       throw;
     }
   }
+  #ifdef SUNSHINE_TESTS
+  void refresh_for_test(const std::string &runtime, const std::string &sysfs, const std::string &dev, const std::string &ffmpeg, unsigned owner) {
+    refresh_paths(runtime, sysfs, dev, ffmpeg, owner);
+  }
+
+  std::unique_ptr<receiver_t> create_for_test(const std::string &device) {
+    if (claimed.exchange(true)) {
+      return nullptr;
+    }
+    try {
+      return std::make_unique<receiver_impl>(device);
+    } catch (...) {
+      claimed = false;
+      throw;
+    }
+  }
+  #endif
 }  // namespace camera
 #else
 namespace camera {
   bool available() {
     return false;
+  }
+
+  void refresh() {}
+
+  status_t status() {
+    return {false, "unsupported_platform"};
   }
 
   std::unique_ptr<receiver_t> create() {

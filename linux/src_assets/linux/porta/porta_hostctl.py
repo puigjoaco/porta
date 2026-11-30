@@ -64,7 +64,11 @@ def streaming_status(uid, main_pid, proc=Path("/proc"), directory=None):
         clients = value["clients"]
         if not isinstance(clients, list) or any(not isinstance(name, str) for name in clients):
             return None
-        return clients
+        ready, error = value.get("camera_ready"), value.get("camera_error")
+        if type(ready) is not bool or (error is not None and
+                (not isinstance(error, str) or len(error) > 256)) or (ready and error is not None):
+            return None
+        return {"clients": clients, "camera_ready": ready, "camera_error": error}
     except (OSError, ValueError, KeyError, TypeError, IndexError):
         return None
 
@@ -78,13 +82,17 @@ def status(account=None, execute=command, read_streaming=streaming_status):
                     "-p", "SubState", "-p", "MainPID"])
     data = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
     active = data.get("ActiveState") == "active"
-    clients = read_streaming(account.pw_uid, int(data.get("MainPID", "0"))) if active else []
+    streaming = read_streaming(account.pw_uid, int(data.get("MainPID", "0"))) if active else None
+    clients = streaming["clients"] if streaming is not None else (None if active else [])
     return {"schema_version": 1, "unit": unit, "installed": data.get("LoadState") == "loaded",
             "enabled": data.get("UnitFileState") in ("enabled", "enabled-runtime"),
             "active": active, "state": data.get("ActiveState", "unknown"),
             "substate": data.get("SubState", "unknown"),
             "streaming": bool(clients) if clients is not None else None,
-            "clients": clients, "current_client": clients[0] if clients else None}
+            "clients": clients, "current_client": clients[0] if clients else None,
+            "camera_ready": streaming["camera_ready"] if streaming else False,
+            "camera_error": streaming["camera_error"] if streaming else
+                            ("status_unknown" if active else "hosting_inactive")}
 
 
 def action_parser(description):
@@ -103,7 +111,7 @@ def admin_main(argv=None, euid=None, environ=None, execute=command, lookup=pwd.g
     return 0
 
 
-def runtime_main(argv=None, euid=None, execute=command):
+def runtime_main(argv=None, euid=None, execute=command, provision=None):
     """Prepare the instance user's manager at boot, equivalent to user@UID.service Wants.
 
     systemd cannot expand a login-name instance into a numeric user@ instance.
@@ -119,6 +127,16 @@ def runtime_main(argv=None, euid=None, execute=command):
     if account.pw_uid <= 0:
         raise PermissionError("a non-root desktop user is required")
     execute(["/usr/bin/systemctl", "start", f"user@{account.pw_uid}.service"], timeout=90)
+    try:
+        if provision is None:
+            from porta_camera import ensure_device
+            provision = ensure_device
+        camera = provision()
+        if not camera["ready"]:
+            print("Porta camera unavailable: " + camera["error"], file=sys.stderr)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        # Camera preparation is optional; desktop and microphone must still start.
+        print("Porta camera unavailable: " + type(error).__name__, file=sys.stderr)
     return 0
 
 

@@ -1,40 +1,61 @@
 # Phone camera
 
-The companion Moonlight Android fork can expose a phone camera as **Sunshine
-Camera** to Linux meeting, browser and recording apps. The camera is off at the
-start of every new stream. Open the in-stream keyboard **⋯** panel, tap **Camera**
-and grant camera permission. Choose front/back in the phone's input preferences;
-front is the default. Images are not mirrored. Meeting apps can mirror their own
-self-view independently.
+The companion Porta clients forward their camera to the Linux host as **Porta
+Camera**. Camera and microphone are enabled by default for each connection;
+permission is still required and the client can turn either off. Images are not
+mirrored; meeting apps may mirror their own self-view.
 
 ## Dependencies and setup
 
-Install `v4l2loopback-dkms` and `/usr/bin/ffmpeg` with an H.264 decoder and v4l2
-output muxer. The decoder runs in a session-owned external process: Sunshine's
-bundled static FFmpeg need not contain the H.264 decoder and no second libavcodec
-is linked into the host. The host user needs write access to the video device.
+The combined Porta package depends on `ffmpeg`, `v4l2loopback-utils (>= 0.15.3)`
+and `linux-modules-v4l2loopback-generic | v4l2loopback-dkms (>= 0.15.3)`.
+These package names are present in Ubuntu 26.04 (Resolute). The signed generic
+module is preferred. Other kernels may need matching headers, DKMS compilation
+and Secure Boot MOK enrollment. The desktop client's camera portal also requires
+`xdg-desktop-portal` and `xdg-desktop-portal-kde` on the supported Plasma desktop.
 
-Create a persistent v4l2loopback device with the exact label `Sunshine Camera`,
-`exclusive_caps=1` and a free video number. For example, after checking that video42
-is free, place this in `/etc/modprobe.d/sunshine-camera.conf`:
+After the user enables hosting, its privileged `ExecStartPre` runs plain
+`modprobe v4l2loopback` and uses the 0.15.3 control-device ADD ioctl with automatic
+numbering, label **Porta Camera** and exclusive capabilities. Provisioning never
+runs during package installation. It keeps `/dev/v4l2loopback` root-only and
+uses normal `root:video` permissions for video nodes; the service already has
+video group access. It does not change global modprobe options, unload modules,
+remove devices or relabel any existing camera.
 
-```text
-options v4l2loopback devices=1 video_nr=42 card_label="Sunshine Camera" exclusive_caps=1
-```
+A root-owned `/run/porta-camera/device.json` binds the chosen number to its
+sysfs lifetime and device identity. A root-only lock serializes concurrent starts.
+The same verified device survives host restarts until reboot. A stale manifest
+causes allocation of a new free number, leaving the old/foreign node alone.
+Missing module/control support, ioctl failure or missing `/usr/bin/ffmpeg`
+produces a camera error while desktop streaming and the microphone continue.
+`porta-hostctl status --json` reports `camera_ready` and `camera_error`; readiness
+means the receiver's prerequisites are accessible, not that frames are arriving.
+Discovery refreshes every second outside RTSP/control callbacks and can recover
+when the device or ffmpeg appears later. Provisioning failures require fixing the
+reported cause and restarting hosting to retry the privileged operation.
 
-Place `v4l2loopback` in `/etc/modules-load.d/sunshine-camera.conf` and load the
-module with `modprobe v4l2loopback`. The companion host-configuration repository
-provides an idempotent `sunshine/setup-camera.sh` that selects a free number and
-waits for the existing udev permissions. It refuses to unload an already loaded
-module that lacks the named device. No Sunshine or desktop restart is needed to
-create the device. With exclusive capabilities, apps discover capture support
-once the phone starts producing frames; enable the phone camera before selecting
-it in an app. Sunshine discovers the device through `/sys/class/video4linux/*/name`;
-it does not assume a fixed video number.
+With exclusive capabilities, apps discover CAPTURE support once the client
+starts producing frames. Start the camera before selecting Porta Camera in an
+app. Non-Porta Sunshine builds retain exact-label **Sunshine Camera** discovery
+and require their existing administrator-provisioned device; they do not invoke
+Porta provisioning.
+
+### Retiring the torre's personal camera later
+
+Porta leaves `/dev/video42` **Sunshine Camera** and
+`/etc/modprobe.d/sunshine-camera.conf` untouched, and creates its own device beside
+it. After verifying Porta in a separate maintenance window, manually remove the
+personal v4l2loopback options from that file (or remove the file if it contains
+only that personal setup). Also remove the personal boot-load entry in
+`/etc/modules-load.d/sunshine-camera.conf`, if present and no longer needed by
+another application. Retire any personal setup-camera invocation separately.
+Reboot during that maintenance window; do not unload a module in use by other
+cameras. Never remove Galaxy Book's Samsung Intel Camera configuration as part
+of this migration.
 
 ## Negotiation and encrypted transport
 
-Linux hosts advertise the exact SDP line `a=x-ss-camera.version:1` in DESCRIBE.
+Ready Linux hosts advertise the exact SDP line `a=x-ss-camera.version:1` in DESCRIBE.
 The client requires that exact version, a Sunshine peer and negotiated control-v2
 AES-GCM encryption. Legacy/official peers receive no camera data. The host drops
 cleartext camera packets. No additional port or host-to-client back-channel is
@@ -88,15 +109,21 @@ queue length and child shutdown waits are bounded.
 
 Camera permission uses a history-retaining activity because Game is noHistory.
 Pausing, PiP, backgrounding, stream rotation reconnect and disconnect stop/join
-capture before native teardown. Only rotation recreation retains the toggle;
-a newly launched stream starts off. Rotation metadata updates while capturing.
+capture before native teardown. Client settings determine capture in a new
+stream; a missing setting defaults on. Rotation metadata updates while capturing.
 A denied permission or capture error turns the toggle off with a retry message.
 
 Off, a one-second input timeout and session teardown close the decoder, write
 three black frames, release the device and reap owned children. Closing Sunshine's
-CLOEXEC input pipe on host exit also gives the decoder EOF. Missing ffmpeg or a
-missing/inaccessible device produces one warning for that receiver and ignores
-camera packets. The running host never changes module or device configuration.
+CLOEXEC input pipe on host exit also gives the decoder EOF. The provisioner also
+sets the owned loopback's driver timeout to two seconds,
+which switches to its zero-filled null image after an abrupt producer failure.
+The displayed null-image color depends on the pixel format; it is not a guarantee
+of a correctly encoded black YUV frame. Explicit black generation remains best
+effort. Unavailable devices drop
+camera data until a refreshed cache permits recovery at a new IDR. RTSP only
+advertises camera v1 while cached prerequisites are ready. The unprivileged
+receiver never changes module configuration.
 
 ## Verification
 
@@ -108,10 +135,20 @@ From a scratch directory, run the host tests built in `cmake-build-kwin`:
 
 ```sh
 /path/to/test_sunshine --gtest_filter='Camera.*:Microphone.*'
-SUNSHINE_TEST_CAMERA_INTEGRATION=1 /path/to/test_sunshine --gtest_filter='CameraIntegration.*'
+SUNSHINE_TEST_CAMERA_DEVICE=/dev/videoN SUNSHINE_TEST_CAMERA_OWNED=1 /path/to/test_sunshine --gtest_filter='CameraIntegration.*'
 ```
 
-The opt-in integration test needs an unused loopback device. It generates an
+Run `python3 tests/unit/platform/linux/test_porta_camera.py` for fake
+command/ioctl tests (missing module, dynamic numbering, repeat/concurrent starts,
+stale ownership, foreign cameras, missing ffmpeg and timeout-control failure).
+No module or device is created by these unit tests.
+
+The opt-in integration test requires an explicitly disposable, test-owned
+loopback device. In an expendable VM, an operator must create that device first,
+then pass its exact path and ownership acknowledgement above. The test bypasses
+production lookup only in the test binary; it never searches a personal camera,
+loads/unloads a module or creates/removes a device. Do not point it at video42,
+Samsung Intel Camera, an active Porta device or any other personal node. It generates an
 asymmetric synthetic 720p H.264 clip using system ffmpeg, sends the real chunk
 format through the receiver, captures the device through ffmpeg, and verifies
 size, 0°/90° orientation, freeze after a lost chunk, IDR recovery, latency and
