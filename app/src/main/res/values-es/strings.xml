@@ -48,7 +48,7 @@
     <string name="conn_terminated_msg">La conexión ha finalizado.</string>
     <!-- General strings -->
     <string name="ip_hint">Dirección IP del host del ordenador</string>
-    <string name="searching_pc">Buscando anfitriones en tu red local...\n\n Asegúrate de que Sunshine se está ejecutando en el PC anfitrión o de que GameStream está activado en los ajustes de GeForce Experience SHIELD.</string>
+    <string name="searching_pc">Buscando anfitriones en tu red local...\n\n Asegúrate de que Porta se está ejecutando en el PC anfitrión o de que GameStream está activado en los ajustes de GeForce Experience SHIELD.</string>
     <string name="yes">Si</string>
     <string name="no">No</string>
     <string name="lost_connection">Conexión perdida</string>
@@ -122,7 +122,7 @@
     <string name="nettest_text_waiting">Porta está probando tu conexión a la red para determinar si algún puerto necesario está bloqueado.
 \n
 \nEsto puede tardar unos segundos…</string>
-    <string name="nettest_text_inconclusive">La prueba de red no pudo ejecutarse debido a que no se pudo alcanzar ningún servidor de prueba de conexión de Moonlight. Revisa tu conexión a internet o prueba nuevamente mas tarde.</string>
+    <string name="nettest_text_inconclusive">La prueba de red no pudo ejecutarse porque no se pudo alcanzar ningún servidor de prueba de conexión. Revisa tu conexión a Internet o prueba de nuevo más tarde.</string>
     <string name="nettest_text_failure">La actual conexión de red de tu dispositivo parece estar bloqueando Porta. La Transmisión mediante Internet puede no funcionar mientras estes conectado a esta red.
 \n
 \nSe han bloqueado los siguientes puertos de red:
@@ -132,9 +132,7 @@
     <string name="scut_pc_not_found">PC no encontrado</string>
     <string name="help_loading_msg">Cargando página de ayuda…</string>
     <string name="pcview_menu_header_offline">Fuera de línea</string>
-    <string name="nettest_text_success">Tu red parece no estar bloqueando Porta. Si aun tienes problemas de conexión, comprueba la configuración del firewall de tu PC.
-\n
-\nSi estas intentado transmitir mediante Internet, instala en tu pc la Moonlight Internet Hosting Tool y ejecuta el Internet Streaming Tester incluido para comprobar la conexión de tu PC a internet.</string>
+    <string name="nettest_text_success">Tu red parece no estar bloqueando Porta. Si aun tienes problemas de conexión, comprueba la configuración del firewall de tu PC.</string>
     <string name="nettest_text_blocked">La conexión de red actual de tu dispositivo esta bloqueando Porta. La Transmisión mediante Internet puede no funcionar mientras estés conectado a esta red.</string>
     <string name="pair_already_in_progress">Emparejamiento ya en progreso</string>
     <string name="resolution_prefix_native_fullscreen">Pantalla Completa Nativa</string>
@@ -245,7 +243,7 @@
     <string name="category_help">Ayuda</string>
     <string name="title_setup_guide">Guía para la Configuración</string>
     <string name="summary_setup_guide">Mostrar instrucciones para como configurar tu PC para juegos para la transmisión</string>
-    <string name="summary_privacy_policy">Mostrar la política de privacidad de Moonlight</string>
+
     <string name="resolution_480p">480p</string>
     <string name="fps_30">30 FPS</string>
     <string name="fps_60">60 FPS</string>
@@ -260,7 +258,7 @@
     <string name="title_checkbox_reduce_refresh_rate">Permitir reducción de la tasa de refresco</string>
     <string name="title_full_range">Forzar video de rango completo (Experimental)</string>
     <string name="summary_full_range">Esto provocará la pérdida de detalles en las áreas claras y oscuras si su dispositivo no muestra correctamente el contenido de video de rango completo.</string>
-    <string name="pair_pairing_help">Si el ordenador anfitrión está ejecutando Sunshine, navegue a la interfaz web de Sunshine para ingresar el PIN.</string>
+    <string name="pair_pairing_help">Si el ordenador anfitrión está ejecutando Porta, navegue a la interfaz web de Porta para ingresar el PIN.</string>
     <string name="pcview_menu_eol">Fin de servicio de NVIDIA GameStream</string>
     <string name="fps_suffix_fps">FPS</string>
     <string name="title_native_fps_dialog">Advertencia sobre FPS nativos</string>
@@ -299,4 +297,5 @@
     <string name="phone_camera_back">Trasera</string>
     <string name="phone_camera_failed">Cámara del teléfono no disponible. Puedes reintentar desde el panel de teclas.</string>
     <string name="phone_camera_permission">Permite el acceso a la cámara para usarla en el PC.</string>
+    <string name="title_licenses">Licencias</string>
 </resources>

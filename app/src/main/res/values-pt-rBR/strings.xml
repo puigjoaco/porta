@@ -24,9 +24,7 @@
     <string name="searching_pc">Procurando por PCs rodando o GameStream...
 \n
 \nCertifique-se de que o GameStream esteja ativado nas configurações do SHIELD do GeForce Experience.</string>
-    <string name="nettest_text_success">Sua rede não parece estar bloqueando o Porta. Se você ainda tiver problemas para se conectar, verifique as configurações de firewall do seu PC.
-\n
-\nSe você estiver tentando transmitir pela Internet, instale o Moonlight Internet Hosting Tool em seu PC e execute o Internet Streaming Tester para verificar a conexão com a Internet do seu PC.</string>
+    <string name="nettest_text_success">Sua rede não parece estar bloqueando o Porta. Se você ainda tiver problemas para se conectar, verifique as configurações de firewall do seu PC.</string>
     <string name="check_ports_msg">Verifique o firewall e permita a(s) seguinte(s) para porta(s):</string>
     <string name="wol_no_mac">Não foi possível acordar o PC porque não tem um endereço MAC armazenado</string>
     <string name="wol_waking_msg">Pode levar alguns segundos para o seu PC acordar. Se isso não acontecer, verifique se ele está configurado corretamente para Wake-On-LAN.</string>
@@ -74,7 +72,7 @@
     <string name="pcview_menu_pair_pc">Parear com o PC</string>
     <string name="pcview_menu_send_wol">Enviar Wake-On-LAN</string>
     <string name="nettest_text_waiting">O Porta está testando a sua conexão de internet para determinar se alguma das portas requeridas estão bloqueadas.\n\nIsso pode levar alguns segundos…</string>
-    <string name="nettest_text_inconclusive">O teste de rede não pôde ser executado porque nenhum dos servidores de teste de conexão do Moonlight estava acessível. Verifique sua conexão com a Internet ou tente novamente mais tarde.</string>
+    <string name="nettest_text_inconclusive">O teste de rede não pôde ser executado porque nenhum servidor de teste de conexão estava acessível. Verifique sua conexão com a Internet ou tente novamente mais tarde.</string>
     <string name="nettest_text_failure">A conexão de rede atual do seu dispositivo parece estar bloqueando o Porta. A transmissão pela Internet pode não funcionar enquanto estiver conectado a esta rede.
 \n
 \nAs seguintes portas de rede estão bloqueadas:
@@ -228,7 +226,7 @@
     <string name="summary_troubleshooting">Veja dicas para diagnosticar e corrigir problemas comuns de streaming</string>
     <string name="title_privacy_policy">Política de privacidade</string>
     <string name="summary_checkbox_absolute_mouse_mode">Isso pode alterar a aceleração do mouse para se comportar mais naturalmente para uso em desktop remoto, mas é incompatível com muitos jogos.</string>
-    <string name="summary_privacy_policy">Veja a política de privacidade do Moonlight</string>
+
     <string name="pacing_balanced_alt">Equilibrado com limite de FPS</string>
     <string name="summary_seekbar_deadzone">Nota: Alguns jogos podem impor uma zona morta maior do que o Porta está configurado para usar.</string>
     <string name="title_checkbox_absolute_mouse_mode">Modo de mouse para área de trabalho remota</string>

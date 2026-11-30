@@ -17,7 +17,7 @@
     <string name="nettest_text_waiting">Porta sedang menguji koneksi jaringan untuk mencari tahu apakah jalur diblokir.
 \n
 \nIni mungkin membutuhkan beberapa saat…</string>
-    <string name="nettest_text_inconclusive">Uji koneksi jaringan tidak dapat dilakukan karena tidak ada server pengujian Moonlight yang bisa dijangkau. Cek koneksi Internet Anda atau coba lagi nanti.</string>
+    <string name="nettest_text_inconclusive">Uji jaringan tidak dapat dilakukan karena server pengujian koneksi tidak dapat dijangkau. Periksa koneksi Internet atau coba lagi nanti.</string>
     <string name="nettest_text_failure">Koneksi jaringan perangkat anda sepertinya memblokir Porta. Streaming lewat Internet mungkin tidak bekerja ketika terhubung dengan jaringan ini.
 \n
 \nPort-port ini telah diblokir:
@@ -57,7 +57,7 @@
     <string name="conn_terminated_title">Koneksi dihentikan</string>
     <string name="conn_terminated_msg">Koneksi telah terputus.</string>
     <string name="ip_hint">Alamat IP komputer host</string>
-    <string name="searching_pc">Mencari host PC di jaringan lokal Anda...\n\nPastikan Sunshine berjalan di PC host Anda atau GameStream diaktifkan dalam pengaturan SHIELD Pengalaman GeForce.</string>
+    <string name="searching_pc">Mencari host PC di jaringan lokal Anda...\n\nPastikan Porta berjalan di PC host Anda atau GameStream diaktifkan dalam pengaturan SHIELD Pengalaman GeForce.</string>
     <string name="yes">Ya</string>
     <string name="no">Tidak</string>
     <string name="lost_connection">Koneksi dengan komputer hilang</string>
@@ -75,9 +75,7 @@
     <string name="pcview_menu_details">Lihat rincian</string>
     <string name="nettest_title_done">Uji jaringan selesai</string>
     <string name="pairing">Memasang…</string>
-    <string name="nettest_text_success">Jaringan Anda sepertinya tidak memblokir Porta. Jika Anda masih mengalami masalah menghubungkan, cek pengaturan firewall komputer Anda.
-\n
-\nJika anda mencoba stream lewat internet, install Moonlight Internet Hosting Tool pada komputer anda dan jalankan Internet Streaming Tester untuk mengecek koneksi Internet komputer Anda.</string>
+    <string name="nettest_text_success">Jaringan Anda sepertinya tidak memblokir Porta. Jika Anda masih mengalami masalah menghubungkan, cek pengaturan firewall komputer Anda.</string>
     <string name="pair_pc_ingame">Komputer sedang ada di game. Anda harus menutupnya terlebih dahulu.</string>
     <string name="wol_fail">Gagal mengirim paket Wake-On-LAN</string>
     <string name="unpair_error">Perangkat tidak terpasang</string>
@@ -180,7 +178,7 @@
     <string name="title_checkbox_reduce_refresh_rate">Izinkan pengurangan kecepatan penyegaran</string>
     <string name="summary_checkbox_reduce_refresh_rate">Kecepatan refresh tampilan yang lebih rendah dapat menghemat daya dengan mengorbankan beberapa latensi video tambahan</string>
     <string name="applist_refresh_error_title">Kesalahan</string>
-    <string name="pair_pairing_help">Jika PC host Anda menjalankan Sunshine, buka UI web Sunshine untuk memasukkan PIN.</string>
+    <string name="pair_pairing_help">Jika PC host Anda menjalankan Porta, buka UI web Porta untuk memasukkan PIN.</string>
     <string name="applist_quit_app">Berhenti</string>
     <string name="perf_overlay_renderingfps">Frekuensi gambar rendering: %1$.2f FPS</string>
     <string name="perf_overlay_netlatency">Rata-rata latensi jaringan: %1$d ms (variasi: %2$d ms)</string>

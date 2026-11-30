@@ -402,7 +402,7 @@ void BridgeClResizeResult(uint32_t sequence, uint8_t status, uint16_t width, uin
 void BridgeClLogMessage(const char* format, ...) {
     va_list va;
     va_start(va, format);
-    __android_log_vprint(ANDROID_LOG_INFO, "moonlight-common-c", format, va);
+    __android_log_vprint(ANDROID_LOG_INFO, "Porta streaming", format, va);
     va_end(va);
 }
 

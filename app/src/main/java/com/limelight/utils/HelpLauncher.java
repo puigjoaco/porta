@@ -9,6 +9,12 @@ import com.limelight.HelpActivity;
 
 public class HelpLauncher {
     public static void launchUrl(Context context, String url) {
+        if (url.startsWith("file:///android_asset/")) {
+            Intent local = new Intent(context, HelpActivity.class);
+            local.setData(Uri.parse(url));
+            context.startActivity(local);
+            return;
+        }
         // Try to launch the default browser
         try {
             Intent i = new Intent(Intent.ACTION_VIEW);
@@ -38,14 +44,14 @@ public class HelpLauncher {
     }
 
     public static void launchSetupGuide(Context context) {
-        launchUrl(context, "https://github.com/moonlight-stream/moonlight-docs/wiki/Setup-Guide");
+        launchUrl(context, "file:///android_asset/help.html");
     }
 
     public static void launchTroubleshooting(Context context) {
-        launchUrl(context, "https://github.com/moonlight-stream/moonlight-docs/wiki/Troubleshooting");
+        launchUrl(context, "file:///android_asset/help.html");
     }
 
     public static void launchGameStreamEolFaq(Context context) {
-        launchUrl(context, "https://github.com/moonlight-stream/moonlight-docs/wiki/NVIDIA-GameStream-End-Of-Service-Announcement-FAQ");
+        launchUrl(context, "file:///android_asset/help.html");
     }
 }

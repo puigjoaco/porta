@@ -152,12 +152,12 @@ Java_com_limelight_nvstream_jni_MoonBridge_findExternalAddressIP4(JNIEnv *env, j
 
         inet_ntop(AF_INET, &wanAddr, addrStr, sizeof(addrStr));
 
-        __android_log_print(ANDROID_LOG_INFO, "moonlight-common-c", "Resolved WAN address to %s", addrStr);
+        __android_log_print(ANDROID_LOG_INFO, "Porta streaming", "Resolved WAN address to %s", addrStr);
 
         return (*env)->NewStringUTF(env, addrStr);
     }
     else {
-        __android_log_print(ANDROID_LOG_ERROR, "moonlight-common-c", "STUN failed to get WAN address: %d", err);
+        __android_log_print(ANDROID_LOG_ERROR, "Porta streaming", "STUN failed to get WAN address: %d", err);
         return NULL;
     }
 }

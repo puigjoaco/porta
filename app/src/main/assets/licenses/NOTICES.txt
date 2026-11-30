@@ -1,0 +1,4 @@
+Porta is a modified version of Moonlight Android, developed by the Moonlight Game Streaming Project and its contributors. Upstream authors retain their copyrights. Upstream: https://github.com/moonlight-stream/moonlight-android
+
+Porta branding and local legal-notice access modified on 2026-11-30.
+This program is free software: you may redistribute and modify it under the GNU General Public License, version 3 or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the full GPL below.

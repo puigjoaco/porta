@@ -178,10 +178,8 @@
 \n
 \nCác cổng mạng sau bị chặn:
 \n</string>
-    <string name="nettest_text_inconclusive">Việc thử nghiệm mạng không thể được thực hiện vì không có máy chủ thử nghiệm kết nối nào của Moonlight có thể được kết nối đến. Hãy kiểm tra kết nối Internet của bạn hoặc thử lại sau.</string>
-    <string name="nettest_text_success">Mạng của bạn có vẻ là không chặn Porta. Nếu bạn vẫn gặp rắc rối trong việc kết nối, hãy kiểm tra cài đặt tường lửa của PC.
-\n
-\nNếu bạn đang cố stream qua Internet, hãy cài đặt Moonlight Internet Hosting Tool trên PC và chạy Internet Streaming Tester được bao gồm trong đó để kiểm tra kết nối Internet của PC.</string>
+    <string name="nettest_text_inconclusive">Không thể kiểm tra mạng vì không thể truy cập máy chủ kiểm tra kết nối. Hãy kiểm tra kết nối Internet hoặc thử lại sau.</string>
+    <string name="nettest_text_success">Mạng của bạn có vẻ là không chặn Porta. Nếu bạn vẫn gặp rắc rối trong việc kết nối, hãy kiểm tra cài đặt tường lửa của PC.</string>
     <string name="nettest_title_done">Thử nghiệm mạng hoàn tất</string>
     <string name="nettest_text_waiting">Porta đang thử nghiệm kết nối mạng của bạn để xác định xem NVIDIA GameStream có bị chặn không.
 \n
