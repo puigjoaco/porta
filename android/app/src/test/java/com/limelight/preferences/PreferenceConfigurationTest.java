@@ -37,6 +37,26 @@ public class PreferenceConfigurationTest {
         context = RuntimeEnvironment.getApplication();
         prefs = PreferenceManager.getDefaultSharedPreferences(context);
         prefs.edit().clear().commit();
+        context.getSharedPreferences("porta_home", Context.MODE_PRIVATE).edit().clear().commit();
+    }
+
+    @Test public void cameraAndMicrophoneDefaultOnWithoutWritingPreferences() {
+        assertTrue(PreferenceConfiguration.cameraEnabled(context));
+        assertTrue(PreferenceConfiguration.microphoneEnabled(context, "host"));
+        assertFalse(prefs.contains("checkbox_phone_camera"));
+        assertFalse(prefs.contains("checkbox_phone_microphone"));
+    }
+
+    @Test public void savedCaptureOffSurvivesSettingsDefaults() {
+        prefs.edit().putBoolean("checkbox_phone_camera", false)
+                .putBoolean("checkbox_phone_microphone", false).commit();
+        PreferenceManager.setDefaultValues(context, com.limelight.R.xml.preferences, true);
+        assertFalse(PreferenceConfiguration.cameraEnabled(context));
+        assertFalse(PreferenceConfiguration.microphoneEnabled(context, "host"));
+        context.getSharedPreferences("porta_home", Context.MODE_PRIVATE).edit().putBoolean("mic_host", false).commit();
+        prefs.edit().putBoolean("checkbox_phone_microphone", true).commit();
+        assertFalse(PreferenceConfiguration.microphoneEnabled(context, "host"));
+        assertTrue(PreferenceConfiguration.microphoneEnabled(context, "another-host"));
     }
 
     @Test public void freshInstallUsesNativeFullscreenAndAbsoluteMouseWithoutSavingFixedPixels() {
@@ -51,6 +71,8 @@ public class PreferenceConfigurationTest {
 
     @Test public void settingsXmlDefaultsAgreeWithRuntimeDefaults() {
         PreferenceManager.setDefaultValues(context, com.limelight.R.xml.preferences, true);
+        assertTrue(prefs.getBoolean("checkbox_phone_camera", false));
+        assertTrue(prefs.getBoolean("checkbox_phone_microphone", false));
         assertEquals(PreferenceConfiguration.DEFAULT_RESOLUTION,
                 prefs.getString(PreferenceConfiguration.RESOLUTION_PREF_STRING, null));
         assertTrue(prefs.getBoolean("checkbox_absolute_mouse_mode", false));

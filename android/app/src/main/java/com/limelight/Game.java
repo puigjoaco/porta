@@ -173,15 +173,27 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private boolean microphoneEnabled() {
         return PreferenceConfiguration.microphoneEnabled(this, getIntent().getStringExtra(EXTRA_PC_UUID));
     }
+    private boolean capturePermissionGranted(String permission) {
+        return Build.VERSION.SDK_INT < 23 || checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+    private void initializeCaptureChoices() {
+        microphoneMuted = getIntent().getBooleanExtra("phoneMicrophoneMuted", false);
+        cameraState = new com.limelight.binding.video.CameraState(
+                getIntent().getBooleanExtra("phoneCameraRequested", PreferenceConfiguration.cameraEnabled(this)),
+                getIntent().getStringExtra("phoneCameraUnavailable"));
+        // Snapshot this stream's choices so rotation doesn't re-read changed defaults.
+        getIntent().putExtra("phoneCameraRequested", cameraState.requested());
+    }
     private void refreshMicrophone() {
         if (phoneMicrophone == null) return;
         boolean enabled = connected && microphoneSupported && microphoneEnabled();
-        if (keyboardOverlay != null) keyboardOverlay.setMicrophoneControl(enabled, microphoneMuted, this::toggleMicrophone);
+        if (keyboardOverlay != null) keyboardOverlay.setMicrophoneControl(enabled,
+                microphoneMuted || !capturePermissionGranted(android.Manifest.permission.RECORD_AUDIO), this::toggleMicrophone);
         if (!enabled || !microphoneForeground || microphoneMuted || rotationRestart || stopped ||
                 (Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode())) {
             stopMicrophone(); return;
         }
-        if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+        if (!capturePermissionGranted(android.Manifest.permission.RECORD_AUDIO)) {
             if (!microphonePermissionAsked && !cameraPermissionPending) {
                 microphonePermissionAsked = true;
                 microphonePermissionPending = true;
@@ -199,6 +211,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (connected && microphoneSupported) conn.sendMicrophoneFrame(null, 0);
     }
     private void toggleMicrophone() {
+        // In-stream controls are temporary; Settings and the host choice own saved defaults.
         microphoneMuted = !microphoneMuted;
         getIntent().putExtra("phoneMicrophoneMuted", microphoneMuted);
         microphonePermissionAsked = false;
@@ -217,10 +230,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
     private void refreshCamera() {
         if (phoneCamera == null) return;
-        if (keyboardOverlay != null) keyboardOverlay.setCameraControl(connected && cameraSupported, cameraState.requested(), this::toggleCamera);
+        if (keyboardOverlay != null) keyboardOverlay.setCameraControl(connected && cameraSupported,
+                cameraState.requested() && capturePermissionGranted(android.Manifest.permission.CAMERA),
+                cameraUnavailableMessage(), this::toggleCamera);
         if (!cameraState.shouldCapture(connected, cameraSupported, microphoneForeground, stopped, rotationRestart,
                 Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode())) { stopCamera(); return; }
-        if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+        if (!capturePermissionGranted(android.Manifest.permission.CAMERA)) {
             if (!cameraPermissionPending && !microphonePermissionPending) {
                 cameraPermissionPending = true; suppressPipRefCount++; updatePipAutoEnter();
                 MicrophonePermissionActivity.requestPermission(this, android.Manifest.permission.CAMERA);
@@ -236,8 +251,19 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (connected && cameraSupported) conn.sendCameraFrame(null, false, 0, 0);
     }
     private void toggleCamera() {
+        // Match microphone: change only this stream, including its rotation recreations.
         cameraState.toggle(); getIntent().putExtra("phoneCameraRequested", cameraState.requested());
+        getIntent().removeExtra("phoneCameraUnavailable");
         refreshCamera();
+    }
+    private int cameraUnavailableMessage() {
+        switch (cameraState.unavailable()) {
+            case FRONT_CAMERA: return R.string.phone_camera_no_front;
+            case BACK_CAMERA: return R.string.phone_camera_no_back;
+            case MODE_720P: return R.string.phone_camera_no_720p;
+            case CAPTURE_FAILED: return R.string.phone_camera_failed;
+            default: return 0;
+        }
     }
     private boolean keyboardBackDown;
     private long lastAbsTouchUpTime = 0;
@@ -639,7 +665,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             virtualController.show();
         }
 
-        microphoneMuted = getIntent().getBooleanExtra("phoneMicrophoneMuted", false);
+        initializeCaptureChoices();
         phoneMicrophone = new com.limelight.binding.audio.PhoneMicrophone(conn::sendMicrophoneFrame, error -> runOnUiThread(() -> {
             LimeLog.warning("Phone microphone: " + error.getClass().getSimpleName());
             microphoneMuted = true;
@@ -647,12 +673,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             Toast.makeText(this, R.string.phone_microphone_failed, Toast.LENGTH_LONG).show();
             refreshMicrophone();
         }));
-        cameraState = new com.limelight.binding.video.CameraState(getIntent().getBooleanExtra("phoneCameraRequested", false));
         phoneCamera = new com.limelight.binding.video.PhoneCamera(this, conn::sendCameraFrame, this::cameraDisplayDegrees,
-                error -> runOnUiThread(() -> {
-                    LimeLog.warning("Phone camera: " + error.getClass().getSimpleName());
-                    cameraState.off(); getIntent().putExtra("phoneCameraRequested", false);
-                    Toast.makeText(this, R.string.phone_camera_failed, Toast.LENGTH_LONG).show(); refreshCamera();
+                (reason, error) -> runOnUiThread(() -> {
+                    LimeLog.warning("Phone camera: " + reason + (error == null ? "" : " " + error.getClass().getSimpleName()));
+                    cameraState.unavailable(reason); getIntent().putExtra("phoneCameraRequested", false);
+                    getIntent().putExtra("phoneCameraUnavailable", reason.name());
+                    Toast.makeText(this, cameraUnavailableMessage(), Toast.LENGTH_LONG).show(); refreshCamera();
                 }));
         keyboardOverlay = new KeyboardOverlay(this, streamView, conn, this::sendVirtualKey);
         conn.setInputObserver(new NvConnection.InputObserver() {

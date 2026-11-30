@@ -18,6 +18,7 @@ import com.google.android.material.button.MaterialButton;
 import com.limelight.PcView;
 import com.limelight.R;
 import com.limelight.nvstream.http.ComputerDetails;
+import com.limelight.preferences.PreferenceConfiguration;
 
 public class ConnectSheet extends BottomSheetDialogFragment {
     private boolean camera;
@@ -145,7 +146,8 @@ public class ConnectSheet extends BottomSheetDialogFragment {
                     });
         }
         updateTile(mic, home.microphoneEnabled(c.uuid), false);
-        updateTile(cam, false, true);
+        camera = PreferenceConfiguration.cameraEnabled(home);
+        updateTile(cam, camera, true);
         mic.setOnClickListener(v -> home.toggleMicrophone(c.uuid, mic));
         cam.setOnClickListener(
                 v -> {

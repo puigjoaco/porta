@@ -62,13 +62,16 @@ public final class KeyboardOverlay {
     private final List<Runnable> longPressCallbacks = new ArrayList<>();
     private Runnable cameraToggle;
     private boolean cameraAvailable, cameraOn;
+    private int cameraUnavailableMessage;
     private Button cameraButton;
-    public void setCameraControl(boolean available, boolean on, Runnable toggle) {
+    public void setCameraControl(boolean available, boolean on, int unavailableMessage, Runnable toggle) {
         cameraAvailable = available; cameraOn = on; cameraToggle = toggle;
+        cameraUnavailableMessage = unavailableMessage;
         if (cameraButton != null) {
             cameraButton.setVisibility(available ? View.VISIBLE : View.INVISIBLE);
-            cameraButton.setText(activity.getString(R.string.phone_camera));
-            cameraButton.setContentDescription(activity.getString(on ? R.string.phone_camera_off : R.string.phone_camera_on));
+            cameraButton.setText(activity.getString(unavailableMessage == 0 ? R.string.phone_camera : R.string.phone_camera_unavailable));
+            cameraButton.setContentDescription(activity.getString(unavailableMessage == 0 ?
+                    (on ? R.string.phone_camera_off : R.string.phone_camera_on) : unavailableMessage));
             cameraButton.setSelected(on); cameraButton.setTextColor(on ? ACCENT : 0xFFFFFFFF);
         }
     }
@@ -375,9 +378,10 @@ public final class KeyboardOverlay {
         });
         setMicrophoneControl(microphoneAvailable, microphoneMuted, microphoneToggle);
         cameraButton = control(activity.getString(R.string.phone_camera), R.string.phone_camera_on, () -> {
+            if (cameraUnavailableMessage != 0) android.widget.Toast.makeText(activity, cameraUnavailableMessage, android.widget.Toast.LENGTH_LONG).show();
             if (cameraToggle != null) cameraToggle.run();
         });
-        setCameraControl(cameraAvailable, cameraOn, cameraToggle);
+        setCameraControl(cameraAvailable, cameraOn, cameraUnavailableMessage, cameraToggle);
         for (int r = 0; r < rows.length; r++) {
             LinearLayout row = new LinearLayout(activity);
             panel.addView(row, new LinearLayout.LayoutParams(-1, 0, 1));
