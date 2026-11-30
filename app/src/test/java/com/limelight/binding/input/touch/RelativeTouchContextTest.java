@@ -54,7 +54,7 @@ public class RelativeTouchContextTest {
         for (int[] size : new int[][] {{1440, 3120}, {3120, 1440}, {1080, 2400}, {1920, 1080}}) {
             RelativeTouchContext context = context(size[0], size[1], true);
             context.touchMoveEvent(500, 500, 1100);
-            verify(connection).sendMouseMoveAsMousePosition((short)100, (short)100,
+            verify(connection).sendTouchAsMouseMove((short)100, (short)100,
                     (short)size[0], (short)size[1]);
             verifyNoMoreInteractions(connection);
             reset(connection);
@@ -67,12 +67,12 @@ public class RelativeTouchContextTest {
         for (int i = 1; i <= 10; i++) {
             context.touchMoveEvent(500 + i, 500 + i, 1010 + i);
         }
-        verify(connection, times(10)).sendMouseMoveAsMousePosition((short)1, (short)1,
+        verify(connection, times(10)).sendTouchAsMouseMove((short)1, (short)1,
                 (short)1440, (short)3120);
         context.touchMoveEvent(500, 500, 1100);
-        verify(connection).sendMouseMoveAsMousePosition((short)100, (short)100,
+        verify(connection).sendTouchAsMouseMove((short)100, (short)100,
                 (short)1440, (short)3120);
-        verify(connection).sendMouseMoveAsMousePosition((short)-10, (short)-10,
+        verify(connection).sendTouchAsMouseMove((short)-10, (short)-10,
                 (short)1440, (short)3120);
         verifyNoMoreInteractions(connection);
     }
@@ -83,8 +83,8 @@ public class RelativeTouchContextTest {
         context.touchUpEvent(500, 500, 1200);
         context.touchDownEvent(900, 1500, 1300, true);
         context.touchMoveEvent(930, 1530, 1310);
-        verify(connection).sendMouseMoveAsMousePosition((short)100, (short)100, (short)1440, (short)3120);
-        verify(connection).sendMouseMoveAsMousePosition((short)30, (short)30, (short)1440, (short)3120);
+        verify(connection).sendTouchAsMouseMove((short)100, (short)100, (short)1440, (short)3120);
+        verify(connection).sendTouchAsMouseMove((short)30, (short)30, (short)1440, (short)3120);
         verifyNoMoreInteractions(connection);
     }
 
@@ -125,7 +125,7 @@ public class RelativeTouchContextTest {
         clearInvocations(connection);
         Runnable frame = frame();
         frame.run();
-        verify(connection).sendMouseMoveAsMousePosition((short)39, (short)0, (short)1440, (short)3120);
+        verify(connection).sendTouchAsMouseMove((short)39, (short)0, (short)1440, (short)3120);
         context.setPointerCount(1);
         context.touchDownEvent(900, 900, 1100, true);
         clearInvocations(connection);
@@ -242,7 +242,7 @@ public class RelativeTouchContextTest {
         org.mockito.InOrder order = inOrder(connection);
         order.verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_RIGHT);
         order.verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_RIGHT);
-        order.verify(connection, times(2)).sendMouseMoveAsMousePosition((short)50, (short)0, (short)1440, (short)3120);
+        order.verify(connection, times(2)).sendTouchAsMouseMove((short)50, (short)0, (short)1440, (short)3120);
         verify(handlers.constructed().get(1)).removeCallbacks(release.getValue());
         secondary.cancelTouch();
         verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_RIGHT);

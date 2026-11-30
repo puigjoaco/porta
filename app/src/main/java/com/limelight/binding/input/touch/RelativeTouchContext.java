@@ -53,7 +53,7 @@ public class RelativeTouchContext implements TouchContext {
             momentumRemainderX -= x;
             momentumRemainderY -= y;
             if (x != 0 || y != 0) {
-                conn.sendMouseMoveAsMousePosition((short) x, (short) y,
+                conn.sendTouchAsMouseMove((short) x, (short) y,
                         (short) targetView.getWidth(), (short) targetView.getHeight());
             }
             if (momentum.isActive()) {
@@ -352,7 +352,7 @@ public class RelativeTouchContext implements TouchContext {
                     }
                 } else {
                     if (prefConfig.absoluteMouseMode) {
-                        conn.sendMouseMoveAsMousePosition(
+                        conn.sendTouchAsMouseMove(
                                 (short) deltaX,
                                 (short) deltaY,
                                 (short) targetView.getWidth(),
