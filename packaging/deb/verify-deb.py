@@ -60,7 +60,7 @@ def main():
     assert output('dpkg-deb', '-f', package, 'Architecture').strip() == 'amd64'
     depends = output('dpkg-deb', '-f', package, 'Depends').strip()
     assert not re.search(r'nvidia|cuda|nvenc', depends, re.I), depends
-    assert output('dpkg-deb', '-f', package, 'Recommends').strip() == 'scrcpy (>= 3.3)'
+    assert output('dpkg-deb', '-f', package, 'Recommends').strip() == 'scrcpy (>= 3.3), intel-media-va-driver-non-free'
     assert output('dpkg-deb', '-f', package, 'Suggests').strip() == 'adb'
     desktops = list(extracted.glob('usr/share/applications/*.desktop'))
     assert [p.name for p in desktops] == ['app.porta.desktop'], desktops

@@ -6,7 +6,7 @@ Priority: optional
 Maintainer: Porta contributors <porta@users.noreply.github.com>
 Homepage: https://github.com/puigjoaco/porta
 Depends: @DEPENDS@
-Recommends: scrcpy (>= 3.3)
+Recommends: scrcpy (>= 3.3), intel-media-va-driver-non-free
 Suggests: adb
 Installed-Size: @SIZE@
 Description: remote desktop client and optional Plasma host

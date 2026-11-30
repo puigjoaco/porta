@@ -146,7 +146,9 @@ def main():
     sha = git(REPO, 'rev-parse', 'HEAD')
     epoch = int(git(REPO, 'show', '-s', '--format=%ct', 'HEAD'))
     date = run('date', '-u', f'--date=@{epoch}', '+%Y%m%d', capture=True)
-    version = f'0.1.0~git{date}.{sha[:9]}'
+    # The commit count keeps versions ordered; a hash alone can sort backwards.
+    count = git(REPO, 'rev-list', '--count', 'HEAD')
+    version = f'0.1.0~git{date}.{count}.g{sha[:9]}'
     os.environ['SOURCE_DATE_EPOCH'] = str(epoch)
     build.mkdir(parents=True, exist_ok=True)
     # Prevent two builders from changing a shared stage/configuration at once.

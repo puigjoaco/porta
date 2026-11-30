@@ -3,8 +3,9 @@
 This builder produces one `porta` package for Ubuntu 26.04 amd64 with Plasma 6:
 the `/usr/bin/porta` desktop client, its single launcher, and the optional
 `porta-host` system host. Installation leaves hosting off. `scrcpy (>= 3.3)`
-is recommended for Android control; `adb` is suggested. Both remain external
-distribution packages.
+is recommended for Android control, and `intel-media-va-driver-non-free` for
+HEVC encoding on Intel GPUs (Ubuntu's free Intel driver encodes H.264 only);
+`adb` is suggested. All remain external distribution packages.
 
 ## Build without installing
 
