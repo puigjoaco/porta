@@ -131,6 +131,10 @@ public class MoonBridge {
     public static native boolean supportsCamera();
     public static native int sendCameraChunk(byte[] packet);
     public static native boolean supportsMicrophone();
+    public static native int getMicrophoneProtocolVersion();
+    public static native long createMicrophoneEncoder(int version);
+    public static native byte[] encodeMicrophone(long encoder, short[] pcm);
+    public static native void destroyMicrophoneEncoder(long encoder);
     public static native int sendMicrophoneFrame(byte[] opus, int sequence, long timestampSamples);
 
     private static AudioRenderer audioRenderer;

@@ -1,6 +1,8 @@
 #include <Limelight.h>
 
 #include <jni.h>
+#include <opus.h>
+#include <stdint.h>
 #include <android/log.h>
 
 #include <arpa/inet.h>
@@ -276,6 +278,47 @@ Java_com_limelight_nvstream_jni_MoonBridge_guessControllerHasShareButton(JNIEnv 
 JNIEXPORT jboolean JNICALL
 Java_com_limelight_nvstream_jni_MoonBridge_supportsMicrophone(JNIEnv *env, jclass clazz) {
     return LiSupportsMicrophone();
+}
+
+// Encoder handles belong exclusively to PhoneMicrophone's joined capture worker.
+JNIEXPORT jint JNICALL
+Java_com_limelight_nvstream_jni_MoonBridge_getMicrophoneProtocolVersion(JNIEnv *env, jclass clazz) {
+    return LiGetMicrophoneProtocolVersion();
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_limelight_nvstream_jni_MoonBridge_createMicrophoneEncoder(JNIEnv *env, jclass clazz, jint version) {
+    if (version != 1 && version != 2) return 0;
+    int error;
+    OpusEncoder* encoder = opus_encoder_create(48000, 1,
+            version == 2 ? OPUS_APPLICATION_RESTRICTED_LOWDELAY : OPUS_APPLICATION_VOIP, &error);
+    if (!encoder) return 0;
+    if (opus_encoder_ctl(encoder, OPUS_SET_BITRATE(version == 2 ? 48000 : 40000)) != OPUS_OK) {
+        opus_encoder_destroy(encoder);
+        return 0;
+    }
+    return (jlong)(intptr_t)encoder;
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_limelight_nvstream_jni_MoonBridge_encodeMicrophone(JNIEnv *env, jclass clazz, jlong handle, jshortArray pcm) {
+    if (!handle || !pcm) return NULL;
+    jsize count = (*env)->GetArrayLength(env, pcm);
+    if (count != 240 && count != 960) return NULL;
+    opus_int16 samples[960];
+    unsigned char packet[1024];
+    (*env)->GetShortArrayRegion(env, pcm, 0, count, samples);
+    if ((*env)->ExceptionCheck(env)) return NULL;
+    int length = opus_encode((OpusEncoder*)(intptr_t)handle, samples, count, packet, sizeof(packet));
+    if (length <= 0) return NULL;
+    jbyteArray output = (*env)->NewByteArray(env, length);
+    if (output) (*env)->SetByteArrayRegion(env, output, 0, length, (const jbyte*)packet);
+    return output;
+}
+
+JNIEXPORT void JNICALL
+Java_com_limelight_nvstream_jni_MoonBridge_destroyMicrophoneEncoder(JNIEnv *env, jclass clazz, jlong handle) {
+    if (handle) opus_encoder_destroy((OpusEncoder*)(intptr_t)handle);
 }
 
 JNIEXPORT jint JNICALL

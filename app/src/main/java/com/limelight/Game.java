@@ -666,7 +666,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
 
         initializeCaptureChoices();
-        phoneMicrophone = new com.limelight.binding.audio.PhoneMicrophone(conn::sendMicrophoneFrame, error -> runOnUiThread(() -> {
+        phoneMicrophone = new com.limelight.binding.audio.PhoneMicrophone(conn::getMicrophoneProtocolVersion, conn::sendMicrophoneFrame, error -> runOnUiThread(() -> {
             LimeLog.warning("Phone microphone: " + error.getClass().getSimpleName());
             microphoneMuted = true;
             getIntent().putExtra("phoneMicrophoneMuted", true);
