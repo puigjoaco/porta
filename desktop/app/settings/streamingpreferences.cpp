@@ -66,6 +66,7 @@
 #define SER_AUTOFPS "autofps"
 #define SER_DESKTOPGESTURES "desktopgestures"
 #define SER_STARTUPHOST "startuphost"
+#define SER_STARTUPHOST_OPT_IN "startuphostOptIn"
 #define SER_HASPAIRED "haspaired"
 #define SER_HINTSHOWNCOUNT "gesturehintshown"
 #define SER_GESTUREROUNDTRIP "gestureroundtrip"
@@ -206,6 +207,14 @@ void StreamingPreferences::reload()
     language = static_cast<Language>(settings.value(SER_LANGUAGE,
                                                     static_cast<int>(Language::LANG_AUTO)).toInt());
     desktopGestures = settings.value(SER_DESKTOPGESTURES, true).toBool();
+    // Older Porta builds saved a startup host without explicit consent. Migrate
+    // before exposing it to QML, even when the user never opens Settings/saves.
+    // The versioned marker also records a deliberate choice to leave it off.
+    if (settings.value(SER_STARTUPHOST_OPT_IN, 0).toInt() < 1) {
+        settings.remove(SER_STARTUPHOST);
+        settings.setValue(SER_STARTUPHOST_OPT_IN, 1);
+        settings.sync();
+    }
     startupHost = settings.value(SER_STARTUPHOST, QString()).toString();
     hasPaired = settings.value(SER_HASPAIRED, false).toBool();
     if (!hasPaired) {
@@ -425,6 +434,7 @@ void StreamingPreferences::save()
     settings.setValue(SER_AUTOFPS, autoFps);
     settings.setValue(SER_DESKTOPGESTURES, desktopGestures);
     settings.setValue(SER_STARTUPHOST, startupHost);
+    settings.setValue(SER_STARTUPHOST_OPT_IN, qMax(1, settings.value(SER_STARTUPHOST_OPT_IN, 0).toInt()));
     settings.setValue(SER_HASPAIRED, hasPaired);
 }
 

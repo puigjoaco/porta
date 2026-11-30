@@ -69,6 +69,7 @@ private:
     bool m_Closing = false;
     QTimer m_Timer;
     bool m_RefreshPending = false;
+    std::shared_ptr<std::atomic_bool> m_Stopping = std::make_shared<std::atomic_bool>(false);
     QProcess m_Process;
     std::shared_ptr<OutgoingRoleLease> m_Role;
 };
