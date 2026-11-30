@@ -13,6 +13,8 @@ import subprocess
 import sys
 import tarfile
 
+SUNSHINE_ICON = '/usr/share/icons/hicolor/scalable/apps/dev.lizardbyte.app.Sunshine.svg'
+
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -228,6 +230,9 @@ def main():
         copy_file(rebuilt_svt, bundled_svt)
     run('cmake', '--build', host, '--parallel', args.jobs, env=env)
     run('cmake', '--install', host, env=dict(env, DESTDIR=str(stage)))
+    # Only the disabled tray and the omitted Sunshine launchers use this icon,
+    # and shipping it conflicts with an installed upstream sunshine package.
+    (stage / SUNSHINE_ICON.lstrip('/')).unlink()
     # Preserve the asset lookup path, with architecture-dependent code in
     # libexec rather than usr/share (Debian Policy 10.2).
     helper = stage / 'usr/share/porta/host/sunshine-kwin-output'

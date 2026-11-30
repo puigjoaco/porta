@@ -12,6 +12,9 @@ import subprocess
 import tarfile
 
 
+SUNSHINE_ICON = '/usr/share/icons/hicolor/scalable/apps/dev.lizardbyte.app.Sunshine.svg'
+
+
 def output(*args):
     return subprocess.check_output(list(map(str, args)), text=True, stderr=subprocess.STDOUT)
 
@@ -66,6 +69,9 @@ def main():
     manifest = args.build_dir / 'cmake-build-host/install_manifest.txt'
     installed = manifest.read_text().splitlines()
     for path in installed:
+        if path == SUNSHINE_ICON:
+            assert not (extracted / path.lstrip('/')).exists(), path
+            continue
         assert (extracted / path.lstrip('/')).is_file(), path
     for path in ('usr/bin/porta', 'usr/bin/porta-host', 'usr/bin/porta-hostctl',
                  'usr/libexec/porta/porta-host-launch', 'usr/libexec/porta/porta-host-admin',
@@ -79,7 +85,7 @@ def main():
     reference_missing = []
     if args.reference_manifest:
         reference_missing = [p for p in args.reference_manifest.read_text().splitlines()
-                             if not (extracted / p.lstrip('/')).is_file()]
+                             if p != SUNSHINE_ICON and not (extracted / p.lstrip('/')).is_file()]
         # Reused historical build directories contained obsolete hashed bundles.
         # Everything else in the reference is a required fixed package path.
         assert all(re.match(r'/usr/share/porta/host/web/assets/[^/]+-[\w-]+\.(js|css)$', p)
