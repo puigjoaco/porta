@@ -24,8 +24,40 @@ int main(int argc, char** argv)
     settings.setValue("height", 2572);
     settings.setValue("fps", 999);
     settings.setValue("defaultver", 2);
+    settings.setValue("startuphost", "legacy-host");
     settings.sync();
     auto prefs = StreamingPreferences::get();
+    assert(prefs->startupHost.isEmpty());
+    settings.sync();
+    assert(!settings.contains("startuphost"));
+    assert(settings.value("startuphostOptIn").toInt() == 1);
+    // Migration is durable without a preferences save and runs only once.
+    prefs->reload();
+    assert(prefs->startupHost.isEmpty());
+    prefs->startupHost = "chosen-host";
+    prefs->save(); prefs->reload(); settings.sync();
+    assert(prefs->startupHost == "chosen-host");
+    assert(settings.value("startuphostOptIn").toInt() == 1);
+    prefs->startupHost.clear();
+    prefs->save(); prefs->reload();
+    assert(prefs->startupHost.isEmpty());
+    // A future marker must not be treated as legacy or downgraded on save.
+    settings.setValue("startuphostOptIn", 2);
+    settings.setValue("startuphost", "future-host");
+    settings.sync(); prefs->reload();
+    assert(prefs->startupHost == "future-host");
+    prefs->save(); settings.sync();
+    assert(settings.value("startuphostOptIn").toInt() == 2);
+    settings.setValue("startuphostOptIn", 0);
+    settings.sync(); prefs->reload(); settings.sync();
+    assert(prefs->startupHost.isEmpty());
+    assert(!settings.contains("startuphost"));
+    assert(settings.value("startuphostOptIn").toInt() == 1);
+    settings.remove("startuphostOptIn");
+    settings.remove("startuphost");
+    settings.sync(); prefs->reload(); settings.sync();
+    assert(prefs->startupHost.isEmpty()); // A new installation remains off.
+    assert(settings.value("startuphostOptIn").toInt() == 1);
     assert(prefs->microphone && prefs->camera);
     prefs->microphone = false;
     prefs->camera = false;

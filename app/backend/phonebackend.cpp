@@ -1,6 +1,7 @@
 #include "phonebackend.h"
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QJsonObject>
 #include <QProcess>
@@ -150,7 +151,7 @@ bool compatibleAdbProtocol(const QByteArray& clientVersion, const QByteArray& re
     return true;
 }
 
-Discovery discover(const QString& configured)
+Discovery discover(const QString& configured, const std::shared_ptr<std::atomic_bool>& cancelled)
 {
     Discovery result;
     const auto environment = QProcessEnvironment::systemEnvironment();
@@ -159,7 +160,15 @@ Discovery discover(const QString& configured)
     QProcess process;
     process.setProcessEnvironment(environment);
     process.start(result.adb, {"devices", "-l"});
-    if (!process.waitForFinished(5000)) {
+    // Discovery is background work, not a reason to retain a closed client.
+    // Short waits let shutdown cancel even a wedged adb process.
+    QElapsedTimer elapsed;
+    elapsed.start();
+    while (process.state() != QProcess::NotRunning && elapsed.elapsed() < 5000 &&
+           !(cancelled && cancelled->load())) {
+        process.waitForFinished(50);
+    }
+    if (process.state() != QProcess::NotRunning) {
         process.kill(); process.waitForFinished(1000);
         result.error = QStringLiteral("adb device discovery timed out.");
     }

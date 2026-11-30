@@ -4,6 +4,8 @@
 #include <QProcessEnvironment>
 #include <QStringList>
 #include <QVector>
+#include <atomic>
+#include <memory>
 
 namespace PhoneBackend {
 struct Device {
@@ -29,5 +31,5 @@ struct Discovery {
     QString adb;
     QString error;
 };
-Discovery discover(const QString& configured);
+Discovery discover(const QString& configured, const std::shared_ptr<std::atomic_bool>& cancelled = {});
 }

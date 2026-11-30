@@ -1,12 +1,19 @@
 #include "phonemanager.h"
 
 #include <QSettings>
+#include <QCoreApplication>
 #include <QDir>
 #include <QStandardPaths>
 #include <QtConcurrent/QtConcurrentRun>
 
 PhoneManager::PhoneManager(QObject* parent) : QAbstractListModel(parent)
 {
+    connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
+        m_Stopping->store(true);
+        m_RefreshPending = false;
+        stopDiscovery();
+        close();
+    });
     m_OpenDeadline.setSingleShot(true);
     m_CloseDeadline.setSingleShot(true);
     connect(&m_OpenDeadline, &QTimer::timeout, this, [this] {
@@ -107,6 +114,7 @@ PhoneManager::PhoneManager(QObject* parent) : QAbstractListModel(parent)
 PhoneManager::~PhoneManager()
 {
     stopDiscovery();
+    m_Stopping->store(true);
     close();
     m_Watcher.waitForFinished();
     m_LaunchWatcher.waitForFinished();
@@ -157,9 +165,10 @@ void PhoneManager::setError(const QString& error)
 
 void PhoneManager::refresh()
 {
+    if (m_Stopping->load()) return;
     if (m_Watcher.isRunning()) { m_RefreshPending = true; return; }
     const auto configured = adbPath();
-    m_Watcher.setFuture(QtConcurrent::run([configured] { return PhoneBackend::discover(configured); }));
+    m_Watcher.setFuture(QtConcurrent::run([configured, stopping = m_Stopping] { return PhoneBackend::discover(configured, stopping); }));
     emit discoveringChanged();
 }
 

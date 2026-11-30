@@ -12,9 +12,11 @@ import SystemProperties 1.0
 import SdlGamepadKeyNavigation 1.0
 import PortaTheme 1.0
 import HostController 1.0
+import PhoneManager 1.0
 
 ApplicationWindow {
     property bool pollingActive: false
+    property bool quitAfterPhoneStream: false
     readonly property var hostController: HostController
     property var portalOrigin: ({x:width/2-96,y:height/2-180,width:192,height:254})
 
@@ -161,10 +163,33 @@ ApplicationWindow {
 
     // Closing the window while pairing or connecting cancels first.
     onClosing: (close) => {
+        // The SDL window owns an established stream's lifecycle.
+        if (stackView.currentItem && stackView.currentItem.streamStarted && stackView.currentItem.sessionRunning) {
+            close.accepted = false
+            window.hide()
+            return
+        }
         if (stackView.currentItem && stackView.currentItem.cancelAndQuit) {
             if (stackView.currentItem.cancelAndQuit()) {
                 close.accepted = false
+                return
             }
+        }
+        if (PhoneManager.activeSerial !== "") {
+            quitAfterPhoneStream = true
+            close.accepted = false
+            window.hide()
+            return
+        }
+        // Closing the application window must quit even when an auxiliary or
+        // native dialog prevents Qt from emitting lastWindowClosed.
+        Qt.quit()
+    }
+
+    Connections {
+        target: PhoneManager
+        function onActiveChanged() {
+            if (window.quitAfterPhoneStream && PhoneManager.activeSerial === "") Qt.quit()
         }
     }
 
