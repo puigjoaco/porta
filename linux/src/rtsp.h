@@ -18,6 +18,7 @@ namespace rtsp_stream {
    * @brief RTSP launch session state shared with stream setup.
    */
   struct launch_session_t {
+    std::atomic_bool revoked {false};  ///< Revocation also applies to sockets retaining this launch.
     uint32_t id;  ///< RTSP launch-session identifier assigned before stream startup.
 
     crypto::aes_t gcm_key;  ///< AES-GCM key negotiated for encrypted RTSP messages.

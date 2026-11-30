@@ -9,6 +9,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -28,6 +29,20 @@
  * @brief Contains all the functions and variables related to the nvhttp (GameStream) server.
  */
 namespace nvhttp {
+  /**
+   * @brief Run stream insertion/start only while the certificate remains authorized.
+   * @param cert Paired client certificate.
+   * @param start Callback executed while authorization changes are excluded.
+   * @return Whether the certificate was authorized and the callback ran.
+   */
+  bool start_authorized_stream(std::string_view cert, const std::function<void()> &start);
+  /**
+   * @brief Remove a local-control client and serialize last-client cleanup against launches.
+   * @param uuid Client record identifier.
+   * @param cleanup Called exactly once when removal leaves no linked clients.
+   * @return Whether a client was removed.
+   */
+  bool remove_client_and_cleanup(std::string_view uuid, const std::function<void()> &cleanup);
 
   /**
    * @brief The protocol version.
@@ -410,6 +425,23 @@ namespace nvhttp {
      * @return `true` when the exact certificate belongs to one enabled paired client.
      */
     bool authorize_client_certificate(std::string_view cert);
+
+    /**
+     * @brief Create an isolated loopback TLS server using the production launch/resume handlers.
+     * @param cert_file Test server certificate path.
+     * @param key_file Test server private-key path.
+     * @return Unstarted server bound to loopback and an ephemeral port on start.
+     */
+    std::shared_ptr<SimpleWeb::ServerBase<SunshineHTTPS>> session_control_server(const std::string &cert_file, const std::string &key_file);
+
+    /**
+     * @brief Exercise the production launch/resume authorization gate under its control lock.
+     * @param cert Certificate retained by an already authenticated connection.
+     * @param tree Session-control response to populate on rejection.
+     * @param field Session result field (gamesession or resume).
+     * @return Whether launch/resume side effects may proceed.
+     */
+    bool authorize_session_request(std::string_view cert, boost::property_tree::ptree &tree, const char *field);
 
     /**
      * @brief Complete and remove a pairing session without running the protocol phases.

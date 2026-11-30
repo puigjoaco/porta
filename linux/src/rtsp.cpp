@@ -29,6 +29,7 @@ extern "C" {
 #include "logging.h"
 #include "microphone.h"
 #include "network.h"
+#include "nvhttp.h"
 #include "rtsp.h"
 #include "stream.h"
 #include "sync.h"
@@ -598,18 +599,24 @@ namespace rtsp_stream {
      * @param launch_session Streaming session information.
      */
     void session_raise(std::shared_ptr<launch_session_t> launch_session) {
+      std::lock_guard lock {_launch_mutex};
       // If a launch event is still pending, don't overwrite it.
       if (launch_event.view(0s)) {
         return;
       }
 
       // Raise the new launch session to prepare for the RTSP handshake
+      std::erase_if(_launches, [](const auto &entry) {
+        return entry.expired();
+      });
+      _launches.push_back(launch_session);
       launch_event.raise(std::move(launch_session));
 
       // Arm the timer to expire this launch session if the client times out
       raised_timer.expires_after(config::stream.ping_timeout);
       raised_timer.async_wait([this](const boost::system::error_code &ec) {
         if (!ec) {
+          std::lock_guard lock {_launch_mutex};
           auto discarded = launch_event.pop(0s);
           if (discarded) {
             BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
@@ -623,6 +630,7 @@ namespace rtsp_stream {
      * @param launch_session_id The ID of the session to clear.
      */
     void session_clear(uint32_t launch_session_id) {
+      std::lock_guard lock {_launch_mutex};
       // We currently only support a single pending RTSP session,
       // so the ID should always match the one for that session.
       auto launch_session = launch_event.view(0s);
@@ -654,6 +662,8 @@ namespace rtsp_stream {
 #endif
 
     safe::event_t<std::shared_ptr<launch_session_t>> launch_event;  ///< Launch event.
+    std::mutex _launch_mutex;  ///< Protect pending-event replacement and retained launch revocation.
+    std::vector<std::weak_ptr<launch_session_t>> _launches;  ///< Launches retained by pending/in-progress RTSP sockets.
 
     /**
      * @brief Clear launch sessions.
@@ -710,6 +720,19 @@ namespace rtsp_stream {
      * @param cert Certificate identifying the sessions to stop.
      */
     void clear_by_cert(std::string_view cert) {
+      // Retained socket references see revocation even after the pending event is cleared.
+      {
+        std::lock_guard lock {_launch_mutex};
+        for (const auto &entry : _launches) {
+          if (const auto launch = entry.lock(); launch && launch->client_cert == cert) {
+            launch->revoked = true;
+          }
+        }
+        const auto pending = launch_event.view(0s);
+        if (pending && pending->client_cert == cert) {
+          launch_event.pop(0s);
+        }
+      }
       auto lg = _session_slots.lock();
       bool changed = false;
       for (auto i = _session_slots->begin(); i != _session_slots->end();) {
@@ -1400,20 +1423,32 @@ namespace rtsp_stream {
       return;
     }
 
-    auto stream_session = stream::session::alloc(config, session);
-    server->insert(stream_session);
+    std::shared_ptr<stream::session_t> stream_session;
+    int start_result = -1;
+    const auto authorized = nvhttp::start_authorized_stream(session.client_cert, [&] {
+      if (session.revoked) {
+        return;
+      }
+      stream_session = stream::session::alloc(config, session);
+      server->insert(stream_session);
+      start_result = stream::session::start(*stream_session, sock.remote_endpoint().address().to_string());
+#ifdef SUNSHINE_BUILD_PORTA
+      if (!start_result)
+        server->record_client(stream_session, session.client_name);
+#endif
+    });
+    if (!authorized || !stream_session) {
+      respond(sock, session, &option, 403, "Forbidden", req->sequenceNumber, {});
+      return;
+    }
 
-    if (stream::session::start(*stream_session, sock.remote_endpoint().address().to_string())) {
+    if (start_result) {
       BOOST_LOG(error) << "Failed to start a streaming session"sv;
 
       server->remove(stream_session);
       respond(sock, session, &option, 500, "Internal Server Error", req->sequenceNumber, {});
       return;
     }
-
-#ifdef SUNSHINE_BUILD_PORTA
-    server->record_client(stream_session, session.client_name);
-#endif
 
     respond(sock, session, &option, 200, "OK", req->sequenceNumber, {});
   }
