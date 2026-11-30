@@ -31,11 +31,16 @@ int main(int argc, char** argv)
         }
     });
     decode.join(); render.join();
+    stats.audio({});
+    stats.audio({{"device_buffer_ms", 10}, {"queue_target_ms", 20}, {"underruns", 3}});
     stats.networkRtt(3, 1);
     assert(stats.save("EGL", "VAAPI", 0, 0));
     assert(file.open(QIODevice::ReadOnly));
     const auto report = QJsonDocument::fromJson(file.readAll()).object();
     assert(report["network_rtt_ms"].toInt() == 3);
+    const auto audio = report["audio_devices"].toArray();
+    assert(audio.size() == 1 && audio[0].toObject()["underruns"].toInt() == 3);
+    assert(audio[0].toObject()["device_buffer_ms"].toInt() == 10);
     assert(report["received_frames"].toInt() == 1000);
     assert(report["rendered_frames"].toInt() == 500);
     assert(report["pacer_dropped_frames"].toInt() == 500);
@@ -48,5 +53,6 @@ int main(int argc, char** argv)
     assert(!(file.permissions() & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ReadOther | QFileDevice::WriteOther)));
     stats.reset();
     assert(stats.summary("EGL", "VAAPI", 0, 0)["received_frames"].toInt() == 0);
+    assert(stats.summary("EGL", "VAAPI", 0, 0)["audio_devices"].toArray().isEmpty());
     std::cout << "Session latency aggregation, concurrency, persistence and reset passed\n";
 }

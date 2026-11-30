@@ -63,6 +63,13 @@ public:
         m_Data.maxSubmitUs = qMax(m_Data.maxSubmitUs, submitUs);
     }
 
+    void audio(const QJsonObject& report)
+    {
+        if (report.isEmpty()) return;
+        QMutexLocker lock(&m_Lock);
+        m_Data.audioDevices.append(report);
+    }
+
     QJsonObject summary(const char* renderer, const char* backend, quint32 rttMs, quint32 rttVarianceMs)
     {
         QMutexLocker lock(&m_Lock);
@@ -73,6 +80,7 @@ public:
         QJsonArray depths;
         for (auto count : m_Data.queueDepth) depths.append(double(count));
         return {
+            {"audio_devices", m_Data.audioDevices},
             {"ended_utc", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)},
             {"renderer", QString::fromUtf8(renderer)}, {"backend", QString::fromUtf8(backend)},
             {"received_frames", double(m_Data.received)}, {"decoded_frames", double(m_Data.decoded)},
@@ -121,6 +129,7 @@ private:
         quint64 reassemblyUs = 0, decodeUs = 0, queueUs = 0, submitUs = 0;
         quint64 maxQueueUs = 0, maxSubmitUs = 0;
         quint64 queueDepth[4] = {};
+        QJsonArray audioDevices;
         quint32 rttMs = 0, rttVarianceMs = 0;
     } m_Data;
     QMutex m_Lock;
