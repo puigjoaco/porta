@@ -3384,7 +3384,7 @@ changes; hosts without this extension ignore the extra query parameter.
     <tr>
         <td rowspan="4">Choices</td>
         <td>auto</td>
-        <td>driver default quality</td>
+        <td>fastest advertised quality level for low latency; driver default if no quality range is available</td>
     </tr>
     <tr>
         <td>speed</td>
