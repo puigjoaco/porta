@@ -168,6 +168,8 @@ private:
         KeyComboTogglePointerRegionLock,
         KeyComboQuitAndExit,
         KeyComboToggleKeyboardGrab,
+        KeyComboToggleMicrophone,
+        KeyComboToggleCamera,
         KeyComboMax
     };
 

@@ -21,6 +21,8 @@ public:
     bool encodeRaw(const CameraRawFrame& frame, uint64_t timestamp, bool forceKey,
                    const CameraPacketizer::Sender& send);
     void stop(const CameraPacketizer::Sender& send);
+    uint32_t sequence() const { return m_Packetizer.sequence(); }
+    void setSequence(uint32_t sequence) { m_Packetizer.setSequence(sequence); }
 
 private:
     AVCodecContext* m_Encoder = nullptr;

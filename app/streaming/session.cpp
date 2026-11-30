@@ -36,6 +36,8 @@
 #define SDL_CODE_GAMECONTROLLER_SET_ADAPTIVE_TRIGGERS 105
 #define SDL_CODE_PORTA_GESTURE_HINT_TICK 110
 #define SDL_CODE_PORTA_GESTURE_APPLIED 120
+#define SDL_CODE_PORTA_CAPTURE_STATE 121
+#define SDL_CODE_PORTA_CONNECTION_STATE 122
 #ifdef Q_OS_LINUX
 static_assert(DesktopGestures::kGestureAppliedEventCode == SDL_CODE_PORTA_GESTURE_APPLIED,
               "Gesture event code must match the session's event switch");
@@ -231,26 +233,97 @@ void Session::clConnectionStatusUpdate(int connectionStatus)
         return;
     }
 
-    // Porta: a small chip at the top instead of the upstream red text.
-    switch (connectionStatus)
-    {
-    case CONN_STATUS_POOR:
-        s_ActiveSession->m_SlowConnectionChipVisible = true;
-        s_ActiveSession->renderSlowConnectionChip();
-        break;
-    case CONN_STATUS_OKAY:
-        s_ActiveSession->m_SlowConnectionChipVisible = false;
-        s_ActiveSession->m_OverlayManager.updateOverlayImage(Overlay::OverlayNotice, QImage());
-        break;
-    }
+    SDL_Event event = {};
+    event.type = SDL_USEREVENT;
+    event.user.code = SDL_CODE_PORTA_CONNECTION_STATE;
+    event.user.data1 = reinterpret_cast<void*>(uintptr_t(connectionStatus));
+    SDL_PushEvent(&event);
 }
 
 void Session::renderSlowConnectionChip()
 {
+    if (m_CaptureChipUntil != 0) { renderCaptureChip(); return; }
     m_OverlayManager.updateOverlayImage(Overlay::OverlayNotice,
                                         PortaOverlay::renderSlowConnectionChip(m_OverlayPixelWidth,
                                                                                m_OverlayScalePermille / 1000.0,
                                                                                tr("Slow connection")));
+}
+
+// Only small SDL messages cross from capture workers to the render/input loop.
+// Capture stop is requested here, never joined on the input or rendering path.
+static void postCaptureState(bool camera, int state)
+{
+    SDL_Event event = {};
+    event.type = SDL_USEREVENT;
+    event.user.code = SDL_CODE_PORTA_CAPTURE_STATE;
+    event.user.data1 = reinterpret_cast<void*>(uintptr_t(camera));
+    event.user.data2 = reinterpret_cast<void*>(uintptr_t(state));
+    SDL_PushEvent(&event);
+}
+
+void Session::captureStateChanged(bool camera, int state)
+{
+    (camera ? m_CameraState : m_MicrophoneState) = state;
+    if (state == CaptureStarting) (camera ? m_CameraEnabled : m_MicrophoneEnabled) = true;
+    if (state == CaptureUnavailable) (camera ? m_CameraEnabled : m_MicrophoneEnabled) = false;
+    m_CaptureChipUntil = SDL_GetTicks() + 5000;
+    renderCaptureChip();
+}
+
+void Session::renderCaptureChip()
+{
+    if (m_CaptureChipUntil == 0) {
+        if (m_SlowConnectionChipVisible) renderSlowConnectionChip();
+        else m_OverlayManager.updateOverlayImage(Overlay::OverlayNotice, QImage());
+        return;
+    }
+    auto stateText = [](int state) {
+        switch (state) {
+        case CaptureActive: return tr("On");
+        case CaptureStarting: return tr("Starting");
+        case CaptureUnavailable: return tr("Unavailable");
+        case CaptureUnsupported: return tr("Host unsupported");
+        case CaptureStopping: return tr("Stopping");
+        default: return tr("Off");
+        }
+    };
+    const QString text = tr("Mic: %1 · Camera: %2").arg(stateText(m_MicrophoneState), stateText(m_CameraState));
+    m_OverlayManager.updateOverlayImage(Overlay::OverlayNotice,
+        PortaOverlay::renderSlowConnectionChip(m_OverlayPixelWidth, m_OverlayScalePermille / 1000.0, text));
+}
+
+void Session::toggleMicrophone()
+{
+#ifdef Q_OS_LINUX
+    if (m_MicrophoneEnabled) {
+        m_MicrophoneEnabled = false;
+        m_Microphone.requestStop();
+        captureStateChanged(false, CaptureStopping);
+    }
+    else if (!LiSupportsMicrophone()) captureStateChanged(false, CaptureUnsupported);
+    else if (!m_Microphone.isRunning()) {
+        m_MicrophoneEnabled = true;
+        captureStateChanged(false, CaptureStarting);
+        m_Microphone.begin();
+    }
+#endif
+}
+
+void Session::toggleCamera()
+{
+#if defined(Q_OS_LINUX) && defined(HAVE_FFMPEG)
+    if (m_CameraEnabled) {
+        m_CameraEnabled = false;
+        m_Camera.requestStop();
+        captureStateChanged(true, CaptureStopping);
+    }
+    else if (!LiSupportsCamera()) captureStateChanged(true, CaptureUnsupported);
+    else if (!m_Camera.isRunning()) {
+        m_CameraEnabled = true;
+        captureStateChanged(true, CaptureStarting);
+        m_Camera.begin(m_Preferences->cameraDevice);
+    }
+#endif
 }
 
 void Session::updateOverlayGeometry()
@@ -268,6 +341,8 @@ void Session::updateOverlayGeometry()
 
     m_OverlayPixelWidth = pixelWidth;
     m_OverlayScalePermille = qRound(1000.0 * pixelWidth / logicalWidth);
+
+    if (m_CaptureChipUntil != 0) renderCaptureChip();
 
     // Re-render visible overlays for the new width.
     if (m_GestureHintState >= GHS_FADING_IN && m_GestureHintState <= GHS_FADING_OUT) {
@@ -1963,12 +2038,24 @@ bool Session::startConnectionAsync()
     }
 
 #ifdef Q_OS_LINUX
-    if (!m_InterruptRequested && m_Preferences->microphone && LiSupportsMicrophone()) {
-        m_Microphone.start();
+    m_Microphone.stateChanged = [](bool active) { postCaptureState(false, active ? CaptureActive : CaptureUnavailable); };
+    connect(&m_Microphone, &QThread::finished, &m_Microphone, [] { postCaptureState(false, CaptureOff); }, Qt::DirectConnection);
+    if (!m_InterruptRequested && m_Preferences->microphone) {
+        if (LiSupportsMicrophone()) {
+            postCaptureState(false, CaptureStarting);
+            m_Microphone.begin();
+        }
+        else postCaptureState(false, CaptureUnsupported);
     }
 #ifdef HAVE_FFMPEG
-    if (!m_InterruptRequested && m_Preferences->camera && LiSupportsCamera()) {
-        m_Camera.start();
+    m_Camera.stateChanged = [](bool active) { postCaptureState(true, active ? CaptureActive : CaptureUnavailable); };
+    connect(&m_Camera, &QThread::finished, &m_Camera, [] { postCaptureState(true, CaptureOff); }, Qt::DirectConnection);
+    if (!m_InterruptRequested && m_Preferences->camera) {
+        if (LiSupportsCamera()) {
+            postCaptureState(true, CaptureStarting);
+            m_Camera.begin(m_Preferences->cameraDevice);
+        }
+        else postCaptureState(true, CaptureUnsupported);
     }
 #endif
 #endif
@@ -2261,6 +2348,10 @@ void Session::exec()
 #endif
     SDL_Event event;
     for (;;) {
+        if (m_CaptureChipUntil && SDL_TICKS_PASSED(SDL_GetTicks(), m_CaptureChipUntil)) {
+            m_CaptureChipUntil = 0;
+            renderCaptureChip();
+        }
 #if SDL_VERSION_ATLEAST(2, 0, 18) && !defined(STEAM_LINK)
         // SDL 2.0.18 has a proper wait event implementation that uses platform
         // support to block on events rather than polling on Windows, macOS, X11,
@@ -2308,6 +2399,19 @@ void Session::exec()
 
         case SDL_USEREVENT:
             switch (event.user.code) {
+            case SDL_CODE_PORTA_CONNECTION_STATE:
+                m_SlowConnectionChipVisible = uintptr_t(event.user.data1) == CONN_STATUS_POOR;
+                renderCaptureChip();
+                break;
+            case SDL_CODE_PORTA_CAPTURE_STATE: {
+                const bool camera = uintptr_t(event.user.data1) != 0;
+                const int state = int(uintptr_t(event.user.data2));
+                if (state == CaptureActive && !(camera ? m_CameraEnabled : m_MicrophoneEnabled)) break;
+                // A finished notification must not hide the preceding failure.
+                if (state != CaptureOff || (camera ? m_CameraState : m_MicrophoneState) != CaptureUnavailable)
+                    captureStateChanged(camera, state);
+                break;
+            }
             case SDL_CODE_FRAME_READY:
                 if (m_VideoDecoder != nullptr) {
                     m_VideoDecoder->renderFrameOnMainThread();
@@ -2631,9 +2735,11 @@ void Session::exec()
 
 DispatchDeferredCleanup:
 #ifdef Q_OS_LINUX
-    m_Microphone.stop();
+    // Do not wait for portal/device teardown on the render/input thread.
+    // DeferredSessionCleanupTask joins both workers before LiStopConnection().
+    m_Microphone.requestStop();
 #ifdef HAVE_FFMPEG
-    m_Camera.stop();
+    m_Camera.requestStop();
 #endif
 #endif
     if (m_GestureHintTimer != 0) {

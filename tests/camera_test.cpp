@@ -177,11 +177,37 @@ int main(int argc, char** argv)
     assert(!cameraNodeEligible("Video/Source", "v4l2", "Intel IPU7 ISYS Capture 0", "Camera"));
     assert(!cameraNodeEligible("Video/Source", "screen", "Desktop", "Screen"));
     assert(!cameraNodeEligible("Audio/Source", "mic", "Microphone", ""));
-    std::vector<CameraNode> nodes{{1, "101", "usb", "USB webcam", 100}, {2, "102", "libcamera", "Front camera", 50}};
+    std::vector<CameraNode> nodes{{1, "101", "usb", "USB webcam", 100, {}}, {2, "102", "libcamera", "Front camera", 50, {}}};
     assert(cameraSelectNode(nodes, "libcamera") == 1); // Default wins over priority.
     assert(cameraSelectNode(nodes, "missing") == 0);
     assert(cameraSelectNode({}, "") == -1);
+    CameraNode differentlyDescribed{6, "106", "v4l2-device", "PipeWire display name", 100, "Samsung Intel Camera"};
+    assert(cameraSelectNode({differentlyDescribed}, "", "description:Samsung Intel Camera") == 0);
+    differentlyDescribed.label = "Porta Camera";
+    assert(cameraSelectNode({differentlyDescribed}, "v4l2-device") == -1);
+    nodes.push_back({3, "103", "sunshine-camera", "Sunshine Camera", 1000, {}});
+    nodes.push_back({4, "104", "porta-camera", "Porta Camera", 2000, {}});
+    assert(cameraSelectNode(nodes, "porta-camera") == 0);
+    assert(cameraSelectNode({nodes[2], nodes[3]}, "") == -1);
+    nodes.push_back({5, "105", "v4l2-input-50", "Samsung Intel Camera", 1, {}});
+    assert(cameraSelectNode(nodes, "porta-camera") == 4);
+    assert(cameraSelectNode(nodes, "usb", "description:Samsung Intel Camera") == 4);
+    assert(cameraSelectNode(nodes, "usb", "description:missing") == -1);
+    assert(cameraSelectNode(nodes, "usb", "description:Sunshine Camera") == 2);
+    // The Samsung relay's native input is 1080p YUY2; the wire stays 720p.
+    std::vector<unsigned char> hd(1920 * 1080 * 2, 128);
+    expectKey = true;
+    assert(encoder.encode(hd.data(), hd.size(), 1920, 1080, 3840, false, 999999, true, sink));
     encoder.stop(sink);
+    // An in-stream restart continues after the STOP, which the host keeps as its replay boundary.
+    uint32_t afterStop = encoder.sequence(), resumedStop = 0;
+    CameraEncoder resumed;
+    resumed.setSequence(afterStop);
+    resumed.stop([&](const unsigned char* p, int) {
+        resumedStop = p[8] | p[9] << 8 | p[10] << 16 | uint32_t(p[11]) << 24;
+        return 0;
+    });
+    assert(afterStop > 0 && resumedStop == afterStop && resumed.sequence() == afterStop + 1);
     assert(!encoder.encode(yuyv.data(), 10, 640, 480, 1280, false, 0, false, sink));
     // A stop requested before connection success must not open a camera at all.
     CameraCapture cancelled([](const unsigned char*, int) { assert(false); return -1; });

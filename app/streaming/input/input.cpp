@@ -80,6 +80,20 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5_RUMBLE, "1");
 
     // Populate special key combo configuration
+    m_SpecialKeyCombos[KeyComboToggleMicrophone] = {KeyComboToggleMicrophone, SDLK_b, SDL_SCANCODE_B,
+#ifdef Q_OS_LINUX
+        true
+#else
+        false
+#endif
+    };
+    m_SpecialKeyCombos[KeyComboToggleCamera] = {KeyComboToggleCamera, SDLK_w, SDL_SCANCODE_W,
+#if defined(Q_OS_LINUX) && defined(HAVE_FFMPEG)
+        true
+#else
+        false
+#endif
+    };
     m_SpecialKeyCombos[KeyComboQuit].keyCombo = KeyComboQuit;
     m_SpecialKeyCombos[KeyComboQuit].keyCode = SDLK_q;
     m_SpecialKeyCombos[KeyComboQuit].scanCode = SDL_SCANCODE_Q;

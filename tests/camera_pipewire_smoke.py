@@ -2,7 +2,10 @@
 """Run camera_pipewire_test on synthetic video, never the desktop's PipeWire.
 
 Usage: python3 tests/camera_pipewire_smoke.py /absolute/path/camera_pipewire_test
-Requires PipeWire's videotestsrc SPA plugin, WirePlumber and dbus-run-session.
+Requires PipeWire's videotestsrc SPA plugin, WirePlumber, dbus-run-session,
+and /usr/bin/python3 with dbus-python and PyGObject. A private mocked camera
+portal grants only a socket to the private server. The negotiated input is
+asserted to be 1080p; the forwarded H264 remains 720p.
 Logs stay under ~/.cache/agent-scratch/porta/camera-pipewire-smoke/.
 """
 import json
@@ -57,15 +60,32 @@ wireplumber.profiles = {
         command("dbus-update-activation-environment", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME",
                 "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME")
 
-        for with_camera in [True, False]:
-            mode = "video" if with_camera else "empty"
-            source = """
+        mock = str(Path(__file__).with_name("camera_portal_mock.py"))
+        portal_log = (scratch / "portal.log").open("w")
+        portal = subprocess.Popen(["/usr/bin/python3", mock], env=env, stdout=portal_log, stderr=subprocess.STDOUT)
+        try:
+            for _ in range(50):
+                if (root / "portal-ready").exists(): break
+                if portal.poll() is not None: raise RuntimeError("Private mocked portal exited")
+                time.sleep(0.1)
+            else: raise RuntimeError("Private mocked portal not ready")
+            run_modes(binary, root, scratch, env, command, mock)
+        finally:
+            portal.terminate()
+            portal.wait(timeout=5)
+            portal_log.close()
+
+
+def run_modes(binary, root, scratch, env, command, mock):
+    for with_camera in [True, False]:
+        mode = "video" if with_camera else "empty"
+        source = """
 context.spa-libs = { videotestsrc = videotestsrc/libspa-videotestsrc }
 context.objects = [
  { factory = spa-node-factory args = {
   factory.name = videotestsrc
-  node.name = porta_camera_test
-  node.description = "Private synthetic camera"
+  node.name = samsung_camera_test
+  node.description = "Samsung Intel Camera"
   media.class = Video/Source
   media.role = Camera
   node.driver = true
@@ -73,56 +93,82 @@ context.objects = [
  } }
 ]
 """ if with_camera else "context.objects = []\n"
-            (root / "config/pipewire/pipewire.conf.d/source.conf").write_text(source)
-            processes, logs = [], []
+        (root / "config/pipewire/pipewire.conf.d/source.conf").write_text(source)
+        processes, logs = [], []
 
-            def launch(program):
-                log = (scratch / f"{mode}-{program}.log").open("w")
-                logs.append(log)
-                processes.append(subprocess.Popen([program], env=env, stdout=log, stderr=subprocess.STDOUT))
+        def launch(program):
+            log = (scratch / f"{mode}-{program}.log").open("w")
+            logs.append(log)
+            processes.append(subprocess.Popen([program], env=env, stdout=log, stderr=subprocess.STDOUT))
 
-            try:
-                launch("pipewire")
-                for _ in range(50):
-                    if (root / "runtime/pipewire-0").exists():
-                        break
-                    if processes[0].poll() is not None:
-                        raise RuntimeError("Private PipeWire exited")
-                    time.sleep(0.1)
-                else:
-                    raise RuntimeError("Private PipeWire socket not ready")
-                launch("wireplumber")
-                time.sleep(1)
+        try:
+            launch("pipewire")
+            for _ in range(50):
+                if (root / "runtime/pipewire-0").exists():
+                    break
+                if processes[0].poll() is not None:
+                    raise RuntimeError("Private PipeWire exited")
+                time.sleep(0.1)
+            else:
+                raise RuntimeError("Private PipeWire socket not ready")
+            launch("wireplumber")
+            time.sleep(1)
+            nodes = json.loads(command("pw-dump"))
+            names = [node.get("info", {}).get("props", {}).get("node.name") for node in nodes
+                     if node.get("type") == "PipeWire:Interface:Node"]
+            expected = {"Dummy-Driver", "Freewheel-Driver"}
+            if with_camera:
+                expected.add("samsung_camera_test")
+            assert set(names) == expected, names
+            print("Private nodes:", names, flush=True)
+            command("/usr/bin/python3", mock, "--mode", "allow")
+            if with_camera:
+                print(command(binary), end="", flush=True)
+                print(command(binary, "--fail-send"), end="", flush=True)
+                print(command(binary, "--capture-retry"), end="", flush=True)
+                for mode, argument in [("deny", "--deny"), ("dismiss", "--deny"), ("remote-error", "--deny"), ("cancel", "--cancel-portal"), ("revoke", "--revoke")]:
+                    command("/usr/bin/python3", mock, "--mode", mode)
+                    print(command(binary, argument), end="", flush=True)
+                    stats = json.loads(command("/usr/bin/python3", mock, "--stats"))
+                    assert stats["opened"] == (1 if mode == "revoke" else 0), stats
+                    if mode == "cancel": assert stats["closed"] == 1, stats
+                command("/usr/bin/python3", mock, "--mode", "allow")
+                print(command(binary, "--device-missing"), end="", flush=True)
                 nodes = json.loads(command("pw-dump"))
-                names = [node.get("info", {}).get("props", {}).get("node.name") for node in nodes
-                         if node.get("type") == "PipeWire:Interface:Node"]
-                expected = {"Dummy-Driver", "Freewheel-Driver"}
-                if with_camera:
-                    expected.add("porta_camera_test")
-                assert set(names) == expected, names
-                print("Private nodes:", names, flush=True)
-                if with_camera:
-                    print(command(binary), end="", flush=True)
-                    print(command(binary, "--fail-send"), end="", flush=True)
-                    nodes = json.loads(command("pw-dump"))
-                    assert not any(node.get("info", {}).get("props", {}).get("media.class") == "Stream/Input/Video"
-                                   for node in nodes), "Capture stream leaked after stop"
-                    print("Capture nodes removed after stop and send failure", flush=True)
-                else:
-                    print(command(binary, "--empty"), end="", flush=True)
-            finally:
-                for process in reversed(processes):
-                    if process.poll() is None:
-                        process.terminate()
-                for process in reversed(processes):
-                    try:
-                        process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait()
-                for log in logs:
-                    log.close()
-
+                assert not any(node.get("info", {}).get("props", {}).get("media.class") == "Stream/Input/Video"
+                               for node in nodes), "Capture stream leaked after stop"
+                print("Capture nodes removed after stop and send failure", flush=True)
+                # Remove only the synthetic node from this private server while it
+                # is forwarding. Registry removal must terminate capture promptly.
+                source_id = next(node["id"] for node in nodes
+                                 if node.get("info", {}).get("props", {}).get("node.name") == "samsung_camera_test")
+                with (scratch / "unplug.log").open("w+") as capture_log:
+                    capture = subprocess.Popen([binary, "--unplug"], env=env, stdout=capture_log, stderr=subprocess.STDOUT)
+                    processes.append(capture)
+                    for _ in range(50):
+                        capture_log.seek(0)
+                        if "Negotiated 1920x1080" in capture_log.read(): break
+                        if capture.poll() is not None: raise RuntimeError("Capture exited before synthetic unplug")
+                        time.sleep(0.1)
+                    else: raise RuntimeError("Capture not ready for synthetic unplug")
+                    command("pw-cli", "destroy", str(source_id))
+                    assert capture.wait(timeout=5) == 0
+                    capture_log.seek(0)
+                    print(capture_log.read(), end="", flush=True)
+            else:
+                print(command(binary, "--empty"), end="", flush=True)
+        finally:
+            for process in reversed(processes):
+                if process.poll() is None:
+                    process.terminate()
+            for process in reversed(processes):
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            for log in logs:
+                log.close()
 
 if __name__ == "__main__":
     if len(sys.argv) == 2:

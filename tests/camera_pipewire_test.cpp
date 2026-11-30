@@ -2,6 +2,7 @@
 // hardware monitors disabled. Never run this on the user's PipeWire instance.
 #include "../app/streaming/video/camerapipewire.h"
 #include "../app/streaming/video/cameraencoder.h"
+#include "../app/streaming/video/camera.h"
 #include "../moonlight-common-c/moonlight-common-c/src/CameraProtocol.h"
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -37,7 +38,41 @@ int main(int argc, char** argv)
         });
         if (result != CameraPipeWireResult::NoCamera) std::cerr << "Unexpected empty result " << int(result) << '\n';
         assert(result == CameraPipeWireResult::NoCamera);
-        std::cout << "Private PipeWire: no video source permits fallback\n";
+        std::cout << "Private PipeWire: absent video source reports unavailable (no fallback)\n";
+        return 0;
+    }
+    if (app.arguments().contains("--deny") || app.arguments().contains("--cancel-portal") || app.arguments().contains("--device-missing")) {
+        bool cancel = app.arguments().contains("--cancel-portal");
+        std::thread cancellation([&] {
+            if (cancel) { std::this_thread::sleep_for(std::chrono::milliseconds(150)); stopping = true; }
+        });
+        auto start = std::chrono::steady_clock::now();
+        auto result = cameraCapturePipeWire(encoder, stopping, [](const unsigned char*, int) { assert(false); return -1; },
+            app.arguments().contains("--device-missing") ? "description:Unplugged camera" : QString());
+        cancellation.join();
+        assert(result == (cancel ? CameraPipeWireResult::Stopped : app.arguments().contains("--device-missing") ? CameraPipeWireResult::NoCamera : CameraPipeWireResult::Failed));
+        assert(std::chrono::steady_clock::now() - start < std::chrono::seconds(3));
+        std::cout << "Private portal: " << app.arguments().last().toStdString() << " sends no frames; cancellation bounded, no fallback\n";
+        return 0;
+    }
+    if (app.arguments().contains("--capture-retry")) {
+        unsigned cycles = 0;
+        std::atomic<unsigned> frames{0}, active{0};
+        CameraCapture capture([&](const unsigned char* packet, int) {
+            if (!(packet[1] & CAMERA_FLAG_STOP) && readLe(packet+12, 2)+1 == readLe(packet+14, 2)) ++frames;
+            return 0;
+        });
+        capture.stateChanged = [&](bool on) { assert(on); ++active; };
+        for (; cycles < 2; ++cycles) {
+            frames = 0;
+            capture.begin("description:Samsung Intel Camera");
+            for (int i = 0; i < 100 && frames < 3; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            capture.requestStop();
+            assert(capture.wait(3000));
+            assert(frames >= 3);
+        }
+        assert(active == 2);
+        std::cout << "Private PipeWire: camera worker stop/restart opens a fresh portal attempt and sends frames twice\n";
         return 0;
     }
     std::atomic<bool> finished{false};
@@ -46,6 +81,7 @@ int main(int argc, char** argv)
         if (!finished.load()) stopping = true;
     });
     unsigned frames = 0, stops = 0, chunks = 0;
+    bool revoke = app.arguments().contains("--revoke") || app.arguments().contains("--unplug");
     bool failSend = app.arguments().contains("--fail-send");
     uint64_t first = 0, last = 0;
     std::vector<unsigned char> bytes;
@@ -70,22 +106,30 @@ int main(int argc, char** argv)
             assert(avcodec_send_packet(decoder, packet) == 0);
             av_packet_unref(packet);
             assert(avcodec_receive_frame(decoder, frame) == 0 && frame->width == 1280 && frame->height == 720);
-            if (++frames == 20) stopping = true;
+            if (++frames == 20 && !revoke) stopping = true;
         }
         return 0;
     };
-    auto result = cameraCapturePipeWire(encoder, stopping, sink);
+    bool negotiated1080 = false;
+    auto result = cameraCapturePipeWire(encoder, stopping, sink, {}, [&](int width, int height) {
+        std::cout << "Negotiated " << width << "x" << height << std::endl;
+        assert(width == 1920 && height == 1080);
+        negotiated1080 = true;
+    });
     finished = true;
     timeout.join();
-    if (failSend) assert(result == CameraPipeWireResult::Failed && chunks == 1 && frames == 0);
+    if (revoke) assert(result == CameraPipeWireResult::Failed && frames > 0);
+    else if (failSend) assert(result == CameraPipeWireResult::Failed && chunks == 1 && frames == 0);
     else {
         assert(result == CameraPipeWireResult::Stopped);
+        assert(negotiated1080);
         assert(frames == 20 && last - first >= 19 * 25000);
     }
     encoder.stop(sink);
     assert(stops == 1);
     av_frame_free(&frame); av_packet_free(&packet); avcodec_free_context(&decoder);
-    if (failSend) std::cout << "Private PipeWire: send failure closes camera without fallback\n";
+    if (revoke) std::cout << "Private capture: revocation/unplug disconnects after " << frames << " frames without fallback\n";
+    else if (failSend) std::cout << "Private PipeWire: send failure closes camera without fallback\n";
     else std::cout << "Private PipeWire: " << frames << " frames captured, H264 decoded at 720p; capture span "
               << (last-first) << " us; pacing and stop passed\n";
 }

@@ -16,7 +16,9 @@ public:
     static constexpr int MaxPacket = 1024;
     using Sender = std::function<int(const unsigned char*, int, uint32_t, uint64_t)>;
 
-    MicrophoneEncoder()
+    // Restarts within a session continue the host's replay window.
+    explicit MicrophoneEncoder(uint32_t sequence = 0, uint64_t timestamp = 0)
+        : m_Sequence(sequence), m_Timestamp(timestamp)
     {
         int error;
         m_Encoder = opus_encoder_create(SampleRate, 1, OPUS_APPLICATION_VOIP, &error);
@@ -61,12 +63,15 @@ public:
         if (m_Encoder) opus_encoder_ctl(m_Encoder, OPUS_RESET_STATE);
     }
 
-    void stop(const Sender& send) { send(nullptr, 0, m_Sequence, m_Timestamp); }
+    // STOP consumes a sequence so a later restart is newer than the host's boundary.
+    void stop(const Sender& send) { send(nullptr, 0, m_Sequence++, m_Timestamp); }
+    uint32_t sequence() const { return m_Sequence; }
+    uint64_t timestamp() const { return m_Timestamp; }
 
 private:
     OpusEncoder* m_Encoder = nullptr;
     std::array<opus_int16, FrameSamples> m_Frame;
     int m_Filled = 0;
-    uint32_t m_Sequence = 0;
-    uint64_t m_Timestamp = 0;
+    uint32_t m_Sequence;
+    uint64_t m_Timestamp;
 };

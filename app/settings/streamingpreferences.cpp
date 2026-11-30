@@ -1,4 +1,7 @@
 #include "streamingpreferences.h"
+#include <QDir>
+#include <QFile>
+#include <QVariantMap>
 #include "utils.h"
 #include "streaming/streamutils.h"
 
@@ -27,6 +30,7 @@
 #define SER_HOSTAUDIO "hostaudio"
 #define SER_MICROPHONE "microphone"
 #define SER_CAMERA "camera"
+#define SER_CAMERA_DEVICE "cameraDevice"
 #define SER_MULTICONT "multicontroller"
 #define SER_AUDIOCFG "audiocfg"
 #define SER_VIDEOCFG "videocfg"
@@ -159,7 +163,8 @@ void StreamingPreferences::reload()
     gameOptimizations = settings.value(SER_GAMEOPTS, false).toBool();
     playAudioOnHost = settings.value(SER_HOSTAUDIO, false).toBool();
     microphone = settings.value(SER_MICROPHONE, true).toBool();
-    camera = settings.value(SER_CAMERA, false).toBool();
+    camera = settings.value(SER_CAMERA, true).toBool();
+    cameraDevice = settings.value(SER_CAMERA_DEVICE).toString();
     multiController = settings.value(SER_MULTICONT, true).toBool();
     enableMdns = settings.value(SER_MDNS, true).toBool();
     quitAppAfter = settings.value(SER_QUITAPPAFTER, false).toBool();
@@ -385,6 +390,7 @@ void StreamingPreferences::save()
     settings.setValue(SER_HOSTAUDIO, playAudioOnHost);
     settings.setValue(SER_MICROPHONE, microphone);
     settings.setValue(SER_CAMERA, camera);
+    settings.setValue(SER_CAMERA_DEVICE, cameraDevice);
     settings.setValue(SER_MULTICONT, multiController);
     settings.setValue(SER_MDNS, enableMdns);
     settings.setValue(SER_QUITAPPAFTER, quitAppAfter);
@@ -497,7 +503,7 @@ void StreamingPreferences::resetToDefaults()
     QSettings settings;
     for (const char* key : {SER_WIDTH, SER_HEIGHT, SER_FPS, SER_BITRATE, SER_UNLOCK_BITRATE,
                             SER_AUTOADJUSTBITRATE, SER_FULLSCREEN, SER_VSYNC, SER_GAMEOPTS,
-                            SER_HOSTAUDIO, SER_MICROPHONE, SER_CAMERA, SER_MULTICONT, SER_AUDIOCFG, SER_VIDEOCFG, SER_HDR,
+                            SER_HOSTAUDIO, SER_MICROPHONE, SER_CAMERA, SER_CAMERA_DEVICE, SER_MULTICONT, SER_AUDIOCFG, SER_VIDEOCFG, SER_HDR,
                             SER_YUV444, SER_VIDEODEC, SER_WINDOWMODE, SER_MDNS, SER_QUITAPPAFTER,
                             SER_ABSMOUSEMODE, SER_ABSTOUCHMODE, SER_FRAMEPACING, SER_CONNWARNINGS,
                             SER_SHOWPERFOVERLAY, SER_MUTEONFOCUSLOSS, SER_CAPTURESYSKEYS,
@@ -517,6 +523,7 @@ void StreamingPreferences::resetToDefaults()
     emit playAudioOnHostChanged();
     emit microphoneChanged();
     emit cameraChanged();
+    emit cameraDeviceChanged();
     emit multiControllerChanged();
     emit enableMdnsChanged();
     emit quitAppAfterChanged();
@@ -628,4 +635,28 @@ int StreamingPreferences::getDefaultBitrate(int width, int height, int fps, bool
     }
 
     return qRound(resolutionFactor * frameRateFactor) * 1000;
+}
+
+QVariantList StreamingPreferences::cameraDevices() const
+{
+    QVariantList devices{QVariantMap{{"text", tr("Automatic")}, {"value", ""}}};
+#ifdef Q_OS_LINUX
+    QDir directory("/sys/class/video4linux");
+    QStringList seen;
+    for (const auto& entry : directory.entryList({"video*"}, QDir::Dirs | QDir::NoDotAndDotDot)) {
+        QFile file(directory.filePath(entry + "/name"));
+        if (!file.open(QIODevice::ReadOnly)) continue;
+        QString label = QString::fromUtf8(file.readAll()).trimmed();
+        if (label.isEmpty() || label.contains("isys", Qt::CaseInsensitive) || seen.contains(label)) continue;
+        seen.append(label);
+        devices.append(QVariantMap{{"text", label}, {"value", "description:" + label}});
+    }
+#endif
+    // Keep an unplugged explicit selection visible, rather than silently switching cameras.
+    if (!cameraDevice.isEmpty()) {
+        bool found = false;
+        for (const auto& device : devices) found |= device.toMap().value("value").toString() == cameraDevice;
+        if (!found) devices.append(QVariantMap{{"text", tr("Unavailable: %1").arg(cameraDevice.mid(12))}, {"value", cameraDevice}});
+    }
+    return devices;
 }
