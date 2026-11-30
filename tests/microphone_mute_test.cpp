@@ -21,7 +21,16 @@ int main(int argc, char** argv)
         std::lock_guard<std::mutex> lock(output);
         std::cout << message << std::endl;
     };
-    MicrophoneCapture capture([](const unsigned char*, int, uint32_t, uint64_t) { return 0; });
+    bool haveSequence = false;
+    uint32_t previousSequence = 0;
+    uint64_t previousTimestamp = 0;
+    MicrophoneCapture capture([&](const unsigned char* packet, int length, uint32_t sequence, uint64_t timestamp) {
+        assert(!haveSequence || (sequence == previousSequence + 1 && timestamp >= previousTimestamp));
+        haveSequence = true; previousSequence = sequence; previousTimestamp = timestamp;
+        if (length) assert(opus_packet_get_nb_samples(packet, length, 48000) == 240);
+        return 0;
+    });
+    capture.setProtocolVersion(2);
     capture.stateChanged = [&](bool active) { assert(active); notify("ACTIVE"); };
     capture.muteChanged = [&](bool muted) { notify(muted ? "MUTED" : "UNMUTED"); };
     capture.begin();

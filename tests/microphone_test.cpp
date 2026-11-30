@@ -8,6 +8,7 @@
 #include <SDL.h>
 #include <cassert>
 #include <chrono>
+#include <cmath>
 #include <iostream>
 #include <vector>
 
@@ -69,6 +70,73 @@ int main(int argc, char** argv)
     }));
     assert(!split.push(pcm.data(), 960, [](const unsigned char*, int, uint32_t, uint64_t) { return -1; }));
     opus_decoder_destroy(decoder);
+
+    // Compare CPU and wire payload rate on the same synthetic voice-band signal.
+    // This checks packet durations and decode integrity, not subjective speech quality.
+    double legacySnr = 0;
+    for (unsigned version : {1u, 2u}) {
+        const int frameSamples = version == 2 ? 240 : 960;
+        MicrophoneEncoder encoder(0xfffffffeu, 0, version);
+        assert(encoder.isValid());
+        std::vector<opus_int16> signal(48000 * 5);
+        for (size_t i = 0; i < signal.size(); ++i) {
+            const double t = double(i) / 48000;
+            signal[i] = 6000 * (std::sin(t * 2 * 3.141592653589793 * 173) +
+                               0.4 * std::sin(t * 2 * 3.141592653589793 * 733) +
+                               0.2 * std::sin(t * 2 * 3.141592653589793 * 2801));
+        }
+        int packets = 0, payloadBytes = 0;
+        int decodeError;
+        OpusDecoder* checkDecoder = opus_decoder_create(48000, 1, &decodeError);
+        assert(checkDecoder && decodeError == OPUS_OK);
+        std::vector<opus_int16> decodedSignal;
+        uint32_t nextSequence = 0xfffffffeu;
+        auto start = std::chrono::steady_clock::now();
+        auto send = [&](const unsigned char* packet, int length, uint32_t seq, uint64_t timestamp) {
+            assert(seq == nextSequence++);
+            assert(timestamp == uint64_t(packets) * frameSamples);
+            if (length) {
+                assert(opus_packet_get_nb_samples(packet, length, 48000) == frameSamples);
+                std::array<opus_int16, 960> decoded;
+                assert(opus_decode(checkDecoder, packet, length, decoded.data(), frameSamples, 0) == frameSamples);
+                decodedSignal.insert(decodedSignal.end(), decoded.begin(), decoded.begin() + frameSamples);
+                payloadBytes += length;
+                ++packets;
+            }
+            return 0;
+        };
+        for (size_t offset = 0; offset < signal.size(); offset += 137) {
+            assert(encoder.push(signal.data() + offset, std::min<size_t>(137, signal.size() - offset), send));
+        }
+        double codecMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        double bestSnr = -100;
+        for (size_t lag = 0; lag <= 480; ++lag) {
+            double referencePower = 0, errorPower = 0;
+            for (size_t i = 4800; i < signal.size() - 480; ++i) {
+                double error = signal[i] - decodedSignal[i + lag];
+                referencePower += double(signal[i]) * signal[i];
+                errorPower += error * error;
+            }
+            bestSnr = std::max(bestSnr, 10 * std::log10(referencePower / errorPower));
+        }
+        opus_decoder_destroy(checkDecoder);
+        // The extra restart packet is checked with a fresh decoder below.
+        checkDecoder = opus_decoder_create(48000, 1, &decodeError);
+        encoder.stop(send);
+        MicrophoneEncoder restarted(encoder.sequence(), encoder.timestamp(), version);
+        assert(restarted.push(signal.data(), frameSamples, send));
+        assert(packets == 48000 * 5 / frameSamples + 1);
+        opus_decoder_destroy(checkDecoder);
+        double seconds = double(packets * frameSamples) / 48000;
+        std::cout << "Microphone v" << version << " frame_ms=" << frameSamples / 48
+                  << " codec_kbps=" << payloadBytes * 8 / seconds / 1000
+                  << " envelope_kbps=" << (payloadBytes + 16 * packets) * 8 / seconds / 1000
+                  << " encode_decode_cpu_ms_per_second=" << codecMs / 5 << '\n';
+        std::cout << "Microphone v" << version << " synthetic_aligned_snr_db=" << bestSnr << '\n';
+        if (version == 1) legacySnr = bestSnr;
+        else assert(bestSnr >= legacySnr - 3);
+        assert(payloadBytes * 8 / seconds < 64000);
+    }
 
     // Normal runs use SDL's synthetic silence, never the user's real microphone.
     // The private PipeWire smoke explicitly opts in with its isolated Pulse server.
@@ -136,12 +204,14 @@ int main(int argc, char** argv)
         // The host keeps its replay boundary across STOP, so every packet,
         // including STOP and the first after a restart, must be newer.
         bool anySequence = false; uint32_t lastSequence = 0; uint64_t lastTimestamp = 0;
-        MicrophoneCapture retry([&](const unsigned char*, int length, uint32_t sequence, uint64_t timestamp) {
+        MicrophoneCapture retry([&](const unsigned char* packet, int length, uint32_t sequence, uint64_t timestamp) {
+            if (length) assert(opus_packet_get_nb_samples(packet, length, 48000) == 240);
             assert(!anySequence || (sequence == lastSequence + 1 && timestamp >= lastTimestamp));
             anySequence = true; lastSequence = sequence; lastTimestamp = timestamp;
             if (length) ++samples;
             return 0;
         });
+        retry.setProtocolVersion(2);
         retry.stateChanged = [&](bool on) { if (on) ++active; else ++failures; };
         retry.begin(); retry.wait(); // The invalid backend above must report unavailable.
         assert(failures == 1 && active == 0);

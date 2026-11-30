@@ -35,13 +35,13 @@ void MicrophoneCapture::run()
     wanted.freq = MicrophoneEncoder::SampleRate;
     wanted.format = AUDIO_S16SYS;
     wanted.channels = 1;
-    wanted.samples = 480;
+    wanted.samples = m_ProtocolVersion == 2 ? 240 : 480;
     // SDL converts the default input to our exact format if the backend needs it.
     SDL_AudioDeviceID device = m_Stopping.load() ? 0 :
                 SDL_OpenAudioDevice(nullptr, SDL_TRUE, &wanted, &obtained, 0);
     bool failed = device == 0;
     if (device) {
-        MicrophoneEncoder encoder(m_Sequence, m_Timestamp);
+        MicrophoneEncoder encoder(m_Sequence, m_Timestamp, m_ProtocolVersion);
         failed = !encoder.isValid();
         if (!failed && !m_Stopping.load()) {
             SDL_PauseAudioDevice(device, 0);

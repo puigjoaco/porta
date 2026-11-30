@@ -2039,6 +2039,7 @@ bool Session::startConnectionAsync()
     }
 
 #ifdef Q_OS_LINUX
+    m_Microphone.setProtocolVersion(LiGetMicrophoneProtocolVersion());
     m_Microphone.stateChanged = [](bool active) { postCaptureState(false, active ? CaptureActive : CaptureUnavailable); };
     m_Microphone.muteChanged = [](bool muted) { postCaptureState(false, muted ? CaptureMuted : CaptureActive); };
     connect(&m_Microphone, &QThread::finished, &m_Microphone, [] { postCaptureState(false, CaptureOff); }, Qt::DirectConnection);
