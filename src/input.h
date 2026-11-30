@@ -89,9 +89,10 @@ namespace input {
    *
    * @param mail Mailbox used to exchange messages with worker threads.
    * @param session_id Stable paired-client identity shared by launch and resume connections.
+   * @param touch_mouse_source Whether the client explicitly marks touch-as-mouse packets.
    * @return Shared input state bound to the stream mailbox.
    */
-  std::shared_ptr<input_t> alloc(safe::mail_t mail, std::string session_id);
+  std::shared_ptr<input_t> alloc(safe::mail_t mail, std::string session_id, bool touch_mouse_source = false);
 
 #ifdef SUNSHINE_TESTS
   namespace testing {
@@ -157,6 +158,13 @@ namespace input {
      * @param input Test input with a fake platform backend and a stopped task pool.
      */
     void dispatch_mouse_packet(std::shared_ptr<input_t> &input);
+
+    /**
+     * @brief Run the actual pending mouse release callback without waiting on wall-clock time.
+     * @param input Test input with a stopped task pool.
+     * @return Whether a delayed release was pending.
+     */
+    bool complete_delayed_mouse_release(std::shared_ptr<input_t> &input);
 
     /**
      * @brief Forget every key Sunshine tracks as pressed and cancel any pending key repeat.

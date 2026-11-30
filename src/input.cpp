@@ -47,16 +47,7 @@ using namespace std::literals;
 namespace input {
 
   constexpr auto MAX_GAMEPADS = std::min((std::size_t) platf::MAX_GAMEPADS, sizeof(std::int16_t) * 8);  ///< Maximum gamepads representable by the active gamepad mask.
-/**
- * @def DISABLE_LEFT_BUTTON_DELAY
- * @brief Macro for DISABLE LEFT BUTTON DELAY.
- */
-#define DISABLE_LEFT_BUTTON_DELAY ((thread_pool_util::ThreadPool::task_id_t) 0x01)
-/**
- * @def ENABLE_LEFT_BUTTON_DELAY
- * @brief Macro for ENABLE LEFT BUTTON DELAY.
- */
-#define ENABLE_LEFT_BUTTON_DELAY nullptr
+  constexpr std::uint16_t TOUCH_MOUSE_SOURCE_MARKER = 0x5453;  ///< Big-endian "TS" in the reserved absolute mouse field.
 
   constexpr auto VKEY_SHIFT = 0x10;  ///< Windows virtual-key code for shift.
   constexpr auto VKEY_LSHIFT = 0xA0;  ///< Windows virtual-key code for lshift.
@@ -300,7 +291,9 @@ namespace input {
     std::mutex input_queue_lock;  ///< Input queue lock.
     bool accepting_input = true;  ///< Guarded by input_queue_lock; stop rejects late control packets.
 
-    thread_pool_util::ThreadPool::task_id_t mouse_left_button_timeout;  ///< Mouse left button timeout.
+    thread_pool_util::ThreadPool::task_id_t mouse_left_button_timeout;  ///< Pending delayed touch mouse release, or null.
+    bool touch_mouse_source = false;  ///< Client negotiated explicit touch-as-mouse source markers.
+    bool delay_left_release = true;  ///< Last motion came from touch emulation, or legacy absolute input.
 
     input::touch_port_t touch_port;  ///< Touch coordinate bounds for the current stream.
 
@@ -719,7 +712,7 @@ namespace input {
       return;
     }
 
-    input->mouse_left_button_timeout = DISABLE_LEFT_BUTTON_DELAY;
+    input->delay_left_release = false;
     platf::move_mouse(platf_input, util::endian::big(packet->deltaX), util::endian::big(packet->deltaY));
   }
 
@@ -822,10 +815,6 @@ namespace input {
       return;
     }
 
-    if (input->mouse_left_button_timeout == DISABLE_LEFT_BUTTON_DELAY) {
-      input->mouse_left_button_timeout = ENABLE_LEFT_BUTTON_DELAY;
-    }
-
     float x = util::endian::big(packet->x);
     float y = util::endian::big(packet->y);
 
@@ -845,6 +834,9 @@ namespace input {
       return;
     }
 
+    // Old clients cannot identify touch sources, so preserve their workaround.
+    input->delay_left_release = !input->touch_mouse_source ||
+                                util::endian::big<std::uint16_t>(packet->unused) == TOUCH_MOUSE_SOURCE_MARKER;
     auto &touch_port = input->touch_port;
 
     int touch_port_dim_x;
@@ -882,6 +874,12 @@ namespace input {
 
     auto release = util::endian::little(packet->header.magic) == MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5;
     auto button = util::endian::big(packet->button);
+    if (button == BUTTON_LEFT && !release && input->mouse_left_button_timeout) {
+      // A second click must not swallow the first release while it is pending.
+      task_pool.cancel(input->mouse_left_button_timeout);
+      input->mouse_left_button_timeout = nullptr;
+      platf::button_mouse(platf_input, BUTTON_LEFT, true);
+    }
     if (button > 0 && button < mouse_press.size()) {
       if (mouse_press[button] != release) {
         // button state is already what we want
@@ -890,21 +888,9 @@ namespace input {
 
       mouse_press[button] = !release;
     }
-    /**
-     * When Moonlight sends mouse input through absolute coordinates,
-     * it's possible that BUTTON_RIGHT is pressed down immediately after releasing BUTTON_LEFT.
-     * As a result, Sunshine will left-click on hyperlinks in the browser before right-clicking
-     *
-     * This can be solved by delaying BUTTON_LEFT, however, any delay on input is undesirable during gaming
-     * As a compromise, Sunshine will only put delays on BUTTON_LEFT when
-     * absolute mouse coordinates have been sent.
-     *
-     * Try to make sure BUTTON_RIGHT gets called before BUTTON_LEFT is released.
-     *
-     * input->mouse_left_button_timeout can only be nullptr
-     * when the last mouse coordinates were absolute
-     */
-    if (button == BUTTON_LEFT && release && !input->mouse_left_button_timeout) {
+    // Touch emulation may release left immediately before synthesizing right.
+    // Delay only that source for negotiated clients; legacy clients retain the workaround.
+    if (button == BUTTON_LEFT && release && input->delay_left_release && !input->mouse_left_button_timeout) {
       auto f = [=]() {
         auto left_released = mouse_press[BUTTON_LEFT];
         if (left_released) {
@@ -923,7 +909,7 @@ namespace input {
     }
     if (
       button == BUTTON_RIGHT && !release &&
-      input->mouse_left_button_timeout > DISABLE_LEFT_BUTTON_DELAY
+      input->mouse_left_button_timeout
     ) {
       platf::button_mouse(platf_input, BUTTON_RIGHT, false);
       platf::button_mouse(platf_input, BUTTON_RIGHT, true);
@@ -1781,7 +1767,7 @@ namespace input {
    */
   batch_result_e batch(PNV_ABS_MOUSE_MOVE_PACKET dest, PNV_ABS_MOUSE_MOVE_PACKET src) {
     // Batching must only happen if the reference width and height don't change
-    if (dest->width != src->width || dest->height != src->height) {
+    if (dest->width != src->width || dest->height != src->height || dest->unused != src->unused) {
       return batch_result_e::terminate_batch;
     }
 
@@ -2230,6 +2216,7 @@ namespace input {
     }
     dispatch_input_task([input, completed = std::move(completed)] {
       reset_input_state(input);
+      input->mouse_left_button_timeout = nullptr;
       if (completed) {
         completed();
       }
@@ -2334,7 +2321,7 @@ namespace input {
   /**
    * @brief Allocate and initialize platform input state for a stream.
    */
-  std::shared_ptr<input_t> alloc(safe::mail_t mail, std::string session_id) {
+  std::shared_ptr<input_t> alloc(safe::mail_t mail, std::string session_id, bool touch_mouse_source) {
     std::shared_ptr<input_t> input;
     bool resumed = false;
     {
@@ -2359,6 +2346,12 @@ namespace input {
         reset_keyboard_keys();
         platf::virtualhid::get_input_context(platf_input).begin_session();
       }
+    });
+
+    dispatch_input_task([input, touch_mouse_source] {
+      input->touch_mouse_source = touch_mouse_source;
+      input->delay_left_release = !touch_mouse_source;
+      input->mouse_left_button_timeout = nullptr;
     });
 
     if (resumed) {
@@ -2427,6 +2420,16 @@ namespace input {
 
     void dispatch_mouse_packet(std::shared_ptr<input_t> &input) {
       passthrough_next_message(input);
+    }
+
+    bool complete_delayed_mouse_release(std::shared_ptr<input_t> &input) {
+      auto task = input->mouse_left_button_timeout;
+      if (!task) {
+        return false;
+      }
+      task->run();
+      task_pool.cancel(task);
+      return true;
     }
 
     void release_held_keys() {

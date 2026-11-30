@@ -381,6 +381,91 @@ TEST_F(InputGamepadSessionTest, IgnoresPointerPositionBeforeDesktopBoundsAreKnow
   EXPECT_EQ(context().mouse->last_submitted_event().kind, lvh::MouseEventKind::relative_motion);
 }
 
+/**
+ * @brief Explicit-source clients avoid the workaround for physical mice and retain it for touch.
+ */
+TEST_F(InputGamepadSessionTest, MouseReleaseDelayRequiresTouchSourceOrLegacyClient) {
+  ASSERT_FALSE(task_pool.running());
+  config::input.mouse = true;
+  int id = 0;
+  for (const bool negotiated : {false, true}) {
+    for (const std::uint16_t marker : {std::uint16_t {0}, std::uint16_t {0x5453}, std::uint16_t {1}}) {
+      const auto mailbox = std::make_shared<safe::mail_raw_t>();
+      auto state = input::alloc(mailbox, "mouse-source-" + std::to_string(id++), negotiated);
+      mailbox->event<input::touch_port_t>(mail::touch_port)->raise(input::touch_port_t {{0, 0, 1920, 1080, 1920, 1080}, 1920, 1080, 0, 0, 1.f, 1.f, 1920, 1080});
+      const auto send = [&](const auto &packet) {
+        std::vector<std::uint8_t> bytes(sizeof(packet));
+        std::memcpy(bytes.data(), &packet, sizeof(packet));
+        input::passthrough(state, std::move(bytes));
+        input::testing::dispatch_mouse_packet(state);
+      };
+      NV_ABS_MOUSE_MOVE_PACKET motion {};
+      motion.header.size = util::endian::big<std::uint32_t>(sizeof(motion) - sizeof(motion.header.size));
+      motion.header.magic = util::endian::little<std::uint32_t>(MOUSE_MOVE_ABS_MAGIC);
+      motion.width = util::endian::big<std::int16_t>(1920);
+      motion.height = util::endian::big<std::int16_t>(1080);
+      motion.unused = util::endian::big(marker);
+      send(motion);
+      const auto button = [&](bool release, std::uint8_t value = BUTTON_LEFT) {
+        NV_MOUSE_BUTTON_PACKET packet {};
+        packet.header.size = util::endian::big<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size));
+        packet.header.magic = util::endian::little<std::uint32_t>(release ? MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5 : MOUSE_BUTTON_DOWN_EVENT_MAGIC_GEN5);
+        packet.button = value;
+        send(packet);
+      };
+      const bool delayed = !negotiated || marker == 0x5453;
+      button(false);
+      EXPECT_TRUE(context().mouse->last_submitted_event().pressed);
+      // Motion while held must keep drag behavior and the source marker.
+      motion.x = util::endian::big<std::int16_t>(100);
+      send(motion);
+      button(true);
+      const auto before_release = context().mouse->submit_count();
+      if (delayed) {
+        EXPECT_EQ(context().mouse->last_submitted_event().kind, lvh::MouseEventKind::absolute_motion);
+        // Touch long-press/two-finger emulation can synthesize right before left-up.
+        button(false, BUTTON_RIGHT);
+        EXPECT_EQ(context().mouse->submit_count(), before_release + 2);
+        EXPECT_FALSE(context().mouse->last_submitted_event().pressed);
+        EXPECT_EQ(context().mouse->last_submitted_event().button, lvh::MouseButton::right);
+        button(true, BUTTON_RIGHT);
+      } else {
+        EXPECT_FALSE(context().mouse->last_submitted_event().pressed);
+        EXPECT_EQ(context().mouse->last_submitted_event().button, lvh::MouseButton::left);
+      }
+      EXPECT_EQ(input::testing::complete_delayed_mouse_release(state), delayed);
+      EXPECT_FALSE(context().mouse->last_submitted_event().pressed);
+      EXPECT_EQ(context().mouse->last_submitted_event().button, lvh::MouseButton::left);
+
+      // Two clicks inside 10 ms must emit the pending first release before the next down.
+      button(false);
+      button(true);
+      const auto before_second = context().mouse->submit_count();
+      button(false);
+      EXPECT_EQ(context().mouse->submit_count(), before_second + (delayed ? 2 : 1));
+      EXPECT_TRUE(context().mouse->last_submitted_event().pressed);
+      button(true);
+      EXPECT_EQ(input::testing::complete_delayed_mouse_release(state), delayed);
+      EXPECT_FALSE(context().mouse->last_submitted_event().pressed);
+
+      // Switching to relative mouse motion must not lose a pending touch release.
+      button(false);
+      button(true);
+      NV_REL_MOUSE_MOVE_PACKET relative {};
+      relative.header.size = util::endian::big<std::uint32_t>(sizeof(relative) - sizeof(relative.header.size));
+      relative.header.magic = util::endian::little<std::uint32_t>(MOUSE_MOVE_REL_MAGIC_GEN5);
+      relative.deltaX = util::endian::big<std::int16_t>(1);
+      send(relative);
+      EXPECT_EQ(input::testing::complete_delayed_mouse_release(state), delayed);
+      button(false);
+      button(true);
+      EXPECT_FALSE(input::testing::complete_delayed_mouse_release(state));
+      EXPECT_FALSE(context().mouse->last_submitted_event().pressed);
+      input::reset(state);
+    }
+  }
+}
+
 TEST_F(InputGamepadSessionTest, DisconnectReleasesADeviceWhoseDelayedButtonUpWasCancelled) {
   ASSERT_FALSE(task_pool.running());
   config::input.mouse = true;

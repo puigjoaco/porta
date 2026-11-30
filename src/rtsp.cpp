@@ -1264,6 +1264,8 @@ namespace rtsp_stream {
     args.try_emplace("x-nv-video[0].clientRefreshRateX100"sv, "0"sv);
 
     stream::config_t config;
+    config.touch_mouse_source = args.contains("x-ss-input.touchMouseSource"sv) &&
+                                args.at("x-ss-input.touchMouseSource"sv) == "1"sv;
     config.monitor.virtual_display_scale = session.virtual_display_scale;
 
     std::int64_t configuredBitrateKbps;

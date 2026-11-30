@@ -10,6 +10,8 @@
   #include <cstdlib>
   #include <optional>
   #include <string>
+  #include <sys/resource.h>
+  #include <thread>
 
   // lib includes
   #include <gtest/gtest.h>
@@ -86,6 +88,18 @@ namespace {
     }
   };
 }  // namespace
+
+TEST(ThreadPriority, AdjustsOnlyTheCallingThreadWithoutCapabilities) {
+  const int caller_nice = getpriority(PRIO_PROCESS, 0);
+  int worker_nice = 0;
+  std::thread worker {[&] {
+    platf::adjust_thread_priority(platf::thread_priority_e::low);
+    worker_nice = getpriority(PRIO_PROCESS, 0);
+  }};
+  worker.join();
+  EXPECT_EQ(worker_nice, 10);
+  EXPECT_EQ(getpriority(PRIO_PROCESS, 0), caller_nice);
+}
 
 TEST_F(ProcessEnvironmentSecurity, RemovesModuleLoaders) {
   std::array<std::optional<environment_guard_t>, unsafe_environment_variables.size()> guards;
