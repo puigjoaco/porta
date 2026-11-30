@@ -75,6 +75,11 @@ def inner(destination):
             time.sleep(.05)
         pulse("load-module", "module-null-sink", "sink_name=porta_fixture")
         pulse("load-module", "module-null-sink", "sink_name=porta_user_choice")
+        pulse("set-default-sink", "porta_fixture")
+        topology = start("audio-topology", [str(BUILD / "tests/test_sunshine"),
+                                            "--gtest_filter=Porta*:Microphone.*:Camera.*"])
+        assert topology.wait(timeout=20) == 0, "Porta device topology/layout/capture test failed"
+        assert pulse("get-default-sink") == "porta_fixture", "previous default sink was not restored"
         for mode in ("normal", "disabled", "crash", "user-choice"):
             pulse("set-default-source", "porta_fixture.monitor")
             expected = pulse("get-default-source")

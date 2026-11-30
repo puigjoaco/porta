@@ -627,6 +627,33 @@ class RuntimePreparationTest(unittest.TestCase):
 class StatusIdentityTest(unittest.TestCase):
     """A stale status file cannot advertise a disconnected client after host death/pid reuse."""
 
+    def test_pre_camera_host_status_preserves_clients_after_package_upgrade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            proc = root / "proc/51"
+            proc.mkdir(parents=True)
+            (proc / "stat").write_text("51 (porta host) S 40 " + "0 " * 17 + "321\n")
+            stream = root / "streaming.json"
+            data = {"pid": 51, "start_ticks": "321", "clients": ["fixture-client"]}
+            stream.write_text(json.dumps(data))
+            read = lambda uid, pid: ctl.streaming_status(uid, pid, root / "proc", root)
+            self.assertEqual(read(os.getuid(), 40), {
+                "clients": ["fixture-client"], "camera_ready": False, "camera_error": "status_unknown"})
+            execute = lambda args: "porta-host@fixture.service" if "systemd-escape" in args[0] else \
+                "LoadState=loaded\nUnitFileState=enabled\nActiveState=active\nSubState=running\nMainPID=40\n"
+            value = ctl.status(SimpleNamespace(pw_uid=os.getuid(), pw_name="fixture"), execute, read)
+            self.assertTrue(value["streaming"])
+            self.assertEqual(value["current_client"], "fixture-client")
+            self.assertEqual(value["camera_error"], "status_unknown")
+            data["clients"] = []
+            stream.write_text(json.dumps(data))
+            self.assertFalse(ctl.status(SimpleNamespace(pw_uid=os.getuid(), pw_name="fixture"), execute, read)["streaming"])
+            self.assertIsNone(read(os.getuid(), 41))
+            for invalid in ({"start_ticks": "320"}, {"clients": [7]}, {"camera_error": None},
+                            {"camera_ready": "true"}, {"camera_ready": None, "camera_error": None}):
+                stream.write_text(json.dumps(dict(data, **invalid)))
+                self.assertIsNone(read(os.getuid(), 40))
+
     def test_status_requires_parent_start_ticks_and_owner(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

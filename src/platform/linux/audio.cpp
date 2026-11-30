@@ -3,7 +3,9 @@
  * @brief Definitions for audio control on Linux.
  */
 // standard includes
+#include <atomic>
 #include <bitset>
+#include <mutex>
 #include <sstream>
 #include <thread>
 
@@ -54,7 +56,11 @@ namespace platf {
 
     ss << pa_channel_position_to_string(position_mapping[mapping[channels - 1]]);
 
+#ifdef SUNSHINE_BUILD_PORTA
+    ss << " sink_properties=\"device.description='Porta (remote speaker)' node.virtual=true\""sv;
+#else
     ss << " sink_properties=device.description="sv << name;
+#endif
     auto result = ss.str();
 
     BOOST_LOG(debug) << "null-sink args: "sv << result;
@@ -66,6 +72,17 @@ namespace platf {
    */
   struct mic_attr_t: public mic_t {
     util::safe_ptr<pa_simple, pa_simple_free> mic;  ///< PulseAudio simple recording stream for microphone capture.
+#ifdef SUNSHINE_BUILD_PORTA
+    std::shared_ptr<std::atomic_uint> active_captures;  ///< Shared count preserving the first active stream's sink layout.
+
+    /** @brief Release capture before allowing another session to replace its sink. */
+    ~mic_attr_t() override {
+      mic.reset();
+      if (active_captures) {
+        --*active_captures;
+      }
+    }
+#endif
 
     /**
      * @brief Deliver a captured audio sample to Sunshine's audio pipeline.
@@ -292,6 +309,11 @@ namespace platf {
       loop_t loop;  ///< PulseAudio threaded mainloop instance.
       ctx_t ctx;  ///< PulseAudio threaded mainloop context.
       std::string requested_sink;  ///< Requested sink.
+#ifdef SUNSHINE_BUILD_PORTA
+      std::shared_ptr<std::atomic_uint> active_captures = std::make_shared<std::atomic_uint>(0);  ///< Live captures using the selected layout.
+      std::recursive_mutex selection_mutex;  ///< Serialize layout replacement and capture creation across clients.
+      std::vector<std::uint32_t> legacy_modules;  ///< All designated null-sink modules left by older hosts, including duplicate names.
+#endif
 
       struct {
         std::uint32_t stereo = PA_INVALID_INDEX;  ///< PulseAudio module index for the stereo null sink.
@@ -424,6 +446,9 @@ namespace platf {
        * @return Host and virtual sink names when the backend can report them.
        */
       std::optional<sink_t> sink_info() override {
+#ifdef SUNSHINE_BUILD_PORTA
+        std::lock_guard lock(selection_mutex);
+#endif
         constexpr auto stereo = "sink-sunshine-stereo";
         constexpr auto surround51 = "sink-sunshine-surround51";
         constexpr auto surround71 = "sink-sunshine-surround71";
@@ -433,7 +458,7 @@ namespace platf {
         sink_t sink;
 
         // Count of all virtual sinks that are created by us
-        int nullcount = 0;
+        [[maybe_unused]] int nullcount = 0;
 
         cb_t<pa_sink_info *> f = [&](ctx_t::pointer ctx, const pa_sink_info *sink_info, int eol) {
           if (!sink_info) {
@@ -448,6 +473,17 @@ namespace platf {
           }
 
           // Ensure Sunshine won't create a sink that already exists.
+#ifdef SUNSHINE_BUILD_PORTA
+          // Adopt only the designated virtual modules, never a hardware device.
+          const auto factory = pa_proplist_gets(sink_info->proplist, "factory.name");
+          const bool is_null = (factory && !std::strcmp(factory, "support.null-audio-sink")) || (sink_info->driver && !std::strcmp(sink_info->driver, "module-null-sink.c"));
+          if (is_null && sink_info->card == PA_INVALID_INDEX && sink_info->owner_module != PA_INVALID_INDEX &&
+              (!std::strcmp(sink_info->name, stereo) || !std::strcmp(sink_info->name, surround51) || !std::strcmp(sink_info->name, surround71)) &&
+              sink_info->owner_module != index.stereo && sink_info->owner_module != index.surround51 && sink_info->owner_module != index.surround71 &&
+              std::find(legacy_modules.begin(), legacy_modules.end(), sink_info->owner_module) == legacy_modules.end()) {
+            legacy_modules.push_back(sink_info->owner_module);
+          }
+#else
           if (!std::strcmp(sink_info->name, stereo)) {
             index.stereo = sink_info->owner_module;
 
@@ -461,6 +497,7 @@ namespace platf {
 
             ++nullcount;
           }
+#endif
         };
 
         op_t op {pa_context_get_sink_info_list(ctx.get(), cb<pa_sink_info *>, &f)};
@@ -480,6 +517,10 @@ namespace platf {
         auto sink_name = get_default_sink_name();
         sink.host = sink_name;
 
+#ifdef SUNSHINE_BUILD_PORTA
+        // Advertise layouts without creating devices before channel negotiation.
+        sink.null = sink_t::null_t {stereo, surround51, surround71};
+#else
         if (index.stereo == PA_INVALID_INDEX) {
           index.stereo = load_null(stereo, speaker::map_stereo.data(), static_cast<int>(speaker::map_stereo.size()));
           if (index.stereo == PA_INVALID_INDEX) {
@@ -515,8 +556,58 @@ namespace platf {
           sink.null = std::make_optional(sink_t::null_t {stereo, surround51, surround71});
         }
 
+#endif
         return std::make_optional(std::move(sink));
       }
+
+#ifdef SUNSHINE_BUILD_PORTA
+      /**
+       * @brief Create only the selected Porta layout, removing the previous owned sink first.
+       * @param sink Stable internal sink name selected by the capture pipeline.
+       * @return Zero on success or for a hardware sink; negative on module failure.
+       */
+      int prepare_sink(const std::string &sink) {
+        const std::uint8_t *mapping;
+        int channels;
+        std::uint32_t *selected;
+        if (sink == "sink-sunshine-stereo") {
+          mapping = speaker::map_stereo.data();
+          channels = 2;
+          selected = &index.stereo;
+        } else if (sink == "sink-sunshine-surround51") {
+          mapping = speaker::map_surround51.data();
+          channels = 6;
+          selected = &index.surround51;
+        } else if (sink == "sink-sunshine-surround71") {
+          mapping = speaker::map_surround71.data();
+          channels = 8;
+          selected = &index.surround71;
+        } else {
+          return 0;
+        }
+        if (*selected != PA_INVALID_INDEX && requested_sink == sink && legacy_modules.empty()) {
+          return 0;
+        }
+        if (*active_captures != 0) {
+          return -1;
+        }
+        for (auto &module : legacy_modules) {
+          if (unload_null(module)) {
+            return -1;
+          }
+          module = PA_INVALID_INDEX;
+        }
+        legacy_modules.clear();
+        for (auto module : {&index.stereo, &index.surround51, &index.surround71}) {
+          if (unload_null(*module)) {
+            return -1;
+          }
+          *module = PA_INVALID_INDEX;
+        }
+        *selected = load_null(sink.c_str(), mapping, channels);
+        return *selected == PA_INVALID_INDEX ? -1 : 0;
+      }
+#endif
 
       /**
        * @brief Get default sink name.
@@ -594,6 +685,18 @@ namespace platf {
        * @return Microphone capture object for the requested audio layout.
        */
       std::unique_ptr<mic_t> microphone(const std::uint8_t *mapping, int channels, std::uint32_t sample_rate, std::uint32_t frame_size, bool continuous_audio, [[maybe_unused]] bool host_audio_enabled) override {
+#ifdef SUNSHINE_BUILD_PORTA
+        std::lock_guard lock(selection_mutex);
+        // The display controller may retain the audio context between streams.
+        // A subsequent surround session must not inherit the stereo layout.
+        if (requested_sink == "sink-sunshine-stereo" || requested_sink == "sink-sunshine-surround51" || requested_sink == "sink-sunshine-surround71") {
+          const auto layout = channels == 8 ? "sink-sunshine-surround71" : channels == 6 ? "sink-sunshine-surround51" :
+                                                                                           "sink-sunshine-stereo";
+          if (*active_captures == 0 && requested_sink != layout && set_sink(layout)) {
+            return nullptr;
+          }
+        }
+#endif
         // Sink choice priority:
         // 1. Config sink
         // 2. Last sink swapped to (Usually virtual in this case)
@@ -602,6 +705,12 @@ namespace platf {
         // but this happens right after the swap so the default returned by PA was not
         // the new one just set!
         auto sink_name = config::audio.sink;
+#ifdef SUNSHINE_BUILD_PORTA
+        // A configured virtual layout follows negotiation; physical overrides retain priority.
+        if (!requested_sink.empty() && (sink_name == "sink-sunshine-stereo" || sink_name == "sink-sunshine-surround51" || sink_name == "sink-sunshine-surround71")) {
+          sink_name = requested_sink;
+        }
+#endif
         if (sink_name.empty()) {
           sink_name = requested_sink;
         }
@@ -609,7 +718,14 @@ namespace platf {
           sink_name = get_default_sink_name();
         }
 
-        return ::platf::microphone(mapping, channels, sample_rate, frame_size, get_monitor_name(sink_name));
+        auto mic = ::platf::microphone(mapping, channels, sample_rate, frame_size, get_monitor_name(sink_name));
+#ifdef SUNSHINE_BUILD_PORTA
+        if (mic) {
+          static_cast<mic_attr_t *>(mic.get())->active_captures = active_captures;
+          ++*active_captures;
+        }
+#endif
+        return mic;
       }
 
       bool is_sink_available(const std::string &sink) override {
@@ -624,6 +740,12 @@ namespace platf {
        * @return Status from updating sink.
        */
       int set_sink(const std::string &sink) override {
+#ifdef SUNSHINE_BUILD_PORTA
+        std::lock_guard lock(selection_mutex);
+        if (prepare_sink(sink)) {
+          return -1;
+        }
+#endif
         auto alarm = safe::make_alarm<int>();
 
         BOOST_LOG(info) << "Setting default sink to: ["sv << sink << "]"sv;
@@ -654,6 +776,11 @@ namespace platf {
       }
 
       ~server_t() override {
+#ifdef SUNSHINE_BUILD_PORTA
+        for (auto module : legacy_modules) {
+          unload_null(module);
+        }
+#endif
         unload_null(index.stereo);
         unload_null(index.surround51);
         unload_null(index.surround71);

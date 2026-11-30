@@ -212,7 +212,13 @@ namespace audio {
     if (!ref->sink_flag->exchange(true, std::memory_order_acquire)) {
       // If the selected sink is different than the current one, change sinks.
       ref->restore_sink = ref->sink.host != *sink;
-      if (ref->restore_sink) {
+      bool select = ref->restore_sink;
+#ifdef SUNSHINE_BUILD_PORTA
+      // A virtual sink left as default (e.g. by a crashed older host) still needs
+      // the negotiated layout prepared and legacy duplicates consolidated.
+      select = true;
+#endif
+      if (select) {
         if (control->set_sink(*sink)) {
           return;
         }

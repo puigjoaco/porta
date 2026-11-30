@@ -27,6 +27,11 @@ namespace microphone {
   namespace {
     std::atomic_bool claimed = false;  ///< One stable source name, one session owner.
     constexpr auto source_name = "sunshine_microphone";  ///< Stable app-visible source name.
+  #ifdef SUNSHINE_BUILD_PORTA
+    constexpr auto source_description = "Porta Microphone";  ///< Human-readable Porta input name.
+  #else
+    constexpr auto source_description = "Sunshine Microphone";  ///< Human-readable Sunshine input name.
+  #endif
 
     /** @brief Bounded synchronous Pulse connection, used only in the independent guardian. */
     struct pulse_t {
@@ -139,8 +144,8 @@ namespace microphone {
         if (!loop) {
           return;
         }
-        auto props = pw_properties_new(PW_KEY_NODE_VIRTUAL, "true", PW_KEY_NODE_WANT_DRIVER, "true", PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_CLASS, "Audio/Source", PW_KEY_NODE_NAME, source_name, PW_KEY_NODE_DESCRIPTION, "Sunshine Microphone", PW_KEY_AUDIO_RATE, "48000", PW_KEY_AUDIO_CHANNELS, "1", PW_KEY_NODE_LATENCY, "480/48000", PW_KEY_PRIORITY_SESSION, "0", nullptr);
-        stream = pw_stream_new_simple(pw_thread_loop_get_loop(loop), "Sunshine Microphone", props, &events, this);
+        auto props = pw_properties_new(PW_KEY_NODE_VIRTUAL, "true", PW_KEY_NODE_WANT_DRIVER, "true", PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_CLASS, "Audio/Source", PW_KEY_NODE_NAME, source_name, PW_KEY_NODE_DESCRIPTION, source_description, PW_KEY_AUDIO_RATE, "48000", PW_KEY_AUDIO_CHANNELS, "1", PW_KEY_NODE_LATENCY, "480/48000", PW_KEY_PRIORITY_SESSION, "0", nullptr);
+        stream = pw_stream_new_simple(pw_thread_loop_get_loop(loop), source_description, props, &events, this);
         if (!stream) {
           return;
         }

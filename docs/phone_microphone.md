@@ -33,6 +33,31 @@ at a time owns its audio. After its first use, the node remains silent across
 mute, pause, and reconnect so recording applications keep their existing links.
 It disappears when Sunshine exits. No previous speech remains queued on stop.
 
+Porta builds display this same stable source as **Porta Microphone**. The guardian
+continues to identify it by `sunshine_microphone`; branding does not change the
+default-source switch or restore behavior. Ordinary Sunshine builds retain
+**Sunshine Microphone**.
+
+Porta creates only the negotiated stereo, 5.1 or 7.1 output, displayed as
+**Porta (remote speaker)**, when that virtual output is selected. Device discovery
+does not create the other layouts. The stable internal names remain
+`sink-sunshine-stereo`, `sink-sunshine-surround51` and `sink-sunshine-surround71`.
+After capture ends, a retained controller can replace its owned sink for the next
+session's channel count; it never replaces a sink still used by an active capture.
+The controller also adopts the designated `sink-sunshine-*` virtual modules left
+by an older host, replacing them with the single branded output on selection.
+Hardware devices and unrelated modules are not renamed or removed. Non-Porta
+builds retain all three virtual outputs.
+
+PulseAudio compatibility exposes a monitor for each sink, including virtual
+ones. The single selected output therefore still has a **Monitor of Porta
+(remote speaker)** source in Pulse tools and apps that explicitly list monitors.
+This is the output capture endpoint, not another remote microphone. It remains
+available because streaming records it with the existing low-latency buffer
+settings. Hiding the entire PipeWire node would also hide the selectable speaker;
+no global device rules or session policy are changed to suppress its monitor.
+Native PipeWire has one remote `Audio/Source` node: **Porta Microphone**.
+
 An independent, unprivileged guardian uses PulseAudio's default-source API,
 mirroring the existing default-sink switch. It remembers the previous default
 in memory, selects the phone source for that streaming session, and restores the
@@ -44,7 +69,8 @@ source names are written to a state file.
 Both Sunshine and Porta default `microphone_switch_default` to `enabled`. The
 Porta service honors `microphone_switch_default = disabled` in
 `~/.config/porta/host/host.conf` to opt out; applications can still select
-**Sunshine Microphone** explicitly. Hosting and outgoing Porta connections are
+**Porta Microphone** (or **Sunshine Microphone** in upstream builds) explicitly.
+Hosting and outgoing Porta connections are
 mutually exclusive: the client's LocalRoleGuard blocks outgoing connections
 while hosting, and the host rejects launch/resume while the outgoing lock is held.
 The previous feedback-loop workaround is no longer needed. On the first launch
@@ -74,7 +100,10 @@ cmake-build-kwin/tests/test_sunshine --gtest_filter='Microphone.*'
 heavy python3 tests/integration/linux/porta_microphone_isolated.py ARTIFACT_DIR
 ```
 
-The isolated harness starts private PipeWire/Pulse and D-Bus servers and enables
+The isolated harness first verifies one Porta output and microphone, stereo to
+5.1 to 7.1 to stereo replacement with a retained controller, real monitor capture
+on every channel, and default-sink restoration. It then runs the microphone
+checks below. It starts private PipeWire/Pulse and D-Bus servers and enables
 `SUNSHINE_TEST_MICROPHONE_INTEGRATION` only inside that environment. It
 feeds synthetic Opus, records the native source with `pw-record`, checks a 733 Hz
 tone (which exposes whole-frame skips), measures packet-to-record latency, and
