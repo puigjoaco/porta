@@ -64,6 +64,9 @@ def streaming_status(uid, main_pid, proc=Path("/proc"), directory=None):
         clients = value["clients"]
         if not isinstance(clients, list) or any(not isinstance(name, str) for name in clients):
             return None
+        # Hosts predating camera status still publish trustworthy streaming state.
+        if "camera_ready" not in value and "camera_error" not in value:
+            return {"clients": clients, "camera_ready": False, "camera_error": "status_unknown"}
         ready, error = value.get("camera_ready"), value.get("camera_error")
         if type(ready) is not bool or (error is not None and
                 (not isinstance(error, str) or len(error) > 256)) or (ready and error is not None):

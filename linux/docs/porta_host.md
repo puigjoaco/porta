@@ -236,6 +236,12 @@ cache. The same PID, start-time and parent validation applies to camera fields;
 malformed camera fields invalidate the status record. No network service/port
 is added for status.
 
+During a package upgrade, a still-running older host may publish a status record
+without either camera field. Its validated client list remains authoritative:
+`streaming`, `clients` and `current_client` are preserved, while `camera_ready`
+is `false` and `camera_error` is `status_unknown` until the upgraded host starts.
+PID, parent, start-time, ownership, size and client validation still apply.
+
 Failure exits nonzero. Mutation/authorization failures return JSON with
 `ok: false`, `error: authorization_or_action_failed` and `exit_code`; execution
 failures emit a generic JSON error on stderr. The Qt client should use process
