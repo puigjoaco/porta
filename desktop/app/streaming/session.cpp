@@ -2150,6 +2150,13 @@ void Session::start()
         SDL_Rect safeArea;
         if (StreamUtils::getNativeDesktopMode(getDisplayIndex(), &mode, &safeArea)) {
             m_TargetScreenNativeSize = QSize(mode.w, mode.h);
+            // Wayland reports QScreen::devicePixelRatio as the rounded-up integer
+            // output scale (2 for a 1.4x panel). Native pixels over logical width
+            // give the user's actual fractional scale.
+            const int logicalWidth = m_QtWindow->screen()->geometry().width();
+            if (logicalWidth > 0) {
+                m_TargetScreenScale = static_cast<qreal>(mode.w) / logicalWidth;
+            }
         }
     }
 
