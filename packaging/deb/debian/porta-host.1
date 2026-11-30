@@ -4,14 +4,17 @@ porta-host \- optional Porta remote desktop host
 .SH SYNOPSIS
 .B porta-host --version
 .SH DESCRIPTION
-This is Porta's modified Sunshine streaming host. The package's system service
+This is the Porta streaming host. The package's system service
 runs it as the selected desktop user through a session supervisor and recovery
 guardian. Use porta-hostctl for normal host lifecycle operations.
 .PP
-For one-time adoption of existing Sunshine configuration, stop the legacy host
+For one-time adoption of existing legacy host configuration, stop the legacy host
 and run /usr/libexec/porta/porta-host-launch migrate as the desktop user.
 The operation copies configuration and pairing state without changing originals.
-It does not merge or overwrite an existing Porta host configuration tree.
+An existing Porta host keeps its settings, certificates and pairing identity.
+Legacy host filenames inside that tree are upgraded atomically once; conflicting
+files are retained under distinct legacy filenames. New defaults are host.conf,
+host-state.json and host.log. Existing certificates are never regenerated.
 .SH SEE ALSO
 .BR porta (1),
 .BR porta-hostctl (1)

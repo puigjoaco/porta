@@ -99,13 +99,19 @@ their boot links. The bare template is excluded. Offline removal can still remov
 boot links without contacting a running manager. An upgrade does neither, keeping
 the user's current stream and explicit opt-in. `postrm remove/purge/disappear`
 reloads systemd/udev. User configuration, pairing keys, preferences and recovery
-snapshots survive removal and purge. The package never removes or stops a legacy
-Sunshine deployment.
+snapshots survive removal and purge. The package never removes or stops a
+legacy host deployment.
 
 After installation, run `porta-hostctl status --json` as the desktop user.
 Hosting is enabled explicitly with `porta-hostctl enable --json`, which invokes
 polkit administrator authentication. Disable it with
 `porta-hostctl disable --json` and wait for desktop restore before maintenance.
+
+The host launcher upgrades legacy filenames in an existing Porta host directory
+once, using a synced private copy and an atomic directory exchange. Settings,
+certificates, private keys and pairing identity survive; existing `host.conf`
+wins and conflicting files are retained with distinct `.legacy-N` suffixes.
+New defaults are `host.conf`, `host-state.json` and `host.log`.
 
 ## Verification without installation
 

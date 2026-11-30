@@ -19,6 +19,18 @@ def output(*args):
     return subprocess.check_output(list(map(str, args)), text=True, stderr=subprocess.STDOUT)
 
 
+def reference_target(path):
+    """Map only intentionally retired fixed branding paths to their shipped replacements."""
+    if path in ('/usr/share/porta/host/sunshine-kwin-output',
+                '/usr/libexec/porta/sunshine-kwin-output'):
+        return path.replace('sunshine-kwin-output', 'porta-kwin-output')
+    if path == '/usr/share/porta/host/web/sunshine-esm-stats.json':
+        return '/usr/share/porta/host/web/porta-esm-stats.json'
+    if re.fullmatch(r'/usr/share/porta/host/web/images/(?:logo-sunshine(?:-(?:16|45))?|sunshine(?:-(?:locked|pausing|playing)(?:-(?:16|45))?)?)\.(?:png|svg|ico)', path):
+        return '/usr/share/porta/host/web/images/porta.png'
+    return path
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('package', type=Path)
@@ -90,18 +102,33 @@ def main():
     for path in ('usr/bin/porta', 'usr/bin/porta-host', 'usr/bin/porta-hostctl',
                  'usr/libexec/porta/porta-host-launch', 'usr/libexec/porta/porta-host-admin',
                  'usr/libexec/porta/porta-host-runtime',
-                 'usr/share/porta/host/sunshine-kwin-output'):
+                 'usr/share/porta/host/porta-kwin-output',
+                 'usr/libexec/porta/porta-kwin-output'):
         assert (extracted / path).stat().st_mode & 0o777 == 0o755, path
     for path in ('usr/libexec/porta/porta_host.py', 'usr/libexec/porta/porta_hostctl.py',
                  'usr/libexec/porta/porta_camera.py',
                  'usr/libexec/porta/porta_paths.py', 'usr/lib/systemd/system/porta-host@.service',
                  'usr/share/polkit-1/actions/org.porta.host.policy'):
         assert (extracted / path).stat().st_mode & 0o777 == 0o644, path
+    # Legal notices retain required upstream attribution; ordinary web assets do not.
+    web = extracted / 'usr/share/porta/host/web'
+    for item in web.rglob('*'):
+        assert not re.search(r'sunshine|moonlight', item.name, re.I), item
+    for locale in (web / 'assets/locale').glob('*.json'):
+        def check_values(value):
+            """Keep compatibility keys while rejecting upstream brands in visible locale values."""
+            if isinstance(value, dict):
+                for child in value.values():
+                    check_values(child)
+            elif isinstance(value, str):
+                assert not re.search(r'sunshine|moonlight', value, re.I), locale
+        check_values(json.loads(locale.read_text()))
     reference_missing = []
     if args.reference_manifest:
         reference_missing = [p for p in args.reference_manifest.read_text().splitlines()
-                             if p != SUNSHINE_ICON and not (extracted / p.lstrip('/')).is_file()]
+                             if p != SUNSHINE_ICON and not (extracted / reference_target(p).lstrip('/')).is_file()]
         # Reused historical build directories contained obsolete hashed bundles.
+        # Renamed fixed assets above must resolve to their Porta replacements.
         # Everything else in the reference is a required fixed package path.
         assert all(re.match(r'/usr/share/porta/host/web/assets/[^/]+-[\w-]+\.(js|css)$', p)
                    for p in reference_missing), reference_missing

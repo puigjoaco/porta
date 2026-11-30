@@ -237,10 +237,10 @@ def main():
     (stage / SUNSHINE_ICON.lstrip('/')).unlink()
     # Preserve the asset lookup path, with architecture-dependent code in
     # libexec rather than usr/share (Debian Policy 10.2).
-    helper = stage / 'usr/share/porta/host/sunshine-kwin-output'
-    helper_target = stage / 'usr/libexec/porta/sunshine-kwin-output'
+    helper = stage / 'usr/share/porta/host/porta-kwin-output'
+    helper_target = stage / 'usr/libexec/porta/porta-kwin-output'
     helper.rename(helper_target)
-    helper.symlink_to('../../../libexec/porta/sunshine-kwin-output')
+    helper.symlink_to('../../../libexec/porta/porta-kwin-output')
     for module in (stage / 'usr/libexec/porta').glob('*.py'):
         contents = module.read_text()
         if contents.startswith('#!'):
@@ -285,7 +285,7 @@ def main():
                run('date', '-u', f'--date=@{epoch}', '-R', capture=True) + '\n')
     for name in ('porta', 'porta-host'):
         run('strip', '--strip-unneeded', stage / 'usr/bin' / name)
-    run('strip', '--strip-unneeded', stage / 'usr/share/porta/host/sunshine-kwin-output')
+    run('strip', '--strip-unneeded', stage / 'usr/share/porta/host/porta-kwin-output')
     # dpkg-shlibdeps needs a source-style debian/control, only in scratch space.
     debian = build / 'debian'
     debian.mkdir(exist_ok=True)
@@ -294,7 +294,7 @@ def main():
                                   'Package: porta\nArchitecture: amd64\nDescription: Porta\n')
     shared = run('dpkg-shlibdeps', '-O', '-e' + str(stage / 'usr/bin/porta'),
                  '-e' + str(stage / 'usr/bin/porta-host'),
-                 '-e' + str(stage / 'usr/share/porta/host/sunshine-kwin-output'),
+                 '-e' + str(stage / 'usr/share/porta/host/porta-kwin-output'),
                  cwd=build, capture=True).removeprefix('shlibs:Depends=')
     if re.search(r'cuda|nvidia|nvenc', shared, re.I):
         raise RuntimeError(f'Unexpected mandatory NVIDIA dependency: {shared}')
