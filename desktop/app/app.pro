@@ -215,6 +215,7 @@ SOURCES += \
     wm.cpp
 
 HEADERS += \
+    streaming/audio/renderers/playbackbuffer.h \
     backend/phonebackend.h \
     backend/phonemanager.h \
     backend/localroleguard.h \

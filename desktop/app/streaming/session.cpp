@@ -1573,13 +1573,12 @@ private:
 
         uint32_t rtt = 0, variance = 0;
         LiGetEstimatedRttInfo(&rtt, &variance);
+        // Audio teardown snapshots its final device/underrun statistics.
+        LiStopConnection();
         if (!m_Session->m_LatencyStats.save(m_Session->m_LatencyRenderer.constData(),
                                           m_Session->m_LatencyBackend.constData(), rtt, variance)) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Unable to save Porta session latency summary");
         }
-
-        // Finish cleanup of the connection state
-        LiStopConnection();
 
         // Perform a best-effort app quit
         if (shouldQuit) {

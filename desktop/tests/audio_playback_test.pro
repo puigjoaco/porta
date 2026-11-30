@@ -1,0 +1,10 @@
+QT = core
+CONFIG += console c++17 link_pkgconfig
+CONFIG -= app_bundle
+TARGET = audio_playback_probe
+QMAKE_CXXFLAGS += -UNDEBUG
+DEFINES += HAVE_PULSE_MICROPHONE
+PKGCONFIG += sdl2 libpulse
+INCLUDEPATH += ../app ../app/streaming/audio/renderers ../moonlight-common-c/moonlight-common-c/src
+SOURCES += audio_playback_probe.cpp ../app/streaming/audio/renderers/sdlaud.cpp
+HEADERS += ../app/streaming/audio/renderers/sdl.h ../app/streaming/audio/renderers/playbackbuffer.h

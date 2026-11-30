@@ -140,6 +140,8 @@ int Session::arInit(int /* audioConfiguration */,
 
 void Session::arCleanup()
 {
+    if (s_ActiveSession->m_AudioRenderer)
+        s_ActiveSession->m_LatencyStats.audio(s_ActiveSession->m_AudioRenderer->latencySummary());
     delete s_ActiveSession->m_AudioRenderer;
     s_ActiveSession->m_AudioRenderer = nullptr;
 
@@ -165,6 +167,13 @@ void Session::arDecodeAndPlaySample(char* sampleData, int sampleLength)
     }
 #endif
 
+    // Notify the callback even when this packet will be discarded. Otherwise
+    // intentional focus-loss silence would grow the adaptive playback target.
+    const bool audioMuted = s_ActiveSession->m_AudioMuted;
+    if (s_ActiveSession->m_AudioRenderer != nullptr) {
+        s_ActiveSession->m_AudioRenderer->setMuted(audioMuted);
+    }
+
     // See if we need to drop this sample
     if (s_ActiveSession->m_DropAudioEndTime != 0) {
         if (SDL_TICKS_PASSED(SDL_GetTicks(), s_ActiveSession->m_DropAudioEndTime)) {
@@ -183,7 +192,7 @@ void Session::arDecodeAndPlaySample(char* sampleData, int sampleLength)
     s_ActiveSession->m_AudioSampleCount++;
 
     // If audio is muted, don't decode or play the audio
-    if (s_ActiveSession->m_AudioMuted) {
+    if (audioMuted) {
         return;
     }
 
@@ -229,6 +238,7 @@ void Session::arDecodeAndPlaySample(char* sampleData, int sampleLength)
             opus_multistream_decoder_destroy(s_ActiveSession->m_OpusDecoder);
             s_ActiveSession->m_OpusDecoder = nullptr;
 
+            s_ActiveSession->m_LatencyStats.audio(s_ActiveSession->m_AudioRenderer->latencySummary());
             delete s_ActiveSession->m_AudioRenderer;
             s_ActiveSession->m_AudioRenderer = nullptr;
         }

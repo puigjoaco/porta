@@ -2,11 +2,16 @@
 
 #include <Limelight.h>
 #include <QtGlobal>
+#include <QJsonObject>
 
 class IAudioRenderer
 {
 public:
     virtual ~IAudioRenderer() {}
+
+    virtual QJsonObject latencySummary() { return {}; }
+
+    virtual void setMuted(bool) {}
 
     virtual bool prepareForPlayback(const OPUS_MULTISTREAM_CONFIGURATION* opusConfig) = 0;
 
