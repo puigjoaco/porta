@@ -172,7 +172,7 @@ public class ConnectSheet extends BottomSheetDialogFragment {
         return scroll;
     }
 
-    private static boolean waitingForDiscovery(ComputerDetails c) {
+    public static boolean waitingForDiscovery(ComputerDetails c) {
         return c.state == ComputerDetails.State.UNKNOWN
                 || (c.state == ComputerDetails.State.ONLINE
                         && (c.pairState == null || c.activeAddress == null));

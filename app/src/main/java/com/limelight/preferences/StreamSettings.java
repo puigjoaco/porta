@@ -39,6 +39,7 @@ import java.util.Arrays;
 
 public class StreamSettings extends Activity {
     private PreferenceConfiguration previousPrefs;
+    private com.limelight.porta.PortaSettingsView compactSettings;
     private int portaNightMode;
     private int previousDisplayPixelCount;
 
@@ -64,7 +65,17 @@ public class StreamSettings extends Activity {
 
         UiHelper.setLocale(this);
 
-        setContentView(R.layout.activity_stream_settings);
+        if (getIntent().getBooleanExtra("portaAdvanced", false)) {
+            setContentView(R.layout.activity_stream_settings);
+        } else {
+            com.limelight.porta.PortaSettingsView settings = new com.limelight.porta.PortaSettingsView(this,
+                    this::onBackPressed,
+                    () -> startActivity(new Intent(this, StreamSettings.class).putExtra("portaAdvanced", true)),
+                    () -> com.limelight.utils.HelpLauncher.launchUrl(this,"file:///android_asset/licenses/index.html"));
+            compactSettings = settings;
+            setContentView(settings);
+            UiHelper.applyStatusBarPadding(settings);
+        }
 
         UiHelper.notifyNewRootView(this);
         // UiHelper's legacy layout flags replace the theme's light-system-bar flags.
@@ -72,6 +83,12 @@ public class StreamSettings extends Activity {
                 new androidx.core.view.WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
         bars.setAppearanceLightStatusBars(getResources().getBoolean(R.bool.porta_is_light));
         bars.setAppearanceLightNavigationBars(getResources().getBoolean(R.bool.porta_is_light));
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (compactSettings != null) compactSettings.refreshPreferences();
     }
 
     @Override
@@ -89,7 +106,7 @@ public class StreamSettings extends Activity {
             }
         }
 
-        reloadSettings();
+        if (getIntent().getBooleanExtra("portaAdvanced", false)) reloadSettings();
     }
 
     @Override
@@ -109,7 +126,7 @@ public class StreamSettings extends Activity {
             // NB: We aren't using displayId here because that stays the same (DEFAULT_DISPLAY) when
             // switching between screens on a foldable device.
             if (mode.getPhysicalWidth() * mode.getPhysicalHeight() != previousDisplayPixelCount) {
-                reloadSettings();
+                if (getIntent().getBooleanExtra("portaAdvanced", false)) reloadSettings();
             }
         }
     }

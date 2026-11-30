@@ -54,13 +54,17 @@ public final class PortaViews {
     public static TextView text(Context c, CharSequence value, int sp, boolean medium) {
         TextView t = new TextView(c);
         t.setText(value);
+        t.setIncludeFontPadding(false);
         t.setTextSize(sp);
         t.setTextColor(color(c, R.color.porta_on_surface));
+        t.setFontFeatureSettings("\"cv11\", \"ss03\"");
+        if (sp >= 24) t.setLetterSpacing(-.035f);
         Typeface font = ResourcesCompat.getFont(c, R.font.inter);
         t.setTypeface(
                 Build.VERSION.SDK_INT >= 28
-                        ? Typeface.create(font, medium ? (sp >= 24 ? 600 : 500) : 400, false)
+                        ? Typeface.create(font, medium ? (sp >= 24 ? 640 : 580) : 400, false)
                         : font);
+        if (Build.VERSION.SDK_INT >= 26) t.setFontVariationSettings("'wght' " + (medium ? (sp >= 24 ? 640 : 580) : 400) + ", 'opsz' " + (sp >= 24 ? 32 : 14));
         if (Build.VERSION.SDK_INT >= 23)
             t.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_BALANCED);
         return t;
@@ -89,21 +93,28 @@ public final class PortaViews {
                         filled
                                 ? com.google.android.material.R.attr.materialButtonStyle
                                 : com.google.android.material.R.attr.materialButtonStyle);
-        if (!filled) {
-            b.setBackgroundTintList(ColorStateList.valueOf(android.graphics.Color.TRANSPARENT));
-            b.setTextColor(color(c, R.color.porta_primary));
-            b.setStrokeWidth(0);
-        }
+        b.setBackgroundTintList(ColorStateList.valueOf(color(c, filled ? R.color.porta_solid : R.color.porta_surface_container_high)));
+        b.setTextColor(color(c, filled ? R.color.porta_on_solid : R.color.porta_on_surface));
+        b.setStrokeWidth(filled ? 0 : dp(c, 1));
+        b.setStrokeColor(ColorStateList.valueOf(color(c, R.color.porta_outline_variant)));
+        b.setInsetTop(0); b.setInsetBottom(0);
+        b.setStateListAnimator(null);
+        b.setTextSize(15);
+        b.setTypeface(text(c, "", 15, true).getTypeface());
+        if (Build.VERSION.SDK_INT >= 26) b.setFontVariationSettings("'wght' 630");
         b.setText(label);
         b.setAllCaps(false);
         b.setMinHeight(dp(c, 48));
-        b.setCornerRadius(dp(c, 100));
+        b.setCornerRadius(dp(c, 16));
         return b;
     }
 
     public static MaterialButton iconButton(Context c, int icon, int label) {
         MaterialButton b = button(c, label, false);
         b.setText("");
+        b.setBackgroundTintList(ColorStateList.valueOf(android.graphics.Color.TRANSPARENT));
+        b.setStrokeWidth(0);
+        b.setCornerRadius(dp(c, 11));
         b.setContentDescription(c.getString(label));
         b.setIconResource(icon);
         b.setIconTint(ColorStateList.valueOf(color(c, R.color.porta_on_surface_variant)));
@@ -186,6 +197,46 @@ public final class PortaViews {
         i.setPadding(padding, padding, padding, padding);
         i.setBackground(background(c, R.color.porta_tertiary_container, size == 44 ? 12 : 16));
         return i;
+    }
+
+    public static boolean reducedMotion(Context c) {
+        return android.provider.Settings.Global.getFloat(c.getContentResolver(),
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0;
+    }
+
+    public static GradientDrawable panel(Context c, int color, int radius) {
+        GradientDrawable result = background(c, color, radius);
+        result.setStroke(dp(c, 1), color(c, R.color.porta_edge));
+        return result;
+    }
+
+    public static void connectStyle(MaterialButton button) {
+        Context c = button.getContext();
+        button.setBackgroundTintList(ColorStateList.valueOf(color(c, R.color.porta_primary)));
+        button.setTextColor(color(c, R.color.porta_on_primary));
+        button.setStrokeWidth(0);
+    }
+
+    public static void statusIndicator(TextView text, ComputerDetails host) {
+        Context c = text.getContext();
+        ComputerPresentation.Status state = ComputerPresentation.status(host);
+        GradientDrawable dot = new GradientDrawable();
+        dot.setShape(state == ComputerPresentation.Status.UNPAIRED ? GradientDrawable.RECTANGLE : GradientDrawable.OVAL);
+        dot.setCornerRadius(dp(c,2));
+        if (state == ComputerPresentation.Status.ONLINE) dot.setColor(color(c,R.color.porta_online));
+        else { dot.setColor(android.graphics.Color.TRANSPARENT); dot.setStroke(dp(c,1.5f),color(c,R.color.porta_outline)); }
+        dot.setBounds(0,0,dp(c,7),dp(c,7));
+        text.setCompoundDrawablesRelative(dot,null,null,null);
+        text.setCompoundDrawablePadding(dp(c,7));
+    }
+
+    public static String statusLabel(Context c, ComputerDetails host) {
+        switch (ComputerPresentation.status(host)) {
+            case ONLINE: return c.getString(R.string.porta_online) + " · " + c.getString(routeLabel(host));
+            case OFFLINE: return c.getString(R.string.porta_offline);
+            case UNPAIRED: return c.getString(R.string.porta_unpaired);
+            default: return c.getString(R.string.porta_refreshing);
+        }
     }
 
     public static int routeLabel(ComputerDetails c) {

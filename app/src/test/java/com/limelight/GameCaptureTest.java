@@ -120,5 +120,26 @@ public class GameCaptureTest {
         call("toggleCamera");
         assertEquals(CameraState.Unavailable.NONE, state().unavailable());
         assertEquals(Manifest.permission.CAMERA, shadowOf(game).getNextStartedActivity().getStringExtra("permission"));
+    }    @Test public void portaCaptureShortcutsToggleOnlyThisSession(){
+        when(overlay.modifiers()).thenReturn(mock(com.limelight.binding.input.keyboard.ModifierState.class));
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.RECORD_AUDIO,Manifest.permission.CAMERA);
+        for(int key:new int[]{android.view.KeyEvent.KEYCODE_B,android.view.KeyEvent.KEYCODE_W}){
+            ReflectionHelpers.setField(game,"modifierFlags",com.limelight.nvstream.input.KeyboardPacket.MODIFIER_CTRL | com.limelight.nvstream.input.KeyboardPacket.MODIFIER_ALT | com.limelight.nvstream.input.KeyboardPacket.MODIFIER_SHIFT);
+            assertTrue(ReflectionHelpers.callInstanceMethod(game,"handleSpecialKeyCombo",
+                    ReflectionHelpers.ClassParameter.from(int.class,key),ReflectionHelpers.ClassParameter.from(boolean.class,true),ReflectionHelpers.ClassParameter.from(int.class,key)));
+            ReflectionHelpers.setField(game,"modifierFlags",0);
+            assertFalse(ReflectionHelpers.callInstanceMethod(game,"handleSpecialKeyCombo",
+                    ReflectionHelpers.ClassParameter.from(int.class,android.view.KeyEvent.KEYCODE_SHIFT_LEFT),ReflectionHelpers.ClassParameter.from(boolean.class,false),ReflectionHelpers.ClassParameter.from(int.class,android.view.KeyEvent.KEYCODE_UNKNOWN)));
+        }
+        assertTrue(ReflectionHelpers.getField(game,"microphoneMuted"));assertFalse(state().requested());
+        assertTrue(PreferenceConfiguration.cameraEnabled(context));assertTrue(PreferenceConfiguration.microphoneEnabled(context,null));
     }
+    @Test public void disabledMicrophonePreferenceDoesNotMasqueradeAsMissingHostSupport(){
+        PreferenceManager.getDefaultSharedPreferences(context).edit().putBoolean("checkbox_phone_microphone",false).commit();
+        call("refreshMicrophone");
+        verify(overlay).setMicrophoneControl(eq(false),anyBoolean(),any());
+        verify(overlay).setMicrophoneStatus(true);
+        verify(microphone,never()).start();
+    }
+
 }

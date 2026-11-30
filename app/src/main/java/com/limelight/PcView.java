@@ -12,20 +12,15 @@ import android.preference.PreferenceManager;
 import android.view.*;
 import android.widget.*;
 
+import androidx.activity.OnBackPressedCallback;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
-import androidx.recyclerview.widget.LinearLayoutManager;
-import androidx.recyclerview.widget.RecyclerView;
 
-import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.button.MaterialButton;
-import com.google.android.material.card.MaterialCardView;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
-import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton;
 import com.google.android.material.loadingindicator.LoadingIndicator;
-import com.google.android.material.shape.ShapeAppearanceModel;
 import com.google.android.material.snackbar.Snackbar;
 import com.google.android.material.textfield.*;
 import com.limelight.binding.PlatformBinding;
@@ -54,20 +49,18 @@ import java.util.function.BooleanSupplier;
 public class PcView extends AppCompatActivity {
     public static final String EXTRA_PAIR_UUID = "PortaPairUuid";
     private final List<ComputerDetails> computers = new ArrayList<>();
-    private final HostsAdapter adapter = new HostsAdapter();
     private ComputerManagerService.ComputerManagerBinder managerBinder;
     private ShortcutHelper shortcutHelper;
-    private boolean bound, runningPolling, inForeground, freezeUpdates, firstRun;
+    private boolean bound, runningPolling, inForeground, freezeUpdates;
     private volatile boolean pairing, pairingCancelled;
     private android.app.Dialog pinDialog;
     private LinearLayout pinContent;
+    private String pinHostName;
     private MaterialButton pendingMic;
     private String pendingMicUuid;
-    private LinearLayout welcome;
-    private MaterialToolbar toolbar;
-    private LinearLayout emptyState;
-    private RecyclerView list;
-    private ExtendedFloatingActionButton add;
+    private PortaHomeView homeView;
+    private PortaPortal homePortal;
+    private FrameLayout homeRoot;
     private final ServiceConnection serviceConnection =
             new ServiceConnection() {
                 @Override
@@ -201,110 +194,18 @@ public class PcView extends AppCompatActivity {
                             insets.getSystemWindowInsetBottom());
                     return insets;
                 });
-        LinearLayout page = column(this);
-        root.addView(page, new FrameLayout.LayoutParams(-1, -1));
-        toolbar = new MaterialToolbar(this);
-        toolbar.setContentInsetsRelative(dp(this, 16), dp(this, 4));
-        LinearLayout brand = row(this);
-        brand.addView(image(this, R.drawable.porta_logo, 30, 30));
-        ImageView wordmark = image(this, R.drawable.ic_porta_wordmark, 72, 26);
-        LinearLayout.LayoutParams wp = size(this, 72, 26);
-        wp.leftMargin = dp(this, 10);
-        brand.addView(wordmark, wp);
-        brand.setContentDescription(getString(R.string.app_label));
-        toolbar.addView(
-                brand,
-                new androidx.appcompat.widget.Toolbar.LayoutParams(
-                        -2, -2, Gravity.START | Gravity.CENTER_VERTICAL));
-        android.graphics.drawable.Drawable settingsIcon =
-                androidx.appcompat.content.res.AppCompatResources.getDrawable(
-                                this, R.drawable.ic_porta_settings)
-                        .mutate();
-        settingsIcon.setTint(color(this, R.color.porta_on_surface_variant));
-        toolbar.getMenu()
-                .add(R.string.porta_settings)
-                .setIcon(settingsIcon)
-                .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
-        toolbar.setOnMenuItemClickListener(
-                item -> {
-                    startActivity(new Intent(this, StreamSettings.class));
-                    return true;
-                });
-        page.addView(toolbar, size(this, -1, 64));
-        welcome = column(this);
-        welcome.setClipChildren(false);
-        welcome.setGravity(Gravity.CENTER_HORIZONTAL);
-        welcome.setPadding(dp(this, 16), 0, dp(this, 16), 0);
-        LinearLayout hero = column(this);
-        hero.setClipChildren(false);
-        hero.setGravity(Gravity.CENTER);
-        FrameLayout heroBrand = brand(this, R.drawable.porta_logo, 96, 96, 264, 264);
-        LinearLayout.LayoutParams heroBrandLp = size(this, 264, 264);
-        heroBrandLp.setMargins(0, dp(this, -60), 0, dp(this, -60));
-        hero.addView(heroBrand, heroBrandLp);
-        space(hero, 0);
-        hero.addView(image(this, R.drawable.ic_porta_wordmark, 116, 42));
-        boolean compact =
-                getResources().getConfiguration().orientation
-                        == Configuration.ORIENTATION_LANDSCAPE;
-        hero.setVisibility(compact ? View.GONE : View.VISIBLE);
-        welcome.addView(hero, new LinearLayout.LayoutParams(-1, 0, 1));
-        LinearLayout title = row(this);
-        title.addView(
-                text(this, getString(R.string.porta_pair_title), 22, true),
-                new LinearLayout.LayoutParams(0, -2, 1));
-        LoadingIndicator loading = loading(this, 24);
-        title.addView(loading, size(this, 24, 24));
-        title.setMinimumHeight(dp(this, 56));
-        welcome.addView(title, size(this, -1, -2));
-        boolean largeText = getResources().getConfiguration().fontScale > 1.3f;
-        page.addView(
-                welcome,
-                new LinearLayout.LayoutParams(
-                        -1, compact ? -2 : 0, compact ? 0 : largeText ? 0.6f : 0.49f));
-        list = new RecyclerView(this);
-        list.setLayoutManager(new LinearLayoutManager(this));
-        list.setAdapter(adapter);
-        list.setClipToPadding(false);
-        list.setPadding(dp(this, 16), dp(this, 8), dp(this, 16), dp(this, 100));
-        page.addView(list, new LinearLayout.LayoutParams(-1, 0, largeText ? 0.4f : 0.51f));
-        emptyState = column(this);
-        emptyState.setGravity(Gravity.CENTER);
-        emptyState.setPadding(dp(this, 24), 0, dp(this, 24), dp(this, 64));
-        emptyState.addView(image(this, R.drawable.porta_arch_off, 64, 88));
-        space(emptyState, 24);
-        TextView emptyLabel = text(this, getString(R.string.porta_empty), 22, true);
-        emptyLabel.setGravity(Gravity.CENTER);
-        emptyState.addView(emptyLabel);
-        page.addView(emptyState, new LinearLayout.LayoutParams(-1, 0, 1));
-        add = new ExtendedFloatingActionButton(this);
-        add.setText(R.string.porta_add);
-        add.setShapeAppearanceModel(
-                ShapeAppearanceModel.builder().setAllCornerSizes(dp(this, 28)).build());
-        add.setStateListAnimator(null);
-        add.setElevation(getResources().getBoolean(R.bool.porta_is_light) ? dp(this, 2) : 0);
-
-        add.setIconResource(R.drawable.ic_porta_add);
-        add.setBackgroundTintList(
-                android.content.res.ColorStateList.valueOf(
-                        color(this, R.color.porta_primary_container)));
-        add.setTextColor(color(this, R.color.porta_on_primary_container));
-        add.setIconTint(
-                android.content.res.ColorStateList.valueOf(
-                        color(this, R.color.porta_on_primary_container)));
-        add.setOnClickListener(v -> showAdd());
-        FrameLayout.LayoutParams fab =
-                new FrameLayout.LayoutParams(-2, dp(this, 56), Gravity.BOTTOM | Gravity.END);
-        fab.setMargins(dp(this, 16), dp(this, 16), dp(this, 16), dp(this, 20));
-        root.addView(add, fab);
-        list.addOnScrollListener(
-                new RecyclerView.OnScrollListener() {
-                    @Override
-                    public void onScrolled(RecyclerView rv, int dx, int dy) {
-                        if (dy > 0) add.shrink();
-                        else if (dy < 0) add.extend();
-                    }
-                });
+        homeRoot = root;
+        homeView = new PortaHomeView(this, new PortaHomeView.Actions() {
+            @Override public String name(ComputerDetails host) { return displayName(host); }
+            @Override public void primary(ComputerDetails host, MaterialButton button) {
+                if (ComputerPresentation.status(host) == ComputerPresentation.Status.UNPAIRED) doPair(host);
+                else connectDesktop(host, () -> PreferenceConfiguration.cameraEnabled(PcView.this), button, () -> {});
+            }
+            @Override public void more(View anchor, ComputerDetails host) { showComputerMenu(anchor, host); }
+            @Override public void add() { showAdd(); }
+            @Override public void settings() { startActivity(new Intent(PcView.this, StreamSettings.class)); }
+        });
+        root.addView(homeView, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
         refreshPresentation();
     }
@@ -322,24 +223,10 @@ public class PcView extends AppCompatActivity {
                     .edit()
                     .putBoolean("has_paired", true)
                     .apply();
-        firstRun =
-                !paired
-                        && !getSharedPreferences("porta_home", MODE_PRIVATE)
-                                .getBoolean("has_paired", false);
-        if (welcome == null) return;
-        toolbar.setVisibility(
-                firstRun
-                                && getResources().getConfiguration().orientation
-                                        != Configuration.ORIENTATION_LANDSCAPE
-                        ? View.GONE
-                        : View.VISIBLE);
-        welcome.setVisibility(firstRun ? View.VISIBLE : View.GONE);
-        add.setVisibility(firstRun ? View.GONE : View.VISIBLE);
-        boolean isEmpty = !firstRun && computers.isEmpty();
-        emptyState.setVisibility(isEmpty ? View.VISIBLE : View.GONE);
-        list.setVisibility(isEmpty ? View.GONE : View.VISIBLE);
         computers.sort(ComputerPresentation.ORDER);
-        adapter.notifyDataSetChanged();
+        if (homeView != null && homePortal == null) {
+            homeView.update(computers, getSharedPreferences("porta_home", MODE_PRIVATE).getString("selected", null));
+        }
         androidx.fragment.app.Fragment sheet =
                 getSupportFragmentManager().findFragmentByTag("connect");
         if (sheet instanceof ConnectSheet) ((ConnectSheet) sheet).refreshConnectionState();
@@ -374,12 +261,16 @@ public class PcView extends AppCompatActivity {
         super.onResume();
         inForeground = true;
         UiHelper.showDecoderCrashDialog(this);
+        refreshPresentation();
         startComputerUpdates();
     }
 
     @Override
     protected void onPause() {
         inForeground = false;
+        if(homePortal!=null && homeRoot!=null){homeRoot.removeView(homePortal);homePortal=null;}
+        if (homeView != null && homeView.selectedId() != null)
+            getSharedPreferences("porta_home", MODE_PRIVATE).edit().putString("selected", homeView.selectedId()).apply();
         stopComputerUpdates(false);
         super.onPause();
     }
@@ -394,6 +285,7 @@ public class PcView extends AppCompatActivity {
     protected void onDestroy() {
         if (pairing) cancelPairing();
         if (pinDialog != null) pinDialog.dismiss();
+        if (homePortal != null && homeRoot != null) homeRoot.removeView(homePortal);
         if (bound) unbindService(serviceConnection);
         super.onDestroy();
     }
@@ -422,7 +314,25 @@ public class PcView extends AppCompatActivity {
 
     private void openComputer(ComputerDetails c) {
         if (ComputerPresentation.status(c) == ComputerPresentation.Status.UNPAIRED) doPair(c);
-        else ConnectSheet.show(this, c.uuid);
+        else if (homeView != null) connectDesktop(c, () -> PreferenceConfiguration.cameraEnabled(this), homeView.primaryButton(), () -> {});
+    }
+
+    private void showHomePortal(PortaPortal portal) {
+        homePortal = portal;
+        OnBackPressedCallback callback = new OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() {
+                portal.cancel();
+            }
+        };
+        getOnBackPressedDispatcher().addCallback(this, callback);
+        portal.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View view) {}
+            @Override public void onViewDetachedFromWindow(View view) {
+                callback.remove();
+                portal.removeOnAttachStateChangeListener(this);
+            }
+        });
+        homeRoot.addView(portal, new FrameLayout.LayoutParams(-1, -1));
     }
 
     private void showAdd() {
@@ -437,6 +347,7 @@ public class PcView extends AppCompatActivity {
         menu.getMenu().add(0, 6, 3, R.string.porta_remote_address);
         menu.getMenu().add(0, 4, 4, R.string.porta_remove);
         menu.getMenu().add(0, 5, 5, R.string.porta_apps);
+        menu.getMenu().add(0, 7, 6, R.string.porta_mic).setCheckable(true).setChecked(microphoneEnabled(c.uuid));
         menu.setOnMenuItemClickListener(
                 item -> {
                     switch (item.getItemId()) {
@@ -461,6 +372,9 @@ public class PcView extends AppCompatActivity {
                             break;
                         case 5:
                             doAppList(c, false, true);
+                            break;
+                        case 7:
+                            toggleMicrophone(c.uuid, new MaterialButton(this));
                             break;
                         case 6:
                             showRemoteAddress(c);
@@ -605,171 +519,6 @@ public class PcView extends AppCompatActivity {
         refreshPresentation();
     }
 
-    private final class HostsAdapter extends RecyclerView.Adapter<HostsAdapter.Holder> {
-        class Holder extends RecyclerView.ViewHolder {
-            Holder(View v) {
-                super(v);
-            }
-        }
-
-        @Override
-        public int getItemCount() {
-            return computers.size() + (firstRun ? 1 : 0);
-        }
-
-        @Override
-        public Holder onCreateViewHolder(ViewGroup p, int type) {
-            MaterialCardView card = new MaterialCardView(PcView.this);
-            card.setCardElevation(0);
-            card.setStrokeWidth(0);
-            RecyclerView.LayoutParams lp = new RecyclerView.LayoutParams(-1, -2);
-            lp.bottomMargin = dp(PcView.this, 2);
-            card.setLayoutParams(lp);
-            return new Holder(card);
-        }
-
-        @Override
-        public void onBindViewHolder(Holder holder, int pos) {
-            MaterialCardView card = (MaterialCardView) holder.itemView;
-            card.removeAllViews();
-            card.setCardBackgroundColor(color(PcView.this, R.color.porta_surface_container));
-            boolean addRow = pos >= computers.size();
-            RecyclerView.LayoutParams rowParams =
-                    (RecyclerView.LayoutParams) card.getLayoutParams();
-            rowParams.topMargin = dp(PcView.this, addRow && !computers.isEmpty() ? 16 : 0);
-            card.setLayoutParams(rowParams);
-            float top = dp(PcView.this, pos == 0 || addRow ? 16 : 4),
-                    bottom = dp(PcView.this, pos == computers.size() - 1 || addRow ? 16 : 4);
-            card.setShapeAppearanceModel(
-                    ShapeAppearanceModel.builder()
-                            .setTopLeftCornerSize(top)
-                            .setTopRightCornerSize(top)
-                            .setBottomLeftCornerSize(bottom)
-                            .setBottomRightCornerSize(bottom)
-                            .build());
-            LinearLayout row = row(PcView.this);
-            row.setPadding(
-                    dp(PcView.this, 16),
-                    dp(PcView.this, 12),
-                    dp(PcView.this, 12),
-                    dp(PcView.this, 12));
-            row.setMinimumHeight(dp(PcView.this, 72));
-            card.addView(row);
-            if (pos >= computers.size()) {
-                ImageView addIcon = image(PcView.this, R.drawable.ic_porta_add, 44, 44);
-                addIcon.setPadding(
-                        dp(PcView.this, 10),
-                        dp(PcView.this, 10),
-                        dp(PcView.this, 10),
-                        dp(PcView.this, 10));
-                addIcon.setImageTintList(
-                        android.content.res.ColorStateList.valueOf(
-                                color(PcView.this, R.color.porta_on_surface_variant)));
-                android.graphics.drawable.GradientDrawable iconBorder =
-                        background(PcView.this, R.color.porta_surface_container, 12);
-                iconBorder.setStroke(
-                        dp(PcView.this, 1.5f), color(PcView.this, R.color.porta_outline_variant));
-                addIcon.setBackground(iconBorder);
-                row.addView(addIcon);
-                TextView label = text(PcView.this, getString(R.string.porta_add_address), 16, true);
-                row.setMinimumHeight(dp(PcView.this, 60));
-                row.setPadding(
-                        dp(PcView.this, 16),
-                        dp(PcView.this, 8),
-                        dp(PcView.this, 12),
-                        dp(PcView.this, 8));
-                LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(0, -2, 1);
-                labelLp.leftMargin = dp(PcView.this, 16);
-                row.addView(label, labelLp);
-                card.setOnClickListener(v -> showAdd());
-                card.setOnLongClickListener(null);
-                return;
-            }
-            ComputerDetails c = computers.get(pos);
-            boolean offline = ComputerPresentation.status(c) == ComputerPresentation.Status.OFFLINE;
-            LinearLayout content = row(PcView.this);
-            content.setAlpha(offline ? 0.38f : 1f);
-            content.addView(computerIcon(PcView.this, 44));
-            LinearLayout labels = column(PcView.this);
-            LinearLayout.LayoutParams labelsLp = new LinearLayout.LayoutParams(0, -2, 1);
-            labelsLp.leftMargin = dp(PcView.this, 16);
-            content.addView(labels, labelsLp);
-            TextView name = text(PcView.this, displayName(c), 16, true);
-            name.setMaxLines(2);
-            name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            labels.addView(name);
-            LinearLayout status = row(PcView.this);
-            status.setGravity(Gravity.TOP);
-            if (ComputerPresentation.status(c) == ComputerPresentation.Status.REFRESHING) {
-                LoadingIndicator loading = loading(PcView.this, 12);
-                status.addView(loading, size(PcView.this, 12, 12));
-            } else {
-                View dot = new View(PcView.this);
-                android.graphics.drawable.GradientDrawable shape =
-                        background(
-                                PcView.this,
-                                offline
-                                        ? R.color.porta_surface_container
-                                        : !firstRun && ComputerPresentation.status(c)
-                                                        == ComputerPresentation.Status.UNPAIRED
-                                                ? R.color.porta_warning
-                                                : R.color.porta_online,
-                                8);
-                if (offline) {
-                    shape.setColor(android.graphics.Color.TRANSPARENT);
-                    shape.setStroke(
-                            dp(PcView.this, 1.5f), color(PcView.this, R.color.porta_outline));
-                }
-                dot.setBackground(shape);
-                LinearLayout.LayoutParams dotLp = size(PcView.this, 8, 8);
-                dotLp.topMargin = dp(PcView.this, 6);
-                status.addView(dot, dotLp);
-            }
-            TextView sub = text(PcView.this, subtitle(PcView.this, c, firstRun), 14, false);
-            sub.setTextColor(color(PcView.this, R.color.porta_on_surface_variant));
-            sub.setMaxLines(1);
-            sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(0, -2, 1);
-            subLp.leftMargin = dp(PcView.this, 6);
-            status.addView(sub, subLp);
-            labels.addView(status);
-            boolean stackedPair =
-                    firstRun && !offline && getResources().getConfiguration().fontScale > 1.3f;
-            if (stackedPair) row.setOrientation(LinearLayout.VERTICAL);
-            row.addView(
-                    content,
-                    new LinearLayout.LayoutParams(stackedPair ? -1 : 0, -2, stackedPair ? 0 : 1));
-            if (firstRun && !offline) {
-                MaterialButton pair = button(PcView.this, R.string.porta_pair_again, true);
-                pair.setText(R.string.porta_pair);
-                pair.setBackgroundTintList(
-                        android.content.res.ColorStateList.valueOf(
-                                color(PcView.this, R.color.porta_secondary_container)));
-                pair.setTextColor(color(PcView.this, R.color.porta_on_secondary_container));
-                pair.setOnClickListener(v -> doPair(c));
-                LinearLayout.LayoutParams pairLp = size(PcView.this, -2, -2);
-                if (stackedPair) {
-                    pairLp.gravity = Gravity.END;
-                    pairLp.topMargin = dp(PcView.this, 8);
-                }
-                row.addView(pair, pairLp);
-            } else if (offline && ComputerPresentation.hasMac(c)) {
-                MaterialButton wake =
-                        iconButton(PcView.this, R.drawable.ic_porta_power, R.string.porta_wake);
-                wake.setContentDescription(getString(R.string.porta_wake_host, displayName(c)));
-                wake.setOnClickListener(v -> doWakeOnLan(c));
-                row.addView(wake, size(PcView.this, 48, 48));
-            }
-            card.setContentDescription(accessibilityDescription(PcView.this, c, displayName(c)));
-            card.setOnClickListener(v -> openComputer(c));
-            card.setOnLongClickListener(
-                    v -> {
-                        showComputerMenu(v, c);
-                        return true;
-                    });
-        }
-    }
-
     public void doPair(final ComputerDetails computer) {
         doPair(computer, false);
     }
@@ -820,6 +569,7 @@ public class PcView extends AppCompatActivity {
                                                     binder.getUniqueId(),
                                                     computer.serverCert,
                                                     PlatformBinding.getCryptoProvider(PcView.this));
+                                    httpConn.setDeviceName(com.limelight.utils.ClientDeviceName.read(PcView.this));
                                     if (!publishPairingHttp(generation, httpConn)) return;
                                     if (force) httpConn.unpair();
                                     if (httpConn.getPairState() == PairState.PAIRED) {
@@ -944,23 +694,28 @@ public class PcView extends AppCompatActivity {
             return;
         }
 
+        if(homeView!=null)homeView.showWaking(computer.uuid);
         new Thread(
                         new Runnable() {
                             @Override
                             public void run() {
                                 String message;
+                                boolean sent=false;
                                 try {
                                     WakeOnLanSender.sendWolPacket(computer);
+                                    sent=true;
                                     message = getResources().getString(R.string.wol_waking_msg);
                                 } catch (IOException e) {
                                     message = getResources().getString(R.string.wol_fail);
                                 }
 
                                 final String toastMessage = message;
+                                final boolean wakeSent=sent;
                                 runOnUiThread(
                                         new Runnable() {
                                             @Override
                                             public void run() {
+                                                if(!wakeSent && homeView!=null)homeView.cancelWaking(computer.uuid);
                                                 Toast.makeText(
                                                                 PcView.this,
                                                                 toastMessage,
@@ -1030,143 +785,51 @@ public class PcView extends AppCompatActivity {
 
     private void showPin(ComputerDetails c, String pin) {
         if (isFinishing() || isDestroyed() || pairingCancelled) return;
-        pinDialog = new android.app.Dialog(this, R.style.Theme_Porta);
-        LinearLayout page = column(this);
-        page.setPadding(dp(this, 24), dp(this, 24), dp(this, 24), dp(this, 16));
-        page.setGravity(Gravity.CENTER_HORIZONTAL);
-        ViewCompat.setOnApplyWindowInsetsListener(
-                page,
-                (view, insets) -> {
-                    androidx.core.graphics.Insets bars =
-                            insets.getInsets(WindowInsetsCompat.Type.systemBars());
-                    view.setPadding(
-                            dp(this, 24) + bars.left,
-                            dp(this, 24) + bars.top,
-                            dp(this, 24) + bars.right,
-                            dp(this, 16)
-                                    + insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom);
-                    return insets;
-                });
-        page.setBackgroundColor(color(this, R.color.porta_background));
+        pinHostName = displayName(c);
         pinContent = column(this);
-        pinContent.setClipChildren(false);
+        pinContent.setPadding(dp(this,20),dp(this,26),dp(this,20),dp(this,20));
         pinContent.setGravity(Gravity.CENTER_HORIZONTAL);
-        FrameLayout arch = brand(this, R.drawable.porta_arch, 64, 88, 192, 192);
-        pinContent.addView(arch);
-        space(pinContent, 0);
-        TextView title = text(this, getString(R.string.porta_pin_title, displayName(c)), 24, true);
-        title.setGravity(Gravity.CENTER);
-        androidx.core.widget.TextViewCompat.setLineHeight(
-                title, Math.round(32 * getResources().getDisplayMetrics().scaledDensity));
-        pinContent.addView(title, size(this, -1, -2));
-        space(pinContent, 32);
-        LinearLayout digits = row(this);
-        digits.setGravity(Gravity.CENTER);
-        for (char ch : pin.toCharArray()) {
-            TextView digit = text(this, String.valueOf(ch), 36, true);
-            digit.setGravity(Gravity.CENTER);
-            digit.setFontFeatureSettings("tnum");
-            digit.setLetterSpacing(0.02f);
-            digit.setBackground(background(this, R.color.porta_surface_container_high, 8));
-            digit.setMinHeight(dp(this, 76));
-            LinearLayout.LayoutParams lp = size(this, 60, -2);
-            lp.leftMargin = digits.getChildCount() == 0 ? 0 : dp(this, 10);
-            digits.addView(digit, lp);
-        }
-        pinContent.addView(digits, size(this, -1, -2));
-        space(pinContent, 32);
-        LinearLayout waiting = row(this);
-        waiting.setGravity(Gravity.CENTER);
-        LoadingIndicator spinner = loading(this, 20);
-        waiting.addView(spinner, size(this, 20, 20));
-        TextView label = text(this, getString(R.string.porta_waiting), 14, false);
-        label.setTextColor(color(this, R.color.porta_on_surface_variant));
-        LinearLayout.LayoutParams labelLp = size(this, -2, -2);
-        labelLp.leftMargin = dp(this, 8);
-        waiting.addView(label, labelLp);
-        waiting.setMinimumHeight(dp(this, 32));
-        pinContent.addView(waiting, size(this, -1, -2));
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setClipChildren(false);
-        LinearLayout stack = column(this);
-        stack.setClipChildren(false);
-        stack.setGravity(Gravity.CENTER_HORIZONTAL);
-        stack.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 0.18f));
-        stack.addView(pinContent, size(this, -1, -2));
-        stack.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
-        scroll.addView(stack, new ScrollView.LayoutParams(-1, -2));
-        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        MaterialButton cancel = button(this, R.string.porta_cancel, false);
-        cancel.setOnClickListener(v -> cancelPairing());
-        page.addView(cancel, size(this, -2, -2));
-        pinDialog.setContentView(page);
-        pinDialog.setOnCancelListener(d -> cancelPairing());
-        pinDialog.show();
-        WindowCompat.setDecorFitsSystemWindows(pinDialog.getWindow(), false);
-        pinDialog.getWindow().setLayout(-1, -1);
-        ViewCompat.requestApplyInsets(page);
+        PortaDoorView small = new PortaDoorView(this,true);
+        small.setState(DoorState.LINKING,false);
+        pinContent.addView(small,size(this,46,62));
+        space(pinContent,16);
+        TextView title = text(this,getString(R.string.porta_pin_title,displayName(c)),25,true);
+        title.setGravity(Gravity.CENTER);pinContent.addView(title,size(this,-1,-2));
+        space(pinContent,8);
+        TextView help = text(this,getString(R.string.porta_pin_help,displayName(c)),15,false);
+        help.setTextColor(color(this,R.color.porta_on_surface_variant));help.setGravity(Gravity.CENTER);
+        pinContent.addView(help,size(this,-1,-2));
+        space(pinContent,22);
+        pinContent.addView(PairingViews.code(this,pin),size(this,-1,-2));
+        space(pinContent,14);
+        LinearLayout waiting = row(this);waiting.setGravity(Gravity.CENTER);
+        waiting.addView(loading(this,16),size(this,16,16));
+        TextView label = text(this,getString(R.string.porta_waiting_host,displayName(c)),14,false);
+        label.setTextColor(color(this,R.color.porta_on_surface_variant));
+        LinearLayout.LayoutParams labelLp=size(this,-2,-2);labelLp.leftMargin=dp(this,8);waiting.addView(label,labelLp);
+        pinContent.addView(waiting,size(this,-1,-2));
+        ScrollView scroll = new ScrollView(this);scroll.addView(pinContent);
+        androidx.appcompat.app.AlertDialog dialog = new MaterialAlertDialogBuilder(this)
+                .setBackground(panel(this,R.color.porta_surface_container,22)).setView(scroll)
+                .setNegativeButton(R.string.porta_cancel,(d,w)->cancelPairing()).create();
+        pinDialog=dialog;dialog.setOnCancelListener(d->cancelPairing());dialog.show();
     }
 
     private void showPinSuccess() {
-        if (pinDialog == null || !pinDialog.isShowing() || pinContent == null) return;
-        boolean reduced =
-                android.provider.Settings.Global.getFloat(
-                                getContentResolver(),
-                                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
-                                1f)
-                        == 0;
-        android.app.Dialog completedDialog = pinDialog;
-        FrameLayout arch = (FrameLayout) pinContent.getChildAt(0);
-        View core = new View(this);
-        android.graphics.drawable.GradientDrawable light =
-                new android.graphics.drawable.GradientDrawable(
-                        android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                        new int[] {0xF2FFFBF2, 0x8CFFE7C2, 0x00FFD9A6});
-        light.setGradientType(android.graphics.drawable.GradientDrawable.RADIAL_GRADIENT);
-        light.setGradientRadius(dp(this, 40));
-        core.setBackground(light);
-        FrameLayout.LayoutParams coreLp =
-                new FrameLayout.LayoutParams(
-                        dp(this, 80), dp(this, 40), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        coreLp.topMargin = dp(this, 120);
-        arch.addView(core, coreLp);
-        core.setAlpha(reduced ? 1f : 0.6f);
-        if (!reduced) core.animate().alpha(1f).setDuration(250).start();
-        LinearLayout digits = (LinearLayout) pinContent.getChildAt(4);
-        for (int i = 0; i < digits.getChildCount(); i++) {
-            View digit = digits.getChildAt(i);
-            if (reduced) digit.setBackground(background(this, R.color.porta_primary_container, 8));
-            else
-                digit.postDelayed(
-                        () -> {
-                            if (completedDialog.isShowing())
-                                digit.setBackground(
-                                        background(this, R.color.porta_primary_container, 8));
-                        },
-                        i * 40L);
-        }
-        pinContent.postDelayed(
-                () -> {
-                    if (completedDialog.isShowing()) completedDialog.dismiss();
-                },
-                reduced ? 150 : 600);
+        if (pinDialog == null || !pinDialog.isShowing()) return;
+        pinDialog.dismiss();
+        Toast.makeText(this,getString(R.string.porta_paired_toast, pinHostName),Toast.LENGTH_SHORT).show();
     }
 
     private void showPinFailure(ComputerDetails c) {
-        LinearLayout digits = (LinearLayout) pinContent.getChildAt(4);
-        for (int i = 0; i < digits.getChildCount(); i++)
-            ((TextView) digits.getChildAt(i)).setTextColor(color(this, R.color.porta_error));
-        pinContent.removeViews(6, pinContent.getChildCount() - 6);
-        TextView title = (TextView) pinContent.getChildAt(2);
-        title.setText(R.string.porta_pair_failed);
-        MaterialButton retry = button(this, R.string.porta_retry, true);
-        retry.setOnClickListener(
-                v -> {
-                    pinDialog.dismiss();
-                    doPair(c);
-                });
-        pinContent.addView(retry, size(this, -1, 56));
+        if (pinContent == null) return;
+        LinearLayout digits = (LinearLayout) pinContent.getChildAt(6);
+        for(int i=0;i<digits.getChildCount();i++) digits.getChildAt(i).setBackground(PairingViews.digitBackground(this,true));
+        ((TextView)pinContent.getChildAt(2)).setText(R.string.porta_pair_failed);
+        View waiting=pinContent.getChildAt(8);waiting.setVisibility(View.GONE);
+        MaterialButton retry=button(this,R.string.porta_retry,true);
+        retry.setOnClickListener(v->{pinDialog.dismiss();doPair(c);});
+        pinContent.addView(retry,size(this,-1,48));
     }
 
     public boolean microphoneEnabled(String uuid) {
@@ -1257,11 +920,13 @@ public class PcView extends AppCompatActivity {
 
     public void connectDesktop(
             ComputerDetails computer, BooleanSupplier camera, MaterialButton button, Runnable launched) {
+        PortaPortal reuse = homePortal != null && homePortal.consumeRetry() ? homePortal : null;
         final ComputerManagerService.ComputerManagerBinder binder = managerBinder;
-        if (binder == null) return;
+        if (binder == null) { if(reuse!=null)reuse.error(null);return; }
         ComputerDetails live = binder.getComputer(computer.uuid);
-        if (live == null) return;
+        if (live == null) { if(reuse!=null)reuse.error(null);return; }
         if (live.state == ComputerDetails.State.OFFLINE) {
+            if(reuse!=null){reuse.error(null);return;}
             if (ComputerPresentation.hasMac(live)) doWakeOnLan(live);
             return;
         }
@@ -1269,13 +934,25 @@ public class PcView extends AppCompatActivity {
                 || live.pairState == null
                 || live.activeAddress == null) {
             button.setEnabled(false);
+            if(reuse!=null)reuse.error(null);
             return;
         }
         if (live.pairState != PairState.PAIRED) {
+            if(reuse!=null){homeRoot.removeView(reuse);homePortal=null;}
             launched.run();
             doPair(live);
             return;
         }
+        if (homePortal != null && !homePortal.isCancelled() && reuse == null) return;
+        final PortaPortal portal;
+        if (reuse != null) portal = reuse;
+        else if (homeView != null && homeRoot != null) {
+            portal = new PortaPortal(this, displayName(live), getString(routeLabel(live)),
+                    homeView.door().openingIn(homeRoot),
+                    () -> { homePortal = null; button.setEnabled(true); refreshPresentation(); },
+                    () -> connectDesktop(computer, camera, button, launched));
+            showHomePortal(portal);
+        } else portal = null;
         button.setEnabled(false);
         ComputerDetails snapshot = new ComputerDetails(live);
         new Thread(
@@ -1298,7 +975,8 @@ public class PcView extends AppCompatActivity {
                                 NvApp selected = desktop;
                                 runOnUiThread(
                                         () -> {
-                                            if (isDestroyed()
+                                            if ((portal != null && (portal != homePortal || portal.isCancelled()))
+                                                    || isDestroyed()
                                                     || !inForeground
                                                     || !button.isAttachedToWindow()
                                                     || managerBinder != binder) {
@@ -1307,6 +985,7 @@ public class PcView extends AppCompatActivity {
                                             }
                                             button.setEnabled(true);
                                             if (selected == null) {
+                                                if (portal != null) { portal.error(getString(R.string.porta_desktop_missing)); return; }
                                                 Snackbar.make(
                                                                 findViewById(android.R.id.content),
                                                                 R.string.porta_desktop_missing,
@@ -1317,16 +996,28 @@ public class PcView extends AppCompatActivity {
                                             Intent intent =
                                                     ServerHelper.createStartIntent(
                                                             this, selected, snapshot, binder);
-                                            intent.putExtra(
-                                                    "phoneCameraRequested", camera.getAsBoolean());
-                                            launched.run();
-                                            startActivity(intent);
+                                            intent.putExtra("portaRoute", getString(routeLabel(snapshot)));
+                                            intent.putExtra("phoneCameraRequested", camera.getAsBoolean());
+                                            Runnable launch = () -> {
+                                                if (isDestroyed() || !inForeground || managerBinder != binder
+                                                        || !button.isAttachedToWindow()
+                                                        || (portal != null && (portal != homePortal || portal.isCancelled()))) return;
+                                                launched.run();
+                                                if (portal != null) { homeRoot.removeView(portal); homePortal = null; }
+                                                startActivity(intent);
+                                                if (portal != null) overridePendingTransition(0,0);
+                                            };
+                                            if (portal == null) launch.run(); else portal.whenOpened(launch);
                                         });
                             } catch (IOException | XmlPullParserException e) {
                                 runOnUiThread(
                                         () -> {
                                             if (!isDestroyed() && button.isAttachedToWindow()) {
                                                 button.setEnabled(true);
+                                                if (portal != null) {
+                                                    if (portal == homePortal && !portal.isCancelled()) portal.error(null);
+                                                    return;
+                                                }
                                                 Snackbar.make(
                                                                 findViewById(android.R.id.content),
                                                                 R.string.porta_connect_failed,
