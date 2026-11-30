@@ -858,5 +858,17 @@ class EffectsTest(unittest.TestCase):
         self.guardian.restore_all()
 
 
+
+
+
+class PortaBrandingTest(unittest.TestCase):
+    """Both generations of virtual outputs are excluded from physical recovery."""
+
+    def test_new_and_legacy_virtual_prefixes(self):
+        for name in ("Virtual-Porta-123-0", "Virtual-Sunshine-123-0"):
+            self.assertTrue(exclusive.owned(output(name)))
+        for name in ("DP-1", "HDMI-A-1", "Virtual-unrelated-0"):
+            self.assertFalse(exclusive.owned(output(name)))
+
 if __name__ == "__main__":
     unittest.main()

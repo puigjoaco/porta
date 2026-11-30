@@ -52,6 +52,7 @@ def inner(destination):
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
     assert runtime.parent.name.startswith("porta-audio-")
     children, logs = [], []
+    recording_failures = []
 
     def start(name, args):
         """Record owned pids and retain long diagnostic output in the artifact directory."""
@@ -79,7 +80,7 @@ def inner(destination):
         pulse("load-module", "module-null-sink", "sink_name=porta_user_choice")
         pulse("set-default-sink", "porta_fixture")
         topology = start("audio-topology", [str(BUILD / "tests/test_sunshine"),
-                                            "--gtest_filter=Porta*:Microphone.*:Camera.*"])
+                                            "--gtest_filter=Porta*:Microphone.*:Camera.*:*AudioTest*"])
         assert topology.wait(timeout=20) == 0, "Porta device topology/layout/capture test failed"
         assert pulse("get-default-sink") == "porta_fixture", "previous default sink was not restored"
         for version in (1, 2):
@@ -96,8 +97,8 @@ def inner(destination):
                 deadline = time.monotonic() + 15
                 while test.poll() is None:
                     current = pulse("get-default-source")
-                    observed_virtual_source |= "sunshine_microphone" in pulse("list", "sources", "short")
-                    switched |= current == "sunshine_microphone"
+                    observed_virtual_source |= "porta_microphone" in pulse("list", "sources", "short")
+                    switched |= current == "porta_microphone"
                     if mode == "normal" and observed_virtual_source and not graph_snapshot:
                         graph_snapshot = True
                         start(f"graph-v{version}", ["pw-top", "-b", "-n", "3"])
@@ -117,7 +118,8 @@ def inner(destination):
                     assert time.monotonic() < deadline, "native microphone test timed out"
                     time.sleep(.02)
                 if mode in ("normal", "disabled"):
-                    assert test.returncode == 0, "native recording/continuity/latency test failed"
+                    if test.returncode != 0:
+                        recording_failures.append(f"v{version} {mode}: native recording/continuity/latency test failed")
                 else:
                     assert test.returncode == -signal.SIGKILL, "host was not killed during live audio"
                 assert observed_virtual_source, "no native phone source was observed"
@@ -141,6 +143,7 @@ def inner(destination):
         assert results["v2"]["mean_latency_ms"] < results["v1"]["mean_latency_ms"], "v2 did not improve latency"
         (destination / "latency.json").write_text(json.dumps(results, indent=2) + "\n")
         print(json.dumps(results), flush=True)
+        assert not recording_failures, "; ".join(recording_failures)
         return 0
     finally:
         for process in reversed(children):

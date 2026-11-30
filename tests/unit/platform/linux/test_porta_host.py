@@ -84,7 +84,7 @@ class MigrationTest(unittest.TestCase):
         before = {str(p.relative_to(self.legacy)): p.read_bytes() for p in self.legacy.rglob("*") if p.is_file()}
         destination, result = self.adopt()
         self.assertEqual(result, "copied")
-        self.assertEqual(json.loads((destination / "sunshine_state.json").read_text()), state)
+        self.assertEqual(json.loads((destination / "host-state.json").read_text()), state)
         self.assertEqual((destination / "credentials/cakey.pem").read_text(), "fixture-key")
         self.assertIn("capture = kwin", (destination / "host.conf").read_text())
         self.assertEqual(before, {str(p.relative_to(self.legacy)): p.read_bytes() for p in self.legacy.rglob("*") if p.is_file()})
@@ -120,8 +120,8 @@ class MigrationTest(unittest.TestCase):
         (self.legacy / "actual.json").write_text("original")
         (self.legacy / "sunshine_state.json").symlink_to("actual.json")
         destination, _ = self.adopt()
-        (destination / "sunshine_state.json").write_text("new pairing")
-        self.assertFalse((destination / "sunshine_state.json").is_symlink())
+        (destination / "host-state.json").write_text("new pairing")
+        self.assertFalse((destination / "host-state.json").is_symlink())
         self.assertEqual((self.legacy / "actual.json").read_text(), "original")
 
     def test_escaping_absolute_path_remains_external(self):
@@ -225,6 +225,149 @@ class MigrationTest(unittest.TestCase):
             self.assertEqual(host.main(["migrate"]), 0)
             self.assertEqual(host.main(["migrate"]), 0)
         self.assertEqual((self.root / "porta/host/host.conf").read_text(), "microphone_switch_default = disabled\n")
+
+
+    def test_empty_path_defaults_and_opaque_custom_files_are_preserved(self):
+        destination = self.root / "porta/host"
+        destination.mkdir(parents=True)
+        (destination / "sunshine.conf").write_text("file_state = \ncert = credentials/key.conf\n")
+        (destination / "credentials").mkdir()
+        opaque = b"\xff\x00opaque pinned key"
+        (destination / "credentials/key.conf").write_bytes(opaque)
+        (destination / "custom.conf").write_bytes(opaque)
+        self.adopt()
+        self.assertIn("file_state = \n", (destination / "host.conf").read_text())
+        self.assertEqual((destination / "credentials/key.conf").read_bytes(), opaque)
+        self.assertEqual((destination / "custom.conf").read_bytes(), opaque)
+
+    def test_existing_porta_tree_renames_files_and_rebases_without_changing_identity(self):
+        destination = self.root / "porta/host"
+        destination.mkdir(parents=True)
+        key = b"opaque existing private key"
+        cert = b"opaque pinned certificate"
+        (destination / "credentials").mkdir()
+        (destination / "credentials/key.pem").write_bytes(key)
+        (destination / "credentials/cert.pem").write_bytes(cert)
+        state = b'{"root":{"uniqueid":"keep-paired-identity"}}'
+        (destination / "sunshine_state.json").write_bytes(state)
+        (destination / "sunshine-virtual.conf").write_text("capture = kwin\n")
+        (destination / "sunshine-virtual.conf.bak-twopass").write_text("old backup\n")
+        (destination / "host.conf").write_text(
+            f"file_state = {destination}/sunshine_state.json\n"
+            "credentials_file = sunshine_state.json\nlog_path = sunshine.log\n"
+            "cert = credentials/cert.pem\npkey = credentials/key.pem\n")
+        for suffix in ("", ".1", ".5"):
+            (destination / ("sunshine.log" + suffix)).write_bytes(b"historical journal")
+        self.assertEqual(self.adopt(), (destination, "existing"))
+        self.assertEqual((destination / "host-state.json").read_bytes(), state)
+        self.assertEqual((destination / "credentials/key.pem").read_bytes(), key)
+        self.assertEqual((destination / "credentials/cert.pem").read_bytes(), cert)
+        config = (destination / "host.conf").read_text()
+        self.assertIn(f"file_state = {destination}/host-state.json", config)
+        self.assertIn("credentials_file = host-state.json", config)
+        self.assertIn("log_path = host.log", config)
+        self.assertEqual((destination / "sunshine-virtual.conf.bak-twopass").read_text(), "old backup\n")
+        self.assertFalse((destination / "sunshine-virtual.conf").exists())
+        self.assertEqual((destination / "host.log.5").read_bytes(), b"historical journal")
+        before = {p.relative_to(destination): p.read_bytes() for p in destination.rglob("*") if p.is_file()}
+        self.adopt()
+        self.assertEqual(before, {p.relative_to(destination): p.read_bytes() for p in destination.rglob("*") if p.is_file()})
+
+    def test_conflicting_state_and_logs_survive_and_config_uses_renamed_state(self):
+        destination = self.root / "porta/host"
+        destination.mkdir(parents=True)
+        for name, value in (("host-state.json", "new"), ("sunshine_state.json", "old"),
+                            ("host.log", "new log"), ("sunshine.log", "old log")):
+            (destination / name).write_text(value)
+        (destination / "host.conf").write_text("file_state = sunshine_state.json\n")
+        self.adopt()
+        self.assertEqual((destination / "host-state.json").read_text(), "new")
+        self.assertEqual((destination / "host-state.json.legacy-1").read_text(), "old")
+        self.assertIn("file_state = host-state.json.legacy-1", (destination / "host.conf").read_text())
+        self.assertEqual((destination / "host.log.legacy-1").read_text(), "old log")
+
+    def test_existing_upgrade_failure_never_changes_original_tree(self):
+        destination = self.root / "porta/host"
+        destination.mkdir(parents=True)
+        (destination / "sunshine.conf").write_text("capture = kwin\n")
+        for operation in ("sync_tree", "exchange_directories"):
+            with patch.object(host, operation, side_effect=OSError("interrupted fixture")):
+                with self.assertRaises(OSError):
+                    self.adopt()
+            self.assertEqual((destination / "sunshine.conf").read_text(), "capture = kwin\n")
+            self.assertFalse((destination / ".branding-v1.json").exists())
+            self.assertFalse((destination / "host.conf").exists())
+
+    def test_state_collision_preserves_active_pairings_and_default_credentials(self):
+        # A tuple writes several assignments in order (an empty one first).
+        for setting in (None, "", "sunshine_state.json", "host-state.json", "custom.json", ("", "custom.json")):
+            with self.subTest(file_state=setting), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory)
+                destination = home / ".config/porta/host"
+                destination.mkdir(parents=True)
+                states = {"sunshine_state.json": "previously-active",
+                          "host-state.json": "other-state", "custom.json": "custom-state"}
+                for name, identity in states.items():
+                    (destination / name).write_text(json.dumps({
+                        "root": {"uniqueid": identity, "named_devices": [{"name": "paired-client"}]},
+                        "username": identity, "password": "fixture-hash"}))
+                text = "# file_state = ignored.json\ncapture = kms\n"
+                for value in (setting if isinstance(setting, tuple) else () if setting is None else (setting,)):
+                    text += f"file_state = {value}\n"
+                text += "min_log_level = 1\n"
+                (destination / "host.conf").write_text(text)
+                host.migrate(home)
+                config = (destination / "host.conf").read_text()
+                # Runtime uses the first non-comment assignment; credentials
+                # follow file_state when credentials_file is not configured.
+                selected = next(line.split("=", 1)[1].strip() for line in config.splitlines()
+                                if line.startswith("file_state =") and line.split("=", 1)[1].strip())
+                effective = next((v for v in (setting if isinstance(setting, tuple) else (setting,)) if v), None)
+                expected = effective if effective in ("host-state.json", "custom.json") else "sunshine_state.json"
+                self.assertEqual((destination / selected).read_text(), json.dumps({
+                    "root": {"uniqueid": states[expected], "named_devices": [{"name": "paired-client"}]},
+                    "username": states[expected], "password": "fixture-hash"}))
+                before = config
+                host.migrate(home)
+                self.assertEqual((destination / "host.conf").read_text(), before)
+
+    def test_state_collision_without_a_config_pins_the_legacy_default(self):
+        for name in ("sunshine_state.json", "host-state.json"):
+            (self.legacy / name).write_text(name)
+        destination, _ = self.adopt()
+        self.assertIn("file_state = host-state.json.legacy-1\n", (destination / "host.conf").read_text())
+        self.assertEqual((destination / "host-state.json.legacy-1").read_text(), "sunshine_state.json")
+
+    def test_only_exact_host_files_and_numbered_logs_are_renamed(self):
+        destination = self.root / "porta/host"
+        destination.mkdir(parents=True)
+        for name in ("sunshine.conf.d", "sunshine-virtual.conf.d", "sunshine.log.2", "sunshine_state.json"):
+            (destination / name).mkdir()
+            (destination / name / "cert.pem").write_bytes(b"opaque pinned certificate")
+        untouched = ("sunshine.conf.bak", "sunshine-virtual.conf.bak-twopass",
+                     "sunshine.log.old", "sunshine.logger", "sunshine.log.1.gz")
+        for name in untouched:
+            (destination / name).write_bytes(b"opaque custom data")
+        (destination / "host.conf").write_text("cert = sunshine.conf.d/cert.pem\n")
+        for name in ("sunshine.log", "sunshine.log.1", "sunshine.log.20"):
+            (destination / name).write_text("historical log")
+        self.adopt()
+        for name in ("sunshine.conf.d", "sunshine-virtual.conf.d", "sunshine.log.2", "sunshine_state.json"):
+            self.assertEqual((destination / name / "cert.pem").read_bytes(), b"opaque pinned certificate")
+        for name in untouched:
+            self.assertEqual((destination / name).read_bytes(), b"opaque custom data")
+        self.assertEqual((destination / "host.conf").read_text(), "cert = sunshine.conf.d/cert.pem\n")
+        for name in ("host.log", "host.log.1", "host.log.20"):
+            self.assertEqual((destination / name).read_text(), "historical log")
+
+    def test_similar_filenames_and_directories_do_not_trigger_an_upgrade(self):
+        destination = self.root / "porta/host"
+        destination.mkdir(parents=True)
+        (destination / "sunshine.conf").mkdir()
+        (destination / "sunshine.log.old").write_text("custom")
+        with patch.object(host, "exchange_directories", side_effect=AssertionError("unnecessary upgrade")):
+            self.assertEqual(self.adopt(), (destination, "existing"))
+        self.assertFalse((destination / ".branding-v1.json").exists())
 
 
 class DetectionTest(unittest.TestCase):

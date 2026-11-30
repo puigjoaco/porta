@@ -191,6 +191,10 @@ namespace proc {
         break;
     }
     _env["SUNSHINE_CLIENT_AUDIO_SURROUND_PARAMS"] = launch_session->surround_params;
+    // Keep legacy script environments while documenting Porta's aliases.
+    for (const auto key : {"APP_ID", "APP_NAME", "CLIENT_NAME", "CLIENT_WIDTH", "CLIENT_HEIGHT", "CLIENT_FPS", "CLIENT_HDR", "CLIENT_GCMAP", "CLIENT_HOST_AUDIO", "CLIENT_ENABLE_SOPS", "CLIENT_AUDIO_CONFIGURATION", "CLIENT_AUDIO_SURROUND_PARAMS"}) {
+      _env[std::string("PORTA_") + key] = _env[std::string("SUNSHINE_") + key].to_string();
+    }
 
     if (!_app.output.empty() && _app.output != "null"sv) {
 #ifdef _WIN32

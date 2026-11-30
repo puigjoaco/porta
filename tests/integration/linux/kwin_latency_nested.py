@@ -90,7 +90,7 @@ class Motion(QWidget):
   self.setWindowTitle("Porta isolated latency motion")
   self.timer=QTimer(self); self.timer.setTimerType(Qt.TimerType.PreciseTimer); self.timer.timeout.connect(self.tick); self.timer.start(4)
  def tick(self):
-  screen=next((s for s in app.screens() if s.name().startswith("Virtual-Sunshine-")),None)
+  screen=next((s for s in app.screens() if s.name().startswith("Virtual-Porta-")),None)
   if screen is None: return
   if self.started is None:
    self.started=time.monotonic(); self.setGeometry(screen.geometry()); self.show(); self.windowHandle().setScreen(screen); self.showFullScreen()

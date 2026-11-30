@@ -272,7 +272,7 @@ TEST(KwinRecoveryNestedTest, PromotesThroughCommonCaptureReinitialization) {
       std::ofstream frame(std::filesystem::path(runtime) / "recovery-idr.h264", std::ios::binary);
       frame.write(reinterpret_cast<const char *>(packet->data()), packet->data_size());
       post_idr = true;
-      const auto snapshot = std::filesystem::path(lizardbyte::common::get_env("XDG_STATE_HOME")) / "sunshine/kwin-exclusive.json";
+      const auto snapshot = std::filesystem::path(lizardbyte::common::get_env("XDG_STATE_HOME")) / "porta/kwin-exclusive.json";
       std::ifstream original(snapshot);
       const auto state = nlohmann::json::parse(original);
       EXPECT_TRUE(state["plasma"].is_object());
@@ -425,7 +425,7 @@ TEST(KwinCaptureReconnectNestedTest, RetainsRealScreencastAndNegotiatesPortraitF
   auto owned_names = [] {
     auto names = platf::kwin_display_names();
     std::erase_if(names, [](const auto &name) {
-      return !name.starts_with("Virtual-Sunshine-");
+      return !name.starts_with("Virtual-Porta-");
     });
     return names;
   };
@@ -566,7 +566,7 @@ TEST(KwinCaptureReconnectNestedTest, ResizesCaptureAndEncoderWithoutEndingSessio
   auto owned = [] {
     auto names = platf::kwin_display_names();
     std::erase_if(names, [](const auto &name) {
-      return !name.starts_with("Virtual-Sunshine-");
+      return !name.starts_with("Virtual-Porta-");
     });
     return names;
   };
@@ -617,7 +617,7 @@ result=subprocess.run([real, *sys.argv[1:]], capture_output=True)
 flag=Path(__file__).with_name('fail-once')
 if result.returncode == 0 and sys.argv[1:] == ['-j'] and flag.exists():
     for output in json.loads(result.stdout)['outputs']:
-        if not output['name'].startswith('Virtual-Sunshine-'): continue
+        if not output['name'].startswith('Virtual-Porta-'): continue
         mode=next(m for m in output['modes'] if m['id'] == output['currentModeId'])
         if mode['size'] == {'width':1024, 'height':768}:
             flag.unlink()
@@ -915,7 +915,7 @@ TEST(KwinExclusiveNestedTest, RecoversSavedDeskWhenGuardianIsKilled) {
   auto &lease = kwin::exclusive_t::instance();
   ASSERT_TRUE(lease.prepare(output.get()));
   ASSERT_TRUE(lease.begin(output.get(), name));
-  const auto path = std::filesystem::path(lizardbyte::common::get_env("XDG_STATE_HOME")) / "sunshine/kwin-exclusive.json";
+  const auto path = std::filesystem::path(lizardbyte::common::get_env("XDG_STATE_HOME")) / "porta/kwin-exclusive.json";
   std::ifstream snapshot(path);
   const auto state = nlohmann::json::parse(snapshot);
   ASSERT_EQ(kill(state.at("guardian_pid").get<int>(), SIGKILL), 0);

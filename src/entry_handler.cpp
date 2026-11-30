@@ -105,7 +105,11 @@ namespace lifetime {
 void log_publisher_data() {
   BOOST_LOG(info) << "Package Publisher: "sv << SUNSHINE_PUBLISHER_NAME;
   BOOST_LOG(info) << "Publisher Website: "sv << SUNSHINE_PUBLISHER_WEBSITE;
+#ifdef SUNSHINE_BUILD_PORTA
+  BOOST_LOG(info) << "Get support: https://github.com/puigjoaco/porta/issues"sv;
+#else
   BOOST_LOG(info) << "Get support: "sv << SUNSHINE_PUBLISHER_ISSUE_URL;
+#endif
 }
 
 #ifdef _WIN32

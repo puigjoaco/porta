@@ -50,7 +50,7 @@ setuid. Keep the client executable, desktop launcher and icon in the same packag
 | `/usr/lib/udev/rules.d/60-porta-host.rules` | uinput/uhid/controller permissions, 0644 |
 | `/usr/lib/modules-load.d/porta-host.conf` | uhid boot module, 0644 |
 | `/usr/share/porta/host/kwin-exclusive.py` | Crash-safe output/effects guardian |
-| `/usr/share/porta/host/sunshine-kwin-output` | Acknowledged Wayland output helper, 0755 |
+| `/usr/share/porta/host/porta-kwin-output` | Acknowledged Wayland output helper, 0755 |
 | `/usr/share/porta/host/apps.json` | Fresh Desktop-only app list; no X11 commands |
 | `/usr/share/porta/host/{box,desktop,desktop-alt,steam}.png` | Upstream app art |
 | `/usr/share/porta/host/shaders/` | All existing Linux OpenGL/Vulkan shader assets |
@@ -168,7 +168,17 @@ caller's `HOME` or `XDG_CONFIG_HOME`, matching the system service. It copies
 `~/.config/sunshine` using a synced tree and atomic staged-directory rename under a private
 lock. It prefers `sunshine-virtual.conf`, then `sunshine.conf`, for `host.conf`.
 The original files are never moved or deleted. An existing destination, even an
-empty one, is authoritative and is never merged or overwritten automatically.
+empty one, remains authoritative. A one-time branding migration copies an existing
+Porta tree privately, renames legacy configs/state/logs to `host-*.conf`,
+`host-state.json` and `host.log` (including numbered rotations), and rebases known
+path options. Directories, config backups and similarly named custom files remain
+unchanged. After syncing,
+Linux `renameat2(RENAME_EXCHANGE)` publishes the complete replacement atomically.
+Conflicting files survive with `.legacy-N` suffixes, existing `host.conf` wins,
+and an implicit state path is pinned to the migrated active file on conflict,
+preserving pairing and default admin credentials. A private marker prevents
+repeated rewriting. A failed copy or exchange
+leaves the original tree intact; existing certificates are never regenerated.
 
 All pairing identity/state, admin credential hashes, certificates, private keys
 and custom apps are copied without inspecting or printing their contents.

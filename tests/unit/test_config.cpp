@@ -19,6 +19,18 @@ using namespace std::literals;
 
 using NvencPresetNameParam = std::pair<int, std::string_view>;
 
+TEST(ConfigDefaults, PersistentPathsMatchBuildFlavor) {
+#ifdef SUNSHINE_BUILD_PORTA
+  EXPECT_EQ(config::nvhttp.file_state, "host-state.json");
+  EXPECT_EQ(std::filesystem::path(config::sunshine.config_file).filename(), "host.conf");
+  EXPECT_EQ(std::filesystem::path(config::sunshine.log_file).filename(), "host.log");
+#else
+  EXPECT_EQ(config::nvhttp.file_state, "sunshine_state.json");
+  EXPECT_EQ(std::filesystem::path(config::sunshine.config_file).filename(), "sunshine.conf");
+  EXPECT_EQ(std::filesystem::path(config::sunshine.log_file).filename(), "sunshine.log");
+#endif
+}
+
 /**
  * @brief Parameterized coverage for FFmpeg's symbolic NVENC preset names.
  */

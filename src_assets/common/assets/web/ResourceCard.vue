@@ -3,7 +3,7 @@
         <div class="card-body">
             <h2>{{ $t('resource_card.resources') }}</h2>
             <div class="d-flex flex-wrap gap-2 mt-4">
-                <a class="btn btn-success" href="https://app.lizardbyte.dev" target="_blank">
+                <a class="btn btn-success" href="https://github.com/puigjoaco/porta" target="_blank">
                   <Globe :size="18" class="icon"></Globe>
                   {{ $t('resource_card.lizardbyte_website') }}
                 </a>
@@ -11,11 +11,11 @@
                   <BookOpen :size="18" class="icon"></BookOpen>
                   {{ $t('resource_card.documentation') }}
                 </a>
-                <a class="btn btn-primary" href="https://app.lizardbyte.dev/discord" target="_blank">
+                <a class="btn btn-primary" href="https://github.com/puigjoaco/porta/issues" target="_blank">
                   <SimpleIcon icon="Discord" :size="18" class="icon"></SimpleIcon>
-                  Discord
+                  Support
                 </a>
-                <a class="btn btn-secondary" href="https://github.com/orgs/LizardByte/discussions" target="_blank">
+                <a class="btn btn-secondary" href="https://github.com/puigjoaco/porta/issues" target="_blank">
                   <SimpleIcon icon="GitHub" :size="18" class="icon"></SimpleIcon>
                   {{ $t('resource_card.github_discussions') }}
                 </a>
@@ -69,7 +69,7 @@ export default {
   computed: {
     documentationUrl() {
       const docsVersion = this.installedVersionNotStable ? 'master' : 'latest'
-      return `https://docs.lizardbyte.dev/projects/sunshine/${docsVersion}/`
+      return "https://github.com/puigjoaco/porta#readme"
     }
   }
 }

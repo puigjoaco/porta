@@ -11,7 +11,7 @@
 
 using namespace audio;
 
-struct AudioTest: PlatformTestSuite, testing::WithParamInterface<std::tuple<std::basic_string_view<char>, config_t>> {
+struct AudioTest: BaseTest, testing::WithParamInterface<std::tuple<std::basic_string_view<char>, config_t>> {
   void SetUp() override {
     BaseTest::SetUp();
     m_config = std::get<1>(GetParam());

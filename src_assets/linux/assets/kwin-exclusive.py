@@ -1,9 +1,9 @@
 #!/usr/bin/python3
 """Crash-safe KWin output/effect guardian and emergency restore command.
 
-The private stdin/stdout channel is a lifeline owned by Sunshine. EOF restores
+The private stdin/stdout channel is a lifeline owned by Porta. EOF restores
 immediately. The service must also run `restore` in ExecStopPost because systemd
-can kill the guardian together with Sunshine. No display is touched without a
+can kill the guardian together with Porta. No display is touched without a
 synced snapshot and an acknowledged KWin window snapshot. Physical connectors
 remain enabled; this helper sends no disable or DPMS-off commands. Requires python3-dbus,
 python3-gi and kscreen-doctor. Window titles and application contents are never
@@ -26,7 +26,7 @@ import uuid
 
 ROTATIONS = {1: "none", 2: "left", 4: "inverted", 8: "right",
              16: "flipped", 32: "flipped90", 64: "flipped180", 128: "flipped270"}
-SCRIPT_NAME = "sunshine-exclusive"
+SCRIPT_NAME = "porta-exclusive"
 RECOVERY_TIMEOUT = 7
 WINDOW_TIMEOUT = 2.5
 OPERATION = threading.local()
@@ -92,14 +92,14 @@ def mode_id(output, saved):
 
 
 def owned(output):
-    """Recognize Sunshine's protocol-owned outputs, never unrelated connectors."""
-    return output["name"].startswith("Virtual-Sunshine-")
+    """Recognize current and legacy protocol-owned outputs, never unrelated connectors."""
+    return output["name"].startswith(("Virtual-Porta-", "Virtual-Sunshine-"))
 
 
 def replication(pairs):
     """Change only replication through the native protocol helper, never power."""
     if pairs:
-        run(str(Path(__file__).with_name("sunshine-kwin-output")),
+        run(str(Path(__file__).with_name("porta-kwin-output")),
             *[name + "=" + source for name, source in pairs])
 
 
@@ -843,7 +843,7 @@ var timer=new QTimer();timer.interval=100;timer.timeout.connect(recover);timer.s
     def cursor_target(self):
         """Suggest a primary-output position only when the cursor is off all physical outputs."""
         return self.script("""
-var physical=workspace.screens.filter(function(s){return s.name.indexOf('Virtual-Sunshine-')!==0;});
+var physical=workspace.screens.filter(function(s){return s.name.indexOf('Virtual-Porta-')!==0 && s.name.indexOf('Virtual-Sunshine-')!==0;});
 var p=workspace.cursorPos;
 if(!physical.length || physical.some(function(s){var g=s.geometry;return p.x>=g.x && p.y>=g.y && p.x<g.x+g.width && p.y<g.y+g.height;})) {
     report(null);
@@ -981,7 +981,7 @@ def main():
     parser.add_argument("action", choices=["watch", "restore"])
     args = parser.parse_args()
     state_home = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state")))
-    directory = Path(os.environ.get("PORTA_HOST_STATE_DIR", str(state_home / "sunshine")))
+    directory = Path(os.environ.get("PORTA_HOST_STATE_DIR", str(state_home / "porta")))
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = directory / "kwin-exclusive.json"
     effects_path = directory / "kwin-effects.json"

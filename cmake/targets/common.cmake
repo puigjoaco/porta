@@ -97,6 +97,15 @@ add_custom_target(web-ui ALL
         COMMAND "${CMAKE_COMMAND}" -E env "${NPM_PATH}" "SUNSHINE_BUILD_HOMEBREW=${NPM_BUILD_HOMEBREW}" "SUNSHINE_SOURCE_ASSETS_DIR=${NPM_SOURCE_ASSETS_DIR}" "SUNSHINE_ASSETS_DIR=${NPM_ASSETS_DIR}" ${NPM_COMMAND} "${NPM}" run build  # cmake-lint: disable=C0301
         VERBATIM)
 
+if(WIN32)
+    # Vite empties its output directory; stage the notification icon afterward.
+    add_custom_command(TARGET web-ui POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${CMAKE_SOURCE_DIR}/third-party/libvirtualhid/libvirtualhid.svg"
+            "${CMAKE_CURRENT_BINARY_DIR}/assets/web/images/logo-libvirtualhid.svg"
+            VERBATIM)
+endif()
+
 # docs
 if(BUILD_DOCS)
     add_subdirectory(third-party/doxyconfig docs)

@@ -3,7 +3,7 @@ if(SUNSHINE_BUILD_PORTA)
     include(${CMAKE_MODULE_PATH}/packaging/porta.cmake)
 endif()
 if(KWIN_FOUND)
-    install(TARGETS sunshine-kwin-output DESTINATION "${SUNSHINE_ASSETS_DIR}")
+    install(TARGETS porta-kwin-output DESTINATION "${SUNSHINE_ASSETS_DIR}")
 endif()
 
 if(SUNSHINE_BUILD_PORTA)

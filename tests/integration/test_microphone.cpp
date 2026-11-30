@@ -73,7 +73,7 @@ static void synthetic_opus_becomes_a_recordable_sine(bool switch_default, int ve
   posix_spawn_file_actions_adddup2(&actions, output[1], STDOUT_FILENO);
   // Disable pw-record stdout buffering: 4096 bytes add up to 42.7 ms that
   // a real recording callback never sees. Apply identically to both versions.
-  char program[] = "stdbuf", unbuffered[] = "-o0", recorder_program[] = "pw-record", target[] = "--target=sunshine_microphone", rate[] = "--rate=48000", channels[] = "--channels=1", format[] = "--format=s16", raw[] = "--raw", dest[] = "-";
+  char program[] = "stdbuf", unbuffered[] = "-o0", recorder_program[] = "pw-record", target[] = "--target=porta_microphone", rate[] = "--rate=48000", channels[] = "--channels=1", format[] = "--format=s16", raw[] = "--raw", dest[] = "-";
   char *args[] = {program, unbuffered, recorder_program, target, rate, channels, format, raw, dest, nullptr};
   pid_t recorder = -1;
   int spawned = posix_spawnp(&recorder, program, &actions, nullptr, args, environ);

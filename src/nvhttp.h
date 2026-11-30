@@ -368,6 +368,16 @@ namespace nvhttp {
    */
   namespace test_support {
     /**
+     * @brief Dispatch server-info requests through the shared HTTP/HTTPS production handler.
+     * @param response HTTP response object to populate.
+     * @param request HTTP request from an isolated loopback client.
+     */
+    void serverinfo_http(
+      std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTP>::Response> response,
+      std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTP>::Request> request
+    );
+
+    /**
      * @brief Dispatch a plain-HTTP pairing request through the production handler.
      *
      * @param response HTTP response object to populate.

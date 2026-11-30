@@ -28,19 +28,16 @@ extern char **environ;  ///< Process environment inherited by the guardian.
 namespace microphone {
   namespace {
     std::atomic_bool claimed = false;  ///< One stable source name, one session owner.
-    constexpr auto source_name = "sunshine_microphone";  ///< Stable app-visible source name.
-  #ifdef SUNSHINE_BUILD_PORTA
-    constexpr auto source_description = "Porta Microphone";  ///< Human-readable Porta input name.
-  #else
-    constexpr auto source_description = "Sunshine Microphone";  ///< Human-readable Sunshine input name.
-  #endif
+    constexpr auto source_name = "porta_microphone";  ///< Stable app-visible source name.
+    constexpr auto source_description = "Porta Microphone";  ///< Human-readable input name.
 
     /** @brief Bounded synchronous Pulse connection, used only in the independent guardian. */
     struct pulse_t {
       pa_mainloop *loop = pa_mainloop_new();  ///< Private Pulse loop.
-      pa_context *context = loop ? pa_context_new(pa_mainloop_get_api(loop), "Sunshine Microphone guardian") : nullptr;  ///< Server connection.
+      pa_context *context = loop ? pa_context_new(pa_mainloop_get_api(loop), "Porta Host") : nullptr;  ///< Server connection.
       std::string current;  ///< Current default source.
-      bool exists = false;  ///< Whether the Sunshine source is registered.
+      bool exists = false;  ///< Whether the Porta source is registered.
+      bool legacy_exists = false;  ///< An older host still owns its native source; never duplicate it.
       bool success = false;  ///< Result of the last default update.
 
       /** @brief Release Pulse handles. */
@@ -106,6 +103,7 @@ namespace microphone {
       bool query() {
         current.clear();
         exists = false;
+        legacy_exists = false;
         auto a = wait(pa_context_get_server_info(context, [](pa_context *, const pa_server_info *i, void *p) {
           if (i && i->default_source_name) {
             static_cast<pulse_t *>(p)->current = i->default_source_name;
@@ -118,7 +116,13 @@ namespace microphone {
           }
         },
                                                          this));
-        return a && b && !current.empty();
+        auto legacy = wait(pa_context_get_source_info_by_name(context, "sunshine_microphone", [](pa_context *, const pa_source_info *i, int, void *p) {
+          if (i) {
+            static_cast<pulse_t *>(p)->legacy_exists = true;
+          }
+        },
+                                                              this));
+        return a && b && legacy && !current.empty();
       }
 
       /**
@@ -144,12 +148,17 @@ namespace microphone {
        * @param samples Negotiated packet duration for the per-stream latency request.
        */
       explicit source_t(int samples) {
+        pulse_t existing;
+        if (existing.connect() && existing.query() && (existing.exists || existing.legacy_exists)) {
+          BOOST_LOG(warning) << "A remote microphone source is already owned by another host";
+          return;
+        }
         pw_init(nullptr, nullptr);
-        loop = pw_thread_loop_new("sunshine-microphone", nullptr);
+        loop = pw_thread_loop_new("porta-microphone", nullptr);
         if (!loop) {
           return;
         }
-        auto props = pw_properties_new(PW_KEY_NODE_VIRTUAL, "true", PW_KEY_NODE_WANT_DRIVER, "true", PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_CLASS, "Audio/Source", PW_KEY_NODE_NAME, source_name, PW_KEY_NODE_DESCRIPTION, source_description, PW_KEY_AUDIO_RATE, "48000", PW_KEY_AUDIO_CHANNELS, "1", PW_KEY_NODE_LATENCY, samples == 240 ? "240/48000" : "480/48000", PW_KEY_PRIORITY_SESSION, "0", nullptr);
+        auto props = pw_properties_new(PW_KEY_APP_NAME, "Porta Host", PW_KEY_NODE_VIRTUAL, "true", PW_KEY_NODE_WANT_DRIVER, "true", PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_CLASS, "Audio/Source", PW_KEY_NODE_NAME, source_name, PW_KEY_NODE_DESCRIPTION, source_description, PW_KEY_AUDIO_RATE, "48000", PW_KEY_AUDIO_CHANNELS, "1", PW_KEY_NODE_LATENCY, samples == 240 ? "240/48000" : "480/48000", PW_KEY_PRIORITY_SESSION, "0", nullptr);
         stream = pw_stream_new_simple(pw_thread_loop_get_loop(loop), source_description, props, &events, this);
         if (!stream) {
           return;
@@ -458,7 +467,7 @@ namespace microphone {
       return 1;
     }
     auto previous = pulse.current;
-    if (previous == source_name) {
+    if (previous == source_name || previous == "sunshine_microphone") {
       return 1;
     }
     bool owns = false;

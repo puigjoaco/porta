@@ -246,9 +246,9 @@ namespace pipewire {
 
       if (!variable_rate && rate_comparison < 0) {
         BOOST_LOG(warning)
-          << "[pipewire] Sunshine frame pacing: disabled (negotiated rate lower than requested rate)"sv;
+          << "[pipewire] Porta frame pacing: disabled (negotiated rate lower than requested rate)"sv;
       } else {
-        BOOST_LOG(info) << "[pipewire] Sunshine frame pacing: "sv
+        BOOST_LOG(info) << "[pipewire] Porta frame pacing: "sv
                         << (pacing_required ? std::format("enabled ({}ms)", std::chrono::duration<double, std::milli>(requested_delay).count()) : "disabled (event-driven capture)");
       }
 
@@ -281,7 +281,7 @@ namespace pipewire {
 
       pw_thread_loop_lock(loop);
       BOOST_LOG(debug) << "[pipewire] Setup PW context"sv;
-      context = pw_context_new(pw_thread_loop_get_loop(loop), nullptr, 0);
+      context = pw_context_new(pw_thread_loop_get_loop(loop), pw_properties_new(PW_KEY_APP_NAME, "Porta Host", nullptr), 0);
       if (context) {
         BOOST_LOG(debug) << "[pipewire] Connect PW context to fd"sv;
         if (fd >= 0) {
@@ -326,10 +326,10 @@ namespace pipewire {
           return -1;
         }
 
-        struct pw_properties *props = pw_properties_new(PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_ROLE, "Screen", nullptr);
+        struct pw_properties *props = pw_properties_new(PW_KEY_APP_NAME, "Porta Host", PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_ROLE, "Screen", nullptr);
 
         BOOST_LOG(debug) << "[pipewire] Create PW stream"sv;
-        stream_data.stream = pw_stream_new(core, "Sunshine Video Capture", props);
+        stream_data.stream = pw_stream_new(core, "Porta screen capture", props);
         pw_stream_add_listener(stream_data.stream, &stream_data.stream_listener, &stream_events, &stream_data);
 
         std::array<uint8_t, SPA_POD_BUFFER_SIZE> buffer;
@@ -869,7 +869,7 @@ namespace pipewire {
       if (fps.den != 1) {
         BOOST_LOG(info) << "[pipewire] Requested frame rate: "sv << fps.num << "/"sv << fps.den << ", approx. "sv << av_q2d(fps) << " fps"sv;
       } else if (fps.num == 0 && fps.den == 1) {
-        BOOST_LOG(info) << "[pipewire] Requested variable frame rate (Sunshine pacing required: "sv << std::chrono::duration<double, std::milli>(delay).count() << "ms)"sv;
+        BOOST_LOG(info) << "[pipewire] Requested variable frame rate (Porta pacing required: "sv << std::chrono::duration<double, std::milli>(delay).count() << "ms)"sv;
       } else {
         BOOST_LOG(info) << "[pipewire] Requested frame rate: "sv << fps.num << "fps"sv;
       }

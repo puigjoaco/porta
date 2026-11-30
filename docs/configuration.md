@@ -1042,7 +1042,7 @@ monitors remain enabled and powered on.** They show the same desktop as the
 phone and cease to be independent logical screens while mirroring is active.
 KWin handles aspect-ratio fitting when the physical and virtual modes differ.
 
-The installed `sunshine-kwin-output` helper uses output-management v2's
+The installed `porta-kwin-output` helper uses output-management v2's
 `set_replication_source` (version 13+) with the virtual device's UUID.
 `kscreen-doctor` exposes replication state in JSON but cannot set it. The helper
 only changes replication; it sends no enable/disable or DPMS requests. The
@@ -1063,7 +1063,7 @@ or application windows after routing. This fallback is reported in logs as
 
 Exclusive mode additionally requires `/usr/bin/python3`, `python3-dbus`,
 `python3-gi`, `qdbus6`, the `kwin-exclusive.py` asset, and its adjacent native
-`sunshine-kwin-output` helper. Before creating the virtual output, an independent
+`porta-kwin-output` helper. Before creating the virtual output, an independent
 guardian syncs the original connector modes (size and fractional refresh),
 positions, scale, rotation, enabled status, priorities and replication sources;
 window opaque IDs, output names, visible geometry, maximized/fullscreen/

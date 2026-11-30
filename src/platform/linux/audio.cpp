@@ -25,6 +25,30 @@ namespace platf {
   using namespace std::literals;
 
   /**
+   * @brief Normalize only the three legacy virtual sink names accepted from configuration.
+   * @param name Physical or virtual PulseAudio sink name.
+   * @return Porta name for legacy virtual layouts; otherwise the original name.
+   */
+  std::string canonical_sink(const std::string &name) {
+    for (const auto layout : {"stereo", "surround51", "surround71"}) {
+      if (name == std::string("sink-sunshine-") + layout) {
+        return std::string("sink-porta-") + layout;
+      }
+    }
+    return name;
+  }
+
+  /**
+   * @brief Recognize current and legacy protocol-owned virtual sink names.
+   * @param name Candidate PulseAudio sink name.
+   * @return True only for one of the three designated layouts.
+   */
+  bool virtual_sink(const std::string &name) {
+    const auto canonical = canonical_sink(name);
+    return canonical == "sink-porta-stereo" || canonical == "sink-porta-surround51" || canonical == "sink-porta-surround71";
+  }
+
+  /**
    * @brief Position mapping.
    */
   constexpr pa_channel_position_t position_mapping[] {
@@ -137,7 +161,7 @@ namespace platf {
     int status;
 
     mic->mic.reset(
-      pa_simple_new(nullptr, "sunshine", pa_stream_direction_t::PA_STREAM_RECORD, source_name.c_str(), "sunshine-record", &ss, &pa_map, &pa_attr, &status)
+      pa_simple_new(nullptr, "Porta Host", pa_stream_direction_t::PA_STREAM_RECORD, source_name.c_str(), "Porta audio capture", &ss, &pa_map, &pa_attr, &status)
     );
 
     if (!mic->mic) {
@@ -334,7 +358,7 @@ namespace platf {
       int init() {
         events = std::make_unique<safe::event_t<ctx_event_e>>();
         loop.reset(pa_mainloop_new());
-        ctx.reset(pa_context_new(pa_mainloop_get_api(loop.get()), "sunshine"));
+        ctx.reset(pa_context_new(pa_mainloop_get_api(loop.get()), "Porta Host"));
 
         events_cb = std::make_unique<std::function<void(ctx_t::pointer)>>([this](ctx_t::pointer ctx) {
           switch (pa_context_get_state(ctx)) {
@@ -449,9 +473,9 @@ namespace platf {
 #ifdef SUNSHINE_BUILD_PORTA
         std::lock_guard lock(selection_mutex);
 #endif
-        constexpr auto stereo = "sink-sunshine-stereo";
-        constexpr auto surround51 = "sink-sunshine-surround51";
-        constexpr auto surround71 = "sink-sunshine-surround71";
+        constexpr auto stereo = "sink-porta-stereo";
+        constexpr auto surround51 = "sink-porta-surround51";
+        constexpr auto surround71 = "sink-porta-surround71";
 
         auto alarm = safe::make_alarm<int>();
 
@@ -478,7 +502,7 @@ namespace platf {
           const auto factory = pa_proplist_gets(sink_info->proplist, "factory.name");
           const bool is_null = (factory && !std::strcmp(factory, "support.null-audio-sink")) || (sink_info->driver && !std::strcmp(sink_info->driver, "module-null-sink.c"));
           if (is_null && sink_info->card == PA_INVALID_INDEX && sink_info->owner_module != PA_INVALID_INDEX &&
-              (!std::strcmp(sink_info->name, stereo) || !std::strcmp(sink_info->name, surround51) || !std::strcmp(sink_info->name, surround71)) &&
+              virtual_sink(sink_info->name) &&
               sink_info->owner_module != index.stereo && sink_info->owner_module != index.surround51 && sink_info->owner_module != index.surround71 &&
               std::find(legacy_modules.begin(), legacy_modules.end(), sink_info->owner_module) == legacy_modules.end()) {
             legacy_modules.push_back(sink_info->owner_module);
@@ -570,15 +594,15 @@ namespace platf {
         const std::uint8_t *mapping;
         int channels;
         std::uint32_t *selected;
-        if (sink == "sink-sunshine-stereo") {
+        if (sink == "sink-porta-stereo") {
           mapping = speaker::map_stereo.data();
           channels = 2;
           selected = &index.stereo;
-        } else if (sink == "sink-sunshine-surround51") {
+        } else if (sink == "sink-porta-surround51") {
           mapping = speaker::map_surround51.data();
           channels = 6;
           selected = &index.surround51;
-        } else if (sink == "sink-sunshine-surround71") {
+        } else if (sink == "sink-porta-surround71") {
           mapping = speaker::map_surround71.data();
           channels = 8;
           selected = &index.surround71;
@@ -689,9 +713,9 @@ namespace platf {
         std::lock_guard lock(selection_mutex);
         // The display controller may retain the audio context between streams.
         // A subsequent surround session must not inherit the stereo layout.
-        if (requested_sink == "sink-sunshine-stereo" || requested_sink == "sink-sunshine-surround51" || requested_sink == "sink-sunshine-surround71") {
-          const auto layout = channels == 8 ? "sink-sunshine-surround71" : channels == 6 ? "sink-sunshine-surround51" :
-                                                                                           "sink-sunshine-stereo";
+        if (requested_sink == "sink-porta-stereo" || requested_sink == "sink-porta-surround51" || requested_sink == "sink-porta-surround71") {
+          const auto layout = channels == 8 ? "sink-porta-surround71" : channels == 6 ? "sink-porta-surround51" :
+                                                                                        "sink-porta-stereo";
           if (*active_captures == 0 && requested_sink != layout && set_sink(layout)) {
             return nullptr;
           }
@@ -704,10 +728,10 @@ namespace platf {
         // An attempt was made to always use default to match the switching mechanic,
         // but this happens right after the swap so the default returned by PA was not
         // the new one just set!
-        auto sink_name = config::audio.sink;
+        auto sink_name = canonical_sink(config::audio.sink);
 #ifdef SUNSHINE_BUILD_PORTA
         // A configured virtual layout follows negotiation; physical overrides retain priority.
-        if (!requested_sink.empty() && (sink_name == "sink-sunshine-stereo" || sink_name == "sink-sunshine-surround51" || sink_name == "sink-sunshine-surround71")) {
+        if (!requested_sink.empty() && (sink_name == "sink-porta-stereo" || sink_name == "sink-porta-surround51" || sink_name == "sink-porta-surround71")) {
           sink_name = requested_sink;
         }
 #endif
@@ -736,10 +760,11 @@ namespace platf {
       /**
        * @brief Update the sink value on the backend.
        *
-       * @param sink Audio sink name to route or capture.
+       * @param requested Audio sink name to route or capture.
        * @return Status from updating sink.
        */
-      int set_sink(const std::string &sink) override {
+      int set_sink(const std::string &requested) override {
+        const auto sink = canonical_sink(requested);
 #ifdef SUNSHINE_BUILD_PORTA
         std::lock_guard lock(selection_mutex);
         if (prepare_sink(sink)) {

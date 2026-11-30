@@ -76,7 +76,11 @@ namespace kwin {
       if (initialized) {
         return;
       }
+#ifdef SUNSHINE_BUILD_PORTA
+      const std::string filenameprefix = "app.porta.host.kwin";
+#else
       auto filenameprefix = std::format("{}.kwin", PROJECT_FQDN);
+#endif
       auto executablepath = get_executable_full_path();
 
       // System: Check system XDG applications for permission (usually installed with Sunshine)
@@ -156,8 +160,8 @@ namespace kwin {
                      << "Exec=" << executablepath << std::endl
                      << "X-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1,org_kde_kwin_fake_input" << std::endl
                      << "Type=Application" << std::endl
-                     << "Name="sv << PROJECT_FQDN << "-kwin-wayland-permission" << std::endl
-                     << "Comment=Sunshine KWin screencast permission" << std::endl
+                     << "Name=Porta screen capture permission" << std::endl
+                     << "Comment=Porta screen capture permission" << std::endl
                      << "NoDisplay=true" << std::endl;
           filestream.close();
           // Give KWin time to catch up to the new desktop file
@@ -447,10 +451,10 @@ namespace kwin {
         if (screencast_permission_helper_t::is_newly_initialized()) {
           BOOST_LOG(error) << "[kwingrab] zkde_screencast_unstable_v1 not found in registry. "sv
                               "A new permission desktop file was automatically created but might now have been recognized yet. "sv
-                              "Try restarting sunshine or set KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 to fully disable permission checks."sv;
+                              "Try restarting Porta or set KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 to fully disable permission checks."sv;
         } else {
           BOOST_LOG(error) << "[kwingrab] zkde_screencast_unstable_v1 not found in registry. Check permission desktop file "sv
-                              "for sunshine binary or set KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 to fully disable permission checks."sv;
+                              "for Porta host binary or set KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 to fully disable permission checks."sv;
         }
         return -1;
       }
@@ -499,7 +503,7 @@ namespace kwin {
         return -1;
       }
       static std::atomic_uint sequence = 0;
-      const auto name = std::format("Sunshine-{}-{}", getpid(), sequence++);
+      const auto name = std::format("Porta-{}-{}", getpid(), sequence++);
       const auto output_name = "Virtual-" + name;
       const auto scale = mode->scale;
       // KWin's DRM backend takes physical pixels despite the protocol XML's
@@ -509,7 +513,7 @@ namespace kwin {
         kde_screencast_stream_v1_ = zkde_screencast_unstable_v1_stream_virtual_output_with_description(
           kde_screencast_v1_,
           name.c_str(),
-          "Sunshine client desktop",
+          "Porta remote desktop",
           config.width,
           config.height,
           wl_fixed_from_double(scale),
@@ -940,7 +944,7 @@ namespace kwin {
 
     /** @brief Only protocol-created Sunshine outputs support Porta resize. */
     bool owns_virtual_output() const override {
-      return ready && client_config.client_stream && screencast && screencast->out_params && screencast->out_params->name.starts_with("Virtual-Sunshine-");
+      return ready && client_config.client_stream && screencast && screencast->out_params && screencast->out_params->name.starts_with("Virtual-Porta-");
     }
 
     /** @brief Reconnect the PipeWire consumer to the same live screencast node. */

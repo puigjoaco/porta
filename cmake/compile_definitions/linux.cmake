@@ -290,13 +290,13 @@ if(PIPEWIRE_FOUND AND WAYLAND_FOUND AND ${SUNSHINE_ENABLE_KWIN})
     GEN_WAYLAND("${CMAKE_SOURCE_DIR}/third-party/plasma-wayland-protocols/src/protocols" "" zkde-screencast-unstable-v1)
     GEN_WAYLAND("${CMAKE_SOURCE_DIR}/third-party/plasma-wayland-protocols/src/protocols" "" kde-output-device-v2)
     GEN_WAYLAND("${CMAKE_SOURCE_DIR}/third-party/plasma-wayland-protocols/src/protocols" "" kde-output-management-v2)
-    add_executable(sunshine-kwin-output
+    add_executable(porta-kwin-output
             "${CMAKE_SOURCE_DIR}/tools/kwin_output.cpp"
             "${CMAKE_BINARY_DIR}/generated-src/kde-output-device-v2.c"
             "${CMAKE_BINARY_DIR}/generated-src/kde-output-management-v2.c")
-    target_include_directories(sunshine-kwin-output PRIVATE "${CMAKE_BINARY_DIR}/generated-src")
-    target_link_libraries(sunshine-kwin-output PRIVATE ${WAYLAND_LIBRARIES})
-    list(APPEND SUNSHINE_TARGET_DEPENDENCIES sunshine-kwin-output)
+    target_include_directories(porta-kwin-output PRIVATE "${CMAKE_BINARY_DIR}/generated-src")
+    target_link_libraries(porta-kwin-output PRIVATE ${WAYLAND_LIBRARIES})
+    list(APPEND SUNSHINE_TARGET_DEPENDENCIES porta-kwin-output)
     list(APPEND PLATFORM_TARGET_FILES
             "${CMAKE_SOURCE_DIR}/src/platform/linux/kwin_text.cpp"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/kwin_exclusive.cpp"
