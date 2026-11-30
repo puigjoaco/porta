@@ -24,7 +24,7 @@ import java.util.Collections;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 import java.util.function.IntSupplier;
 
 /** Session-owned Camera2 surface encoder; no preview window and no frame backlog. */
@@ -33,10 +33,11 @@ public final class PhoneCamera {
     private final Context context;
     private final Sink sink;
     private final IntSupplier displayDegrees;
-    private final Consumer<Exception> failure;
+    private final BiConsumer<CameraState.Unavailable, Exception> failure;
     private volatile boolean running;
     private Thread worker;
-    public PhoneCamera(Context context, Sink sink, IntSupplier displayDegrees, Consumer<Exception> failure) {
+    public PhoneCamera(Context context, Sink sink, IntSupplier displayDegrees,
+                       BiConsumer<CameraState.Unavailable, Exception> failure) {
         this.context = context.getApplicationContext(); this.sink = sink;
         this.displayDegrees = displayDegrees; this.failure = failure;
     }
@@ -64,6 +65,32 @@ public final class PhoneCamera {
         Bundle params = new Bundle(); params.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
         codec.setParameters(params);
     }
+    static final class Selection {
+        final String id;
+        final CameraCharacteristics characteristics;
+        final CameraState.Unavailable unavailable;
+        Selection(String id, CameraCharacteristics characteristics, CameraState.Unavailable unavailable) {
+            this.id = id; this.characteristics = characteristics; this.unavailable = unavailable;
+        }
+    }
+    /** Expected hardware limitations are states, rather than capture exceptions. */
+    static Selection selectCamera(CameraManager manager, boolean front) throws android.hardware.camera2.CameraAccessException {
+        boolean foundFacing = false;
+        if (manager != null) for (String id : manager.getCameraIdList()) {
+            CameraCharacteristics chars = manager.getCameraCharacteristics(id);
+            Integer facing = chars.get(CameraCharacteristics.LENS_FACING);
+            if (facing == null || facing != (front ? CameraCharacteristics.LENS_FACING_FRONT : CameraCharacteristics.LENS_FACING_BACK)) continue;
+            foundFacing = true;
+            StreamConfigurationMap map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            Size[] sizes = map == null ? null : map.getOutputSizes(MediaCodec.class);
+            if (sizes != null) for (Size size : sizes) {
+                if (size.getWidth() == 1280 && size.getHeight() == 720)
+                    return new Selection(id, chars, CameraState.Unavailable.NONE);
+            }
+        }
+        return new Selection(null, null, foundFacing ? CameraState.Unavailable.MODE_720P :
+                (front ? CameraState.Unavailable.FRONT_CAMERA : CameraState.Unavailable.BACK_CAMERA));
+    }
     @SuppressLint("MissingPermission") // Game requests CAMERA through its history-retaining permission activity.
     private void capture(boolean front) {
         HandlerThread callbacks = new HandlerThread("Phone camera callbacks"); callbacks.start();
@@ -76,20 +103,13 @@ public final class PhoneCamera {
         MediaCodec codec = null; Surface surface = null;
         try {
             CameraManager manager = (CameraManager)context.getSystemService(Context.CAMERA_SERVICE);
-            String selected = null; CameraCharacteristics chars = null;
-            for (String id : manager.getCameraIdList()) {
-                CameraCharacteristics c = manager.getCameraCharacteristics(id);
-                Integer facing = c.get(CameraCharacteristics.LENS_FACING);
-                if (facing != null && facing == (front ? CameraCharacteristics.LENS_FACING_FRONT : CameraCharacteristics.LENS_FACING_BACK)) {
-                    selected = id; chars = c; break;
-                }
+            Selection selection = selectCamera(manager, front);
+            if (!running) return;
+            if (selection.unavailable != CameraState.Unavailable.NONE) {
+                running = false; failure.accept(selection.unavailable, null); return;
             }
-            if (selected == null) throw new IllegalStateException("Requested camera unavailable");
-            StreamConfigurationMap map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-            boolean supported = false;
-            if (map != null && map.getOutputSizes(MediaCodec.class) != null)
-                for (Size size : map.getOutputSizes(MediaCodec.class)) if (size.getWidth() == 1280 && size.getHeight() == 720) supported = true;
-            if (!supported) throw new IllegalStateException("Camera lacks 720p encoder surface");
+            String selected = selection.id;
+            CameraCharacteristics chars = selection.characteristics;
             Integer sensorValue = chars.get(CameraCharacteristics.SENSOR_ORIENTATION);
             int sensor = sensorValue == null ? 0 : sensorValue;
             MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 1280, 720);
@@ -190,7 +210,7 @@ public final class PhoneCamera {
                 } finally { codec.releaseOutputBuffer(index, false); }
             }
         } catch (Exception error) {
-            if (running) { running = false; failure.accept(error); }
+            if (running) { running = false; failure.accept(CameraState.Unavailable.CAPTURE_FAILED, error); }
         } finally {
             // Drain queued callbacks before closing every handle; late onOpened cannot leak a device.
             handler.post(() -> {

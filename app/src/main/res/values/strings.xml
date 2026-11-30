@@ -314,6 +314,11 @@
     <string name="phone_microphone_failed">Phone microphone unavailable. You can retry from the keys panel.</string>
     <string name="phone_microphone_permission">Allow microphone access to use the phone microphone on the PC.</string>
     <string name="phone_camera">Camera</string>
+    <string name="phone_camera_setting">Use phone camera on the PC</string>
+    <string name="phone_camera_unavailable">Camera unavailable</string>
+    <string name="phone_camera_no_front">Front camera unavailable. Choose another camera in Settings.</string>
+    <string name="phone_camera_no_back">Back camera unavailable. Choose another camera in Settings.</string>
+    <string name="phone_camera_no_720p">Selected camera does not support 720p capture. Choose another camera in Settings.</string>
     <string name="phone_camera_on">Turn camera on</string>
     <string name="phone_camera_off">Turn camera off</string>
     <string name="phone_camera_facing">Phone camera</string>

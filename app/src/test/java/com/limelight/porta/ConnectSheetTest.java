@@ -35,10 +35,10 @@ public class ConnectSheetTest {
         View content = sheet.onCreateView(LayoutInflater.from(home), null, null);
         MaterialButton camera = findButton(content, home.getString(R.string.porta_camera));
         MaterialButton connect = ReflectionHelpers.getField(sheet, "connectButton");
-        camera.performClick();
         connect.performClick();
         ArgumentCaptor<BooleanSupplier> selection = ArgumentCaptor.forClass(BooleanSupplier.class);
         verify(home).connectDesktop(eq(host), selection.capture(), eq(connect), any());
+        // The saved camera preference defaults to on.
         assertTrue(selection.getValue().getAsBoolean());
 
         camera.performClick();

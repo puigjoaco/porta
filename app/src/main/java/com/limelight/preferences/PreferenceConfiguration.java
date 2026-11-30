@@ -382,6 +382,11 @@ public class PreferenceConfiguration {
         return pixels.x + "x" + pixels.y;
     }
 
+    public static boolean cameraEnabled(Context context) {
+        return PreferenceManager.getDefaultSharedPreferences(context)
+                .getBoolean("checkbox_phone_camera", true);
+    }
+
     public static boolean microphoneEnabled(Context context, String uuid) {
         boolean defaultEnabled = PreferenceManager.getDefaultSharedPreferences(context)
                 .getBoolean("checkbox_phone_microphone", true);
