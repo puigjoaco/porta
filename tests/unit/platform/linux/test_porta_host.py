@@ -519,9 +519,11 @@ class AuthorizationTest(unittest.TestCase):
             if "systemd-escape" in args[0]:
                 return "porta-host@fixture.service"
             return "LoadState=loaded\nUnitFileState=enabled\nActiveState=active\nSubState=running\nMainPID=15\n"
-        value = ctl.status(self.account, execute, lambda uid, pid: ["fixture-client"])
+        value = ctl.status(self.account, execute, lambda uid, pid: {"clients": ["fixture-client"], "camera_ready": True, "camera_error": None})
         self.assertTrue(value["enabled"] and value["active"] and value["streaming"])
         self.assertEqual(value["current_client"], "fixture-client")
+        self.assertTrue(value["camera_ready"])
+        self.assertIsNone(value["camera_error"])
         self.assertTrue(all(args[0] in ("/usr/bin/systemd-escape", "/usr/bin/systemctl") for args in self.calls))
 
     def test_missing_status_is_unknown_and_inactive_is_not_streaming(self):
@@ -588,7 +590,7 @@ class RuntimePreparationTest(unittest.TestCase):
         calls = []
         with patch.object(ctl.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=12345)) as lookup:
             self.assertEqual(ctl.runtime_main(["--", "fixture-user"], 0,
-                                             lambda args, **kwargs: calls.append(args)), 0)
+                                             lambda args, **kwargs: calls.append(args), provision=lambda: {"ready": True}), 0)
         lookup.assert_called_once_with("fixture-user")
         self.assertEqual(calls, [["/usr/bin/systemctl", "start", "user@12345.service"]])
 
@@ -597,6 +599,23 @@ class RuntimePreparationTest(unittest.TestCase):
         with self.assertRaises(PermissionError):
             ctl.runtime_main(["fixture-user"], 12345, lambda args, **kwargs: calls.append(args))
         self.assertEqual(calls, [])
+
+    def test_camera_failure_does_not_prevent_host_start(self):
+        with patch.object(ctl.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=12345)), \
+                contextlib.redirect_stderr(io.StringIO()) as output:
+            result = ctl.runtime_main(["fixture-user"], 0, lambda *args, **kwargs: None,
+                                      provision=lambda: {"ready": False, "error": "module_unavailable"})
+        self.assertEqual(result, 0)
+        self.assertIn("module_unavailable", output.getvalue())
+
+    def test_camera_runtime_filesystem_failure_is_soft(self):
+        def failure():
+            raise PermissionError("private path")
+        with patch.object(ctl.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=12345)), \
+                contextlib.redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(ctl.runtime_main(["fixture-user"], 0, lambda *args, **kwargs: None,
+                                              provision=failure), 0)
+        self.assertNotIn("private path", output.getvalue())
 
     def test_root_account_is_not_a_desktop_target(self):
         calls = []
@@ -616,10 +635,13 @@ class StatusIdentityTest(unittest.TestCase):
             proc = root / "proc/51"
             proc.mkdir(parents=True)
             (proc / "stat").write_text("51 (porta host) S 40 " + "0 " * 17 + "321\n")
-            data = {"pid": 51, "start_ticks": "321", "clients": ["fixture-client"]}
+            data = {"pid": 51, "start_ticks": "321", "clients": ["fixture-client"], "camera_ready": True, "camera_error": None}
             stream.write_text(json.dumps(data))
-            self.assertEqual(ctl.streaming_status(os.getuid(), 40, root / "proc", stream.parent), ["fixture-client"])
+            self.assertEqual(ctl.streaming_status(os.getuid(), 40, root / "proc", stream.parent), {"clients": ["fixture-client"], "camera_ready": True, "camera_error": None})
             self.assertIsNone(ctl.streaming_status(os.getuid(), 41, root / "proc", stream.parent))
+            for ready, error in (("true", None), (True, "failed"), (False, 7), (False, "x" * 257)):
+                stream.write_text(json.dumps(dict(data, camera_ready=ready, camera_error=error)))
+                self.assertIsNone(ctl.streaming_status(os.getuid(), 40, root / "proc", stream.parent))
             data["start_ticks"] = "320"
             stream.write_text(json.dumps(data))
             self.assertIsNone(ctl.streaming_status(os.getuid(), 40, root / "proc", stream.parent))
@@ -631,13 +653,13 @@ class StatusIdentityTest(unittest.TestCase):
             runtime.mkdir()
             state = home / ".local/state/porta/host/streaming.json"
             state.parent.mkdir(parents=True)
-            state.write_text(json.dumps({"pid": 51, "start_ticks": "321", "clients": ["fixture-client"]}))
+            state.write_text(json.dumps({"pid": 51, "start_ticks": "321", "clients": ["fixture-client"], "camera_ready": True, "camera_error": None}))
             proc = home / "proc/51"
             proc.mkdir(parents=True)
             (proc / "stat").write_text("51 (porta host) S 40 " + "0 " * 17 + "321\n")
             runtime.rmdir()
             with patch.object(ctl.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(home))):
-                self.assertEqual(ctl.streaming_status(os.getuid(), 40, home / "proc"), ["fixture-client"])
+                self.assertEqual(ctl.streaming_status(os.getuid(), 40, home / "proc"), {"clients": ["fixture-client"], "camera_ready": True, "camera_error": None})
 
 
 class RecoveryTest(unittest.TestCase):

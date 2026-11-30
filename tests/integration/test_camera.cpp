@@ -121,20 +121,17 @@ namespace {
 }  // namespace
 
 TEST(CameraIntegration, RealH264IsUprightFreezesAfterLossAndReapsChildren) {
-  if (!std::getenv("SUNSHINE_TEST_CAMERA_INTEGRATION")) {
-    GTEST_SKIP() << "Requires an unused Sunshine Camera v4l2loopback device";
+  const auto owned_device = std::getenv("SUNSHINE_TEST_CAMERA_DEVICE");
+  if (!owned_device || !std::getenv("SUNSHINE_TEST_CAMERA_OWNED")) {
+    GTEST_SKIP() << "Requires SUNSHINE_TEST_CAMERA_DEVICE=/dev/videoN and SUNSHINE_TEST_CAMERA_OWNED=1 for a disposable test-owned loopback";
   }
-  std::string device;
-  std::error_code ec;
-  for (const auto &entry : std::filesystem::directory_iterator("/sys/class/video4linux", ec)) {
-    std::ifstream file(entry.path() / "name");
-    std::string name;
-    std::getline(file, name);
-    if (name == "Sunshine Camera") {
-      device = "/dev/" + entry.path().filename().string();
-    }
-  }
-  ASSERT_FALSE(device.empty());
+  ASSERT_STREQ(std::getenv("SUNSHINE_TEST_CAMERA_OWNED"), "1");
+  std::string device = owned_device;
+  ASSERT_TRUE(device.starts_with("/dev/video"));
+  ASSERT_TRUE(std::all_of(device.begin() + 10, device.end(), [](char c) {
+    return c >= '0' && c <= '9';
+  }));
+  ASSERT_GT(device.size(), 10u);
   // Fixtures stay in the scratch cwd, never in the repository.
   const std::string raw_path = "camera-fixture.yuv", h264_path = "camera-fixture.h264";
 
@@ -204,7 +201,7 @@ TEST(CameraIntegration, RealH264IsUprightFreezesAfterLossAndReapsChildren) {
   std::cout << "Camera loss fixture frame_bytes=" << units[10].size() << " chunks="
             << (units[10].size() + camera::chunk_bytes - 1) / camera::chunk_bytes << std::endl;
   for (int rotation : {0, 90}) {
-    auto receiver = camera::create();
+    auto receiver = camera::create_for_test(device);
     ASSERT_NE(receiver, nullptr);
     EXPECT_EQ(camera::create(), nullptr);  // Single session owner.
     camera_feed(*receiver, units[0], 0, rotation);

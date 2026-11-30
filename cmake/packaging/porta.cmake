@@ -19,6 +19,7 @@ install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/porta/porta-host-launch"
         DESTINATION "${CMAKE_INSTALL_LIBEXECDIR}/porta")
 install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/porta/porta-hostctl" DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(FILES "${PORTA_SOURCE_DIR}/porta_host.py" "${PORTA_SOURCE_DIR}/porta_hostctl.py"
+              "${PORTA_SOURCE_DIR}/porta_camera.py"
               "${CMAKE_CURRENT_BINARY_DIR}/porta/porta_paths.py"
         DESTINATION "${CMAKE_INSTALL_LIBEXECDIR}/porta")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/porta/porta-host@.service" DESTINATION "${PORTA_SYSTEM_UNIT_DIR}")

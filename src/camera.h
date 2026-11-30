@@ -156,10 +156,27 @@ namespace camera {
   };
 
   /**
-   * @brief Check platform support for the external camera receiver.
-   * @return True on Linux builds.
+   * @brief Read cached receiver readiness without performing device I/O.
+   * @return True when the prepared device and system decoder are accessible.
    */
   bool available();
+  /** @brief Refresh readiness on a maintenance worker, never in an RTSP callback. */
+  void refresh();
+
+  /** @brief Snapshot of non-secret cached camera readiness. */
+  struct status_t {
+    bool ready;  ///< Device and decoder are prepared, not a claim of active capture.
+    std::string error;  ///< Stable failure code, empty when ready.
+  };
+
+  /** @brief Return cached readiness and its diagnostic atomically. */
+  status_t status();
+#ifdef SUNSHINE_TESTS
+  /** @brief Probe private filesystem fixtures without touching the system camera runtime. */
+  void refresh_for_test(const std::string &runtime, const std::string &sysfs, const std::string &dev, const std::string &ffmpeg, unsigned owner);
+  /** @brief Claim an explicitly test-owned device; never enabled in the host binary. */
+  std::unique_ptr<receiver_t> create_for_test(const std::string &device);
+#endif
   /**
    * @brief Claim the single virtual webcam for one session.
    * @return Single-owner receiver, or null while another session owns it.

@@ -645,6 +645,14 @@ namespace rtsp_stream {
       return (int) _session_slots->size();
     }
 
+#ifdef SUNSHINE_BUILD_PORTA
+    /** @brief Republish cached readiness and client names under the existing session lock. */
+    void refresh_status() {
+      auto lg = _session_slots.lock();
+      publish_status();
+    }
+#endif
+
     safe::event_t<std::shared_ptr<launch_session_t>> launch_event;  ///< Launch event.
 
     /**
@@ -1431,10 +1439,26 @@ namespace rtsp_stream {
 
   void start() {
     platf::set_thread_name("rtsp");
+    // Initial discovery precedes the listener. Maintenance work never runs in a
+    // DESCRIBE/control callback; advertisement only reads the cached result.
+    camera::refresh();
 #ifdef SUNSHINE_BUILD_PORTA
     porta::publish_status({});
 #endif
     auto shutdown_event = mail::man->event<bool>(mail::shutdown);
+    std::jthread camera_maintenance {[&shutdown_event] {
+      while (!shutdown_event->peek()) {
+        for (int tick = 0; tick < 10 && !shutdown_event->peek(); ++tick) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        if (!shutdown_event->peek()) {
+          camera::refresh();
+#ifdef SUNSHINE_BUILD_PORTA
+          server.refresh_status();
+#endif
+        }
+      }
+    }};
 
     server.map("OPTIONS"sv, &cmd_option);
     server.map("DESCRIBE"sv, &cmd_describe);

@@ -4,6 +4,8 @@
  */
 #include "porta_host.h"
 
+#include "camera.h"
+
 #include <array>
 #include <boost/property_tree/ptree.hpp>
 #include <cerrno>
@@ -115,7 +117,8 @@ namespace porta {
         return false;
       }
     }
-    const auto content = nlohmann::json {{"schema_version", 1}, {"pid", getpid()}, {"start_ticks", start_ticks}, {"clients", clients}}
+    const auto camera_status = camera::status();
+    const auto content = nlohmann::json {{"schema_version", 1}, {"pid", getpid()}, {"start_ticks", start_ticks}, {"clients", clients}, {"camera_ready", camera_status.ready}, {"camera_error", camera_status.error.empty() ? nlohmann::json(nullptr) : nlohmann::json(camera_status.error)}}
                            .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
     auto temporary = std::string(path) + ".XXXXXX";
     const auto fd = mkostemp(temporary.data(), O_CLOEXEC);

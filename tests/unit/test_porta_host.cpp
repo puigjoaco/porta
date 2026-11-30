@@ -74,7 +74,9 @@ TEST_F(PortaStatusTest, PublishesEscapedNamesAndProcessIdentityWithoutSecrets) {
   EXPECT_EQ(value["pid"], getpid());
   EXPECT_FALSE(value["start_ticks"].get<std::string>().empty());
   EXPECT_EQ(value["clients"][0], "fixture-client\n\"name");
-  EXPECT_EQ(value.size(), 4);
+  EXPECT_TRUE(value["camera_ready"].is_boolean());
+  EXPECT_TRUE(value["camera_error"].is_null() || value["camera_error"].is_string());
+  EXPECT_EQ(value.size(), 6);
   struct stat status {};
   ASSERT_EQ(stat(target.c_str(), &status), 0);
   EXPECT_EQ(status.st_mode & 0777, 0600);
