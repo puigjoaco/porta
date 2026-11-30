@@ -372,8 +372,12 @@ public class MoonBridge {
     public static native void sendMouseMove(short deltaX, short deltaY);
 
     public static native void sendMousePosition(short x, short y, short referenceWidth, short referenceHeight);
+    /** Identify absolute touchscreen mouse emulation separately from a physical pointer. */
+    public static native void sendTouchAsMousePosition(short x, short y, short referenceWidth, short referenceHeight);
 
     public static native void sendMouseMoveAsMousePosition(short deltaX, short deltaY, short referenceWidth, short referenceHeight);
+
+    public static native void sendTouchAsMouseMove(short deltaX, short deltaY, short referenceWidth, short referenceHeight);
 
     public static native int sendMouseButton(byte buttonEvent, byte mouseButton);
 
