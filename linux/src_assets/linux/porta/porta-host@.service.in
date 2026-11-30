@@ -18,6 +18,10 @@ RestartSec=5
 KillMode=mixed
 # Host exit (45s), guardian restore (50s), and scheduling headroom.
 TimeoutStopSec=120
+# Allow only the intended per-thread nice range, without retaining CAP_SYS_NICE.
+# A negative value is systemd nice syntax (RLIMIT_NICE=35); RT scheduling stays disabled.
+LimitNICE=-15
+LimitRTPRIO=0
 CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_NICE
 
 [Install]

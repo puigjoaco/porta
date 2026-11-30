@@ -29,6 +29,20 @@ host = module("porta_host")
 ctl = module("porta_hostctl")
 
 
+class ServiceTemplateTest(unittest.TestCase):
+    """The host can raise thread priority only within its bounded normal scheduling range."""
+
+    def test_nice_limit_is_bounded_without_default_boost_or_realtime(self):
+        template = (ROOT / "src_assets/linux/porta/porta-host@.service.in").read_text()
+        settings = dict(line.split("=", 1) for line in template.splitlines()
+                        if "=" in line and not line.startswith("#"))
+        self.assertEqual(settings["LimitNICE"], "-15")  # RLIMIT_NICE = 20 - (-15) = 35
+        self.assertEqual(settings["LimitRTPRIO"], "0")
+        self.assertNotIn("Nice", settings)
+        self.assertNotIn("AmbientCapabilities", settings)
+        self.assertNotIn("CPUSchedulingPolicy", settings)
+
+
 class MigrationTest(unittest.TestCase):
     """Adoption retains identity, uses the intended config and never destroys legacy state."""
 

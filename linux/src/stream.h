@@ -32,6 +32,7 @@ namespace stream {
     int packetsize;  ///< Maximum payload size for network packets.
     int minRequiredFecPackets;  ///< Minimum recovery packets required before FEC is emitted.
     int mlFeatureFlags;  ///< Moonlight feature flags negotiated for this session.
+    bool touch_mouse_source = false;  ///< Client explicitly distinguishes touch-as-mouse from physical absolute pointers.
     int controlProtocolType;  ///< GameStream control protocol variant selected by the client.
     int audioQosType;  ///< Audio QoS type.
     int videoQosType;  ///< Video QoS type.

@@ -501,7 +501,6 @@ namespace platf {
 #else
     pid_t tid = syscall(SYS_gettid);
 #endif
-    bool success = false;
     int32_t linux_nice;
 
     using enum thread_priority_e;
@@ -523,11 +522,19 @@ namespace platf {
         return;
     }
 
+    // LimitNICE=-15 grants the service only the required bounded nice range.
+    // Prefer this capability-free path; RTKit remains a fallback for other launches.
+    if (setpriority(PRIO_PROCESS, 0, linux_nice) == 0) {
+      BOOST_LOG(debug) << "setpriority success for nice "sv << linux_nice;
+      return;
+    }
+    const int priority_errno = errno;
+
     g_autoptr(GError) err = nullptr;
-    GDBusConnection *conn = g_bus_get_sync(G_BUS_TYPE_SYSTEM, nullptr, &err);
+    g_autoptr(GDBusConnection) conn = g_bus_get_sync(G_BUS_TYPE_SYSTEM, nullptr, &err);
 
     if (conn) {
-      g_dbus_connection_call_sync(
+      g_autoptr(GVariant) reply = g_dbus_connection_call_sync(
         conn,
         "org.freedesktop.RealtimeKit1",
         "/org/freedesktop/RealtimeKit1",
@@ -542,22 +549,15 @@ namespace platf {
       );
 
       if (!err) {
-        success = true;
         BOOST_LOG(debug) << "RTKit: Successfully set priority to "sv << linux_nice;
+        return;
       } else {
         BOOST_LOG(debug) << "RTKit: Could not set priority: "sv << err->message;
         g_clear_error(&err);
       }
     }
 
-    if (!success) {
-      // This will run on FreeBSD OR Linux if RTKit failed/was missing
-      if (setpriority(PRIO_PROCESS, 0, linux_nice) == -1) {
-        BOOST_LOG(warning) << "setpriority failed for nice "sv << linux_nice << ": "sv << strerror(errno);
-      } else {
-        BOOST_LOG(debug) << "setpriority success for nice "sv << linux_nice;
-      }
-    }
+    BOOST_LOG(warning) << "setpriority failed for nice "sv << linux_nice << ": "sv << strerror(priority_errno);
   }
 
   void set_thread_name(std::string_view name) {
