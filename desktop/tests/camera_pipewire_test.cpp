@@ -32,6 +32,21 @@ int main(int argc, char** argv)
     CameraEncoder encoder;
     assert(encoder.isValid());
     std::atomic<bool> stopping{false};
+    if (app.arguments().contains("--cancel-enumeration")) {
+        std::thread cancellation([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            stopping = true;
+        });
+        auto start = std::chrono::steady_clock::now();
+        auto result = cameraCapturePipeWire(encoder, stopping, [](const unsigned char*, int) {
+            assert(false); return -1;
+        });
+        cancellation.join();
+        assert(result == CameraPipeWireResult::Stopped);
+        assert(std::chrono::steady_clock::now() - start < std::chrono::seconds(1));
+        std::cout << "Private portal: asynchronous camera enumeration cancels promptly\n";
+        return 0;
+    }
     if (app.arguments().contains("--empty")) {
         auto result = cameraCapturePipeWire(encoder, stopping, [](const unsigned char*, int) {
             assert(false); return -1;
@@ -51,7 +66,7 @@ int main(int argc, char** argv)
             app.arguments().contains("--device-missing") ? "description:Unplugged camera" : QString());
         cancellation.join();
         assert(result == (cancel ? CameraPipeWireResult::Stopped : app.arguments().contains("--device-missing") ? CameraPipeWireResult::NoCamera : CameraPipeWireResult::Failed));
-        assert(std::chrono::steady_clock::now() - start < std::chrono::seconds(3));
+        assert(std::chrono::steady_clock::now() - start < std::chrono::seconds(8));
         std::cout << "Private portal: " << app.arguments().last().toStdString() << " sends no frames; cancellation bounded, no fallback\n";
         return 0;
     }

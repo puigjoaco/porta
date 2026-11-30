@@ -2,6 +2,7 @@
 #include "cameraencoder.h"
 #include "camerapipewire.h"
 #include <utility>
+#include <SDL.h>
 
 CameraCapture::CameraCapture(CameraPacketizer::Sender send) : m_Send(std::move(send))
 {
@@ -25,6 +26,7 @@ void CameraCapture::run()
     CameraEncoder encoder;
     encoder.setSequence(m_Sequence);
     bool failed = !encoder.isValid();
+    if (failed) SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Camera unavailable: encoder initialization failed; continuing stream");
 #ifdef HAVE_PIPEWIRE_CAMERA
     if (!failed && !m_Stopping.load()) {
         auto result = cameraCapturePipeWire(encoder, m_Stopping, m_Send, m_Device, [this](int, int) {
@@ -35,8 +37,15 @@ void CameraCapture::run()
 #else
     // Capture without the portal would bypass the user's permission decision.
     failed = true;
+    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Camera unavailable: portal capture support was not built; continuing stream");
 #endif
-    encoder.stop(m_Send);
+    bool stopFailed = false;
+    encoder.stop([&](const unsigned char* packet, int length) {
+        int result = m_Send(packet, length);
+        stopFailed = result != 0;
+        return result;
+    });
+    if (stopFailed) SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Camera unavailable: transport stop send failed; continuing stream");
     m_Sequence = encoder.sequence();
     if (failed && !m_Stopping.load() && stateChanged) stateChanged(false);
 }

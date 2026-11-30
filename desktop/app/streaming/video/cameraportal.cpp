@@ -9,6 +9,7 @@
 #include <QTimer>
 #include <QUuid>
 #include <unistd.h>
+#include <SDL.h>
 #include <fcntl.h>
 
 CameraPortal::~CameraPortal()
@@ -29,9 +30,11 @@ int CameraPortal::open(const std::atomic<bool>& stopping)
     // and closes pending portal work when the attempt ends.
     m_ConnectionName = "porta-camera-" + QUuid::createUuid().toString(QUuid::Id128);
     int fd = -1;
+    const char* failure = "session bus connection failed";
     {
         auto bus = QDBusConnection::connectToBus(QDBusConnection::SessionBus, m_ConnectionName);
         if (bus.isConnected()) {
+            failure = "portal response subscription failed";
             QString sender = bus.baseService().mid(1);
             sender.replace('.', '_');
             const QString token = "camera_" + QUuid::createUuid().toString(QUuid::Id128);
@@ -65,7 +68,10 @@ int CameraPortal::open(const std::atomic<bool>& stopping)
                 deadline.start(120000);
                 loop.exec();
                 poll.stop(); deadline.stop();
+                failure = timedOut ? "portal permission request timed out" : accessFailed ? "portal permission request failed" :
+                          m_Response == 1 ? "portal permission was denied or dismissed" : "portal permission request was cancelled or failed";
                 if (!stopping.load() && !timedOut && !accessFailed && m_Responded && m_Response == 0) {
+                    failure = "portal PipeWire remote could not be opened";
                     auto remote = QDBusMessage::createMethodCall(service, "/org/freedesktop/portal/desktop",
                                                                 cameraInterface, "OpenPipeWireRemote");
                     remote << QVariantMap{};
@@ -81,15 +87,20 @@ int CameraPortal::open(const std::atomic<bool>& stopping)
                         QDBusPendingReply<QDBusUnixFileDescriptor> reply = remoteWatcher;
                         if (!reply.isError() && reply.value().isValid()) {
                             fd = fcntl(reply.value().fileDescriptor(), F_DUPFD_CLOEXEC, 0);
+                            if (fd < 0) failure = "portal PipeWire descriptor duplication failed";
                         }
                     }
                 }
+                if (timedOut) failure = "portal request timed out";
                 if (stopping.load() || timedOut || accessFailed) {
                     auto close = QDBusMessage::createMethodCall(service, requestPath, requestInterface, "Close");
                     bus.asyncCall(close);
                 }
             }
         }
+    }
+    if (fd < 0 && !stopping.load()) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Camera unavailable: %s; continuing stream", failure);
     }
     return fd;
 }
