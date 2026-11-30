@@ -93,6 +93,17 @@ def inner(mode):
 
     try:
         capture_env = os.environ.copy()
+        if os.environ.get("SUNSHINE_TEST_RECOVERY_WAYLAND_ALIAS") == "1":
+            # The production supervisor publishes this private name after
+            # verification. Exercise the same symlink with an initially absent
+            # endpoint, then the real KWin socket, without restarting capture.
+            spec = importlib.util.spec_from_file_location("porta_host", ROOT / "src_assets/linux/porta/porta_host.py")
+            porta = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(porta)
+            alias = runtime / "porta/host/wayland"
+            porta.publish_wayland_alias(alias, runtime / os.environ["WAYLAND_DISPLAY"])
+            capture_env["WAYLAND_DISPLAY"] = str(alias)
+            print("RECOVERY_ALIAS enabled (production publisher; capture PID remains unchanged)", flush=True)
         hung_sockets = []
         if mode == "cancel":
             # Authentication never replies. GCancellable must interrupt the

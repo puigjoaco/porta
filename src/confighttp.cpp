@@ -2387,15 +2387,16 @@ namespace confighttp {
     server.resource["^/assets\\/.+$"]["GET"] = getAsset;
 
     server.config.reuse_address = true;
-    server.config.address = net::get_bind_address(address_family);
+    server.config.address = net::get_web_bind_address(address_family);
     server.config.port = port_https;
-
-    const auto display_addr = net::get_bind_address_url_host();
 
     auto accept_and_run = [&](auto *server) {
       try {
         platf::set_thread_name("confighttp::tcp");
-        server->start([&display_addr](const unsigned short port) {
+        const auto display_addr = boost::asio::ip::make_address(server->config.address).is_loopback() ?
+                                    net::addr_to_url_escaped_string(boost::asio::ip::make_address(server->config.address)) :
+                                    net::get_bind_address_url_host();
+        server->start([display_addr](const unsigned short port) {
           BOOST_LOG(info) << "Configuration UI available at [https://"sv << display_addr << ":" << port << "]";
         });
       } catch (boost::system::system_error &err) {

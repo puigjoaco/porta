@@ -811,6 +811,11 @@ namespace config {
     {},  // virtual_sink
     true,  // stream audio
     true,  // install_steam_drivers
+#ifdef SUNSHINE_BUILD_PORTA
+    false,  // microphone_switch_default: preserve the local client's microphone
+#else
+    true,  // microphone_switch_default
+#endif
   };
 
   /**
@@ -832,7 +837,11 @@ namespace config {
    * @brief Default NVHTTP server configuration values used before file and CLI overrides.
    */
   nvhttp_t nvhttp {
+#ifdef SUNSHINE_BUILD_PORTA
+    "pc",  // origin web manager
+#else
     "lan",  // origin web manager
+#endif
 
     PRIVATE_KEY_FILE,
     CERTIFICATE_FILE,
@@ -885,14 +894,26 @@ namespace config {
     {},  // Username
     {},  // Password
     {},  // Password Salt
+#ifdef SUNSHINE_BUILD_PORTA
+    platf::appdata().string() + "/host.conf",  // config file
+#else
     platf::appdata().string() + "/sunshine.conf",  // config file
+#endif
     {},  // cmd args
     47989,  // Base port number
     "ipv4",  // Address family
     {},  // Bind address
+#ifdef SUNSHINE_BUILD_PORTA
+    platf::appdata().string() + "/host.log",  // log file
+#else
     platf::appdata().string() + "/sunshine.log",  // log file
+#endif
     false,  // notify_pre_releases
+#ifdef SUNSHINE_BUILD_PORTA
+    false,  // system_tray (the integrated Porta client owns the UI)
+#else
     true,  // system_tray
+#endif
     {},  // prep commands
     {},  // csrf_allowed_origins
   };
@@ -1750,6 +1771,7 @@ namespace config {
     string_f(vars, "virtual_sink", audio.virtual_sink);
     bool_f(vars, "stream_audio", audio.stream);
     bool_f(vars, "install_steam_audio_drivers", audio.install_steam_drivers);
+    bool_f(vars, "microphone_switch_default", audio.microphone_switch_default);
 
     string_restricted_f(vars, "origin_web_ui_allowed", nvhttp.origin_web_ui_allowed, {"pc"sv, "lan"sv, "wan"sv});
 

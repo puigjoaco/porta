@@ -33,6 +33,9 @@ extern "C" {
 #include "stream.h"
 #include "sync.h"
 #include "video.h"
+#ifdef SUNSHINE_BUILD_PORTA
+  #include "porta_host.h"
+#endif
 
 namespace asio = boost::asio;
 
@@ -653,6 +656,7 @@ namespace rtsp_stream {
      */
     void clear(bool all = true) {
       auto lg = _session_slots.lock();
+      bool changed = false;
 
       for (auto i = _session_slots->begin(); i != _session_slots->end();) {
         auto &slot = *(*i);
@@ -660,11 +664,22 @@ namespace rtsp_stream {
           stream::session::stop(slot);
           stream::session::join(slot);
 
+#ifdef SUNSHINE_BUILD_PORTA
+          _client_names.erase(i->get());
+#endif
+          changed = true;
           i = _session_slots->erase(i);
         } else {
           i++;
         }
       }
+#ifdef SUNSHINE_BUILD_PORTA
+      if (changed) {
+        publish_status();
+      }
+#else
+      (void) changed;
+#endif
     }
 
     /**
@@ -688,16 +703,28 @@ namespace rtsp_stream {
      */
     void clear_by_cert(std::string_view cert) {
       auto lg = _session_slots.lock();
+      bool changed = false;
       for (auto i = _session_slots->begin(); i != _session_slots->end();) {
         auto &slot = *(*i);
         if (stream::session::client_cert(slot) == cert) {
           stream::session::stop(slot);
           stream::session::join(slot);
+#ifdef SUNSHINE_BUILD_PORTA
+          _client_names.erase(i->get());
+#endif
+          changed = true;
           i = _session_slots->erase(i);
         } else {
           i++;
         }
       }
+#ifdef SUNSHINE_BUILD_PORTA
+      if (changed) {
+        publish_status();
+      }
+#else
+      (void) changed;
+#endif
     }
 
     /**
@@ -707,7 +734,38 @@ namespace rtsp_stream {
     void remove(const std::shared_ptr<stream::session_t> &session) {
       auto lg = _session_slots.lock();
       _session_slots->erase(session);
+#ifdef SUNSHINE_BUILD_PORTA
+      _client_names.erase(session.get());
+      publish_status();
+#endif
     }
+
+#ifdef SUNSHINE_BUILD_PORTA
+    /**
+     * @brief Record a friendly name only after successful stream startup.
+     * @param session Running session already present in the session set.
+     * @param name Non-secret paired name, escaped by the JSON writer.
+     */
+    void record_client(const std::shared_ptr<stream::session_t> &session, const std::string &name) {
+      auto lg = _session_slots.lock();
+      _client_names[session.get()] = name;
+      publish_status();
+    }
+
+    /** @brief Publish running names; caller holds the session-slot lock. */
+    void publish_status() {
+      std::vector<std::string> clients;
+      for (const auto &slot : *_session_slots) {
+        if (stream::session::state(*slot) == stream::session::state_e::RUNNING) {
+          const auto found = _client_names.find(slot.get());
+          if (found != _client_names.end()) {
+            clients.push_back(found->second);
+          }
+        }
+      }
+      porta::publish_status(clients);
+    }
+#endif
 
     /**
      * @brief Inserts the provided session into the set of sessions.
@@ -743,6 +801,9 @@ namespace rtsp_stream {
 
   private:
     std::unordered_map<std::string_view, cmd_func_t> _map_cmd_cb;
+#ifdef SUNSHINE_BUILD_PORTA
+    std::unordered_map<stream::session_t *, std::string> _client_names;  ///< Protected by the session-slot lock.
+#endif
 
     sync_util::sync_t<std::set<std::shared_ptr<stream::session_t>>> _session_slots;
 
@@ -1341,6 +1402,10 @@ namespace rtsp_stream {
       return;
     }
 
+#ifdef SUNSHINE_BUILD_PORTA
+    server->record_client(stream_session, session.client_name);
+#endif
+
     respond(sock, session, &option, 200, "OK", req->sequenceNumber, {});
   }
 
@@ -1366,6 +1431,9 @@ namespace rtsp_stream {
 
   void start() {
     platf::set_thread_name("rtsp");
+#ifdef SUNSHINE_BUILD_PORTA
+    porta::publish_status({});
+#endif
     auto shutdown_event = mail::man->event<bool>(mail::shutdown);
 
     server.map("OPTIONS"sv, &cmd_option);

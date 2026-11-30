@@ -127,6 +127,13 @@ namespace net {
   std::string get_bind_address(af_e af);
 
   /**
+   * @brief Bind Porta's pc-only administration UI to loopback, independently of streaming.
+   * @param af Address family used by the web server.
+   * @return IPv4 loopback for Porta's pc policy, otherwise the streaming bind address.
+   */
+  std::string get_web_bind_address(af_e af);
+
+  /**
    * @brief Get the configured bind address formatted as a URL host.
    * @details IPv6 addresses are enclosed in brackets. An empty bind address is represented as `localhost`.
    * @return URL host for links to services bound by Sunshine.

@@ -1,0 +1,6 @@
+#!/usr/bin/python3 -I
+"""Polkit-authorized own-user hosting operation. Never install setuid."""
+import sys
+sys.path.insert(0, "@PORTA_LIBEXEC_DIR@")
+from porta_hostctl import admin_main, entry
+sys.exit(entry(admin_main))

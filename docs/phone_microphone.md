@@ -41,6 +41,13 @@ crash. Muting keeps the selected phone source silent until unmute or disconnect.
 An explicit user selection while streaming is respected. No account details or
 source names are written to a state file.
 
+Porta builds default `microphone_switch_default` to `disabled`, and the Porta
+system service enforces that policy. The virtual source has low session priority
+and remains available for explicit selection in recording applications. A local
+Porta client therefore keeps its existing input instead of capturing the remote
+phone source and feeding it back to the peer. Sunshine builds retain the guardian
+behavior described above.
+
 The Android sender uses `VOICE_RECOGNITION`, requests platform AEC/NS where
 available, and uses MediaCodec Opus at 40 kbps VBR. Recognition was selected
 after device probes initialized both sources and effects successfully but
