@@ -26,6 +26,7 @@ void MicrophoneCapture::run()
     // Take our own SDL subsystem reference while sharing it with playback.
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
         SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "Microphone unavailable: audio capture initialization failed");
+        if (stateChanged) stateChanged(false);
         return;
     }
 
@@ -39,10 +40,11 @@ void MicrophoneCapture::run()
                 SDL_OpenAudioDevice(nullptr, SDL_TRUE, &wanted, &obtained, 0);
     bool failed = device == 0;
     if (device) {
-        MicrophoneEncoder encoder;
+        MicrophoneEncoder encoder(m_Sequence, m_Timestamp);
         failed = !encoder.isValid();
         if (!failed && !m_Stopping.load()) {
             SDL_PauseAudioDevice(device, 0);
+            bool reportedActive = false;
             std::array<opus_int16, MicrophoneEncoder::FrameSamples> pcm;
             while (!m_Stopping.load()) {
                 if (SDL_GetAudioDeviceStatus(device) == SDL_AUDIO_STOPPED) {
@@ -65,14 +67,21 @@ void MicrophoneCapture::run()
                         break;
                     }
                 }
+                if (!reportedActive && !failed && encoder.isValid()) {
+                    reportedActive = true;
+                    if (stateChanged) stateChanged(true);
+                }
                 msleep(2);
             }
         }
         SDL_CloseAudioDevice(device);
         encoder.stop(m_Send); // Release the host source even if capture failed mid-session.
+        m_Sequence = encoder.sequence();
+        m_Timestamp = encoder.timestamp();
     }
     SDL_QuitSubSystem(SDL_INIT_AUDIO);
     if (failed && !m_Stopping.load()) {
+        if (stateChanged) stateChanged(false);
         // No samples, device names, or audio content are logged or saved.
         SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "Microphone unavailable: capture, encoding or transport failed; continuing stream");
     }

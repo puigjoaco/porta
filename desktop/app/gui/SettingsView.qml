@@ -73,7 +73,7 @@ Flickable {
     // Everything "Restablecer" can change, for "Deshacer".
     readonly property var resettable: [
         "width", "height", "fps", "bitrateKbps", "unlockBitrate", "autoAdjustBitrate",
-        "autoResolution", "autoFps", "enableVsync", "gameOptimizations", "playAudioOnHost", "microphone", "camera",
+        "autoResolution", "autoFps", "enableVsync", "gameOptimizations", "playAudioOnHost", "microphone", "camera", "cameraDevice",
         "multiController", "enableMdns", "quitAppAfter", "absoluteMouseMode", "absoluteTouchMode",
         "framePacing", "connectionWarnings", "showPerformanceOverlay", "audioConfig",
         "videoCodecConfig", "enableHdr", "enableYUV444", "videoDecoderSelection",
@@ -386,6 +386,7 @@ Flickable {
 
         SettingsRow {
             label: qsTr("Microphone")
+            description: qsTr("During a stream: Ctrl+Alt+Shift+B")
             visible: Qt.platform.os === "linux"
 
             PortaSwitch {
@@ -398,14 +399,28 @@ Flickable {
 
         SettingsRow {
             label: qsTr("Camera")
+            description: qsTr("During a stream: Ctrl+Alt+Shift+W")
             visible: Qt.platform.os === "linux"
-            last: true
 
             PortaSwitch {
                 objectName: "cameraSwitch"
                 checked: StreamingPreferences.camera
                 onToggled: { StreamingPreferences.camera = checked; settingsPage.save() }
                 Accessible.name: qsTr("Camera")
+            }
+        }
+
+        SettingsRow {
+            label: qsTr("Camera device")
+            visible: Qt.platform.os === "linux"
+            last: true
+
+            PortaSelect {
+                options: StreamingPreferences.cameraDevices()
+                currentValue: StreamingPreferences.cameraDevice
+                onClicked: options = StreamingPreferences.cameraDevices()
+                onActivated: (value) => { StreamingPreferences.cameraDevice = value; settingsPage.save() }
+                Accessible.name: qsTr("Camera device")
             }
         }
 

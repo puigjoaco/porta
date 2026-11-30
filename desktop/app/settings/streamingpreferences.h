@@ -151,6 +151,8 @@ public:
     Q_PROPERTY(bool playAudioOnHost MEMBER playAudioOnHost NOTIFY playAudioOnHostChanged)
     Q_PROPERTY(bool microphone MEMBER microphone NOTIFY microphoneChanged)
     Q_PROPERTY(bool camera MEMBER camera NOTIFY cameraChanged)
+    Q_PROPERTY(QString cameraDevice MEMBER cameraDevice NOTIFY cameraDeviceChanged)
+    Q_INVOKABLE QVariantList cameraDevices() const;
     Q_PROPERTY(bool multiController MEMBER multiController NOTIFY multiControllerChanged)
     Q_PROPERTY(bool enableMdns MEMBER enableMdns NOTIFY enableMdnsChanged)
     Q_PROPERTY(bool quitAppAfter MEMBER quitAppAfter NOTIFY quitAppAfterChanged)
@@ -200,6 +202,7 @@ public:
     bool playAudioOnHost;
     bool microphone;
     bool camera;
+    QString cameraDevice;
     bool multiController;
     bool enableMdns;
     bool quitAppAfter;
@@ -248,6 +251,7 @@ signals:
     void playAudioOnHostChanged();
     void microphoneChanged();
     void cameraChanged();
+    void cameraDeviceChanged();
     void multiControllerChanged();
     void unsupportedFpsChanged();
     void enableMdnsChanged();

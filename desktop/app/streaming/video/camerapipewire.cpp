@@ -1,6 +1,10 @@
 #include "camerapipewire.h"
 #include "cameraencoder.h"
+#include "cameraportal.h"
+#include <unistd.h>
 #include <QJsonDocument>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonObject>
 #include <pipewire/pipewire.h>
 #include <pipewire/extensions/metadata.h>
@@ -51,15 +55,18 @@ struct Capture
     pw_stream* stream = nullptr;
     spa_hook coreListener{}, registryListener{}, metadataListener{}, streamListener{};
     std::vector<CameraNode> nodes;
-    QString defaultName;
+    QString defaultName, device;
+    std::function<void(int, int)> active;
+    bool reportedActive = false;
     spa_video_info_raw format{};
     bool failed = false, forceKey = true, connected = false;
     int done = -1;
     uint32_t selected = PW_ID_ANY;
     uint64_t lastSent = 0, lastFrame = 0;
 
-    Capture(CameraEncoder& encoder, const std::atomic<bool>& stopping, const CameraPacketizer::Sender& send) :
-        encoder(encoder), stopping(stopping), send(send) {}
+    Capture(CameraEncoder& encoder, const std::atomic<bool>& stopping, const CameraPacketizer::Sender& send,
+            const QString& device, const std::function<void(int, int)>& active) :
+        encoder(encoder), stopping(stopping), send(send), device(device), active(active) {}
 
     ~Capture()
     {
@@ -116,8 +123,17 @@ struct Capture
                                     prop(PW_KEY_NODE_DESCRIPTION), prop(PW_KEY_MEDIA_ROLE))) {
             QString target = prop(PW_KEY_OBJECT_SERIAL);
             if (target.isEmpty()) target = prop(PW_KEY_NODE_NAME);
+            QString label = prop(PW_KEY_NODE_NICK);
+            const QString path = prop("api.v4l2.path");
+            const QString basename = QFileInfo(path).fileName();
+            bool videoNumber = false;
+            basename.mid(5).toUInt(&videoNumber);
+            if (path == "/dev/" + basename && basename.startsWith("video") && videoNumber) {
+                QFile card("/sys/class/video4linux/" + basename + "/name");
+                if (card.open(QIODevice::ReadOnly)) label = QString::fromUtf8(card.readAll()).trimmed();
+            }
             self.nodes.push_back({id, target, prop(PW_KEY_NODE_NAME), prop(PW_KEY_NODE_DESCRIPTION),
-                                  prop(PW_KEY_PRIORITY_SESSION).toInt()});
+                                  prop(PW_KEY_PRIORITY_SESSION).toInt(), label});
         }
     }
 
@@ -155,7 +171,7 @@ struct Capture
         if (spa_format_parse(param, &type, &subtype) < 0 || type != SPA_MEDIA_TYPE_video ||
             subtype != SPA_MEDIA_SUBTYPE_raw || spa_format_video_raw_parse(param, &self.format) < 0 ||
             pixelFormat(self.format.format) == AV_PIX_FMT_NONE || self.format.size.width < 160 ||
-            self.format.size.height < 120 || self.format.size.width > 1280 || self.format.size.height > 720) {
+            self.format.size.height < 120 || self.format.size.width > 1920 || self.format.size.height > 1080) {
             self.failed = true; return;
         }
         self.forceKey = true;
@@ -221,6 +237,10 @@ struct Capture
         failed = !encoder.encodeRaw(frame, captured, forceKey, [this](const unsigned char* packet, int length) {
             return stopping.load() ? -1 : send(packet, length);
         });
+        if (!failed && !reportedActive) {
+            reportedActive = true;
+            if (active) active(format.size.width, format.size.height);
+        }
         lastSent = captured;
         forceKey = clockUs() - now > 33333;
     }
@@ -235,9 +255,12 @@ struct Capture
         pw_loop_enter(pw_main_loop_get_loop(loop));
         context = pw_context_new(pw_main_loop_get_loop(loop), nullptr, 0);
         if (!context) return CameraPipeWireResult::Failed;
-        core = pw_context_connect(context, nullptr, 0);
-        if (!core) return errno == ENOENT || errno == ECONNREFUSED ?
-                    CameraPipeWireResult::NoCamera : CameraPipeWireResult::Failed;
+        CameraPortal portal;
+        int fd = portal.open(stopping);
+        if (fd < 0) return stopping.load() ? CameraPipeWireResult::Stopped : CameraPipeWireResult::Failed;
+        // PipeWire takes ownership, including on connection failure.
+        core = pw_context_connect_fd(context, fd, nullptr, 0);
+        if (!core) return CameraPipeWireResult::Failed;
         static const pw_core_events coreEvents = [] {
             pw_core_events e{}; e.version = PW_VERSION_CORE_EVENTS; e.done = coreDone; e.error = coreError; return e;
         }();
@@ -251,7 +274,7 @@ struct Capture
         pw_registry_add_listener(registry, &registryListener, &registryEvents, this);
         // The second round trip includes the default metadata bound during enumeration.
         if (!sync() || !sync()) return stopping.load() ? CameraPipeWireResult::Stopped : CameraPipeWireResult::Failed;
-        int best = cameraSelectNode(nodes, defaultName);
+        int best = cameraSelectNode(nodes, defaultName, device);
         if (best < 0) return CameraPipeWireResult::NoCamera;
         const auto node = nodes[best];
         selected = node.id;
@@ -266,7 +289,7 @@ struct Capture
         pw_stream_add_listener(stream, &streamListener, &streamEvents, this);
         uint8_t storage[2048];
         spa_pod_builder builder = SPA_POD_BUILDER_INIT(storage, sizeof(storage));
-        spa_rectangle preferred{1280, 720}, minimum{160, 120}, maximum{1280, 720};
+        spa_rectangle preferred{1920, 1080}, minimum{160, 120}, maximum{1920, 1080};
         spa_fraction rate{30, 1}, minRate{1, 1};
         const spa_pod* params[] = {static_cast<spa_pod*>(spa_pod_builder_add_object(&builder,
             SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat,
@@ -292,8 +315,9 @@ struct Capture
 }
 
 CameraPipeWireResult cameraCapturePipeWire(CameraEncoder& encoder, const std::atomic<bool>& stopping,
-                                          const CameraPacketizer::Sender& send)
+                                          const CameraPacketizer::Sender& send, const QString& device,
+                                          const std::function<void(int, int)>& active)
 {
-    Capture capture{encoder, stopping, send};
+    Capture capture{encoder, stopping, send, device, active};
     return capture.run();
 }

@@ -266,7 +266,8 @@ linux {
         packagesExist(libpipewire-0.3) {
             PKGCONFIG += libpipewire-0.3
             DEFINES += HAVE_PIPEWIRE_CAMERA
-            SOURCES += streaming/video/camerapipewire.cpp
+            SOURCES += streaming/video/camerapipewire.cpp streaming/video/cameraportal.cpp
+            HEADERS += streaming/video/cameraportal.h
         }
     }
 }

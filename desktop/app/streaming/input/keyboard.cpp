@@ -31,6 +31,12 @@
 void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
 {
     switch (combo) {
+    case KeyComboToggleMicrophone:
+        Session::get()->toggleMicrophone();
+        break;
+    case KeyComboToggleCamera:
+        Session::get()->toggleCamera();
+        break;
     case KeyComboQuit:
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Detected quit key combo");

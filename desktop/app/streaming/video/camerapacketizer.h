@@ -46,6 +46,10 @@ public:
         return true;
     }
 
+    uint32_t sequence() const { return m_Sequence; }
+    // Restarts within a session continue the host's replay window.
+    void setSequence(uint32_t sequence) { m_Sequence = sequence; }
+
 private:
     uint32_t m_Sequence = 0;
 };

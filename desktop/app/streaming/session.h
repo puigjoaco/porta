@@ -151,6 +151,8 @@ public:
     }
 
     void flushWindowEvents();
+    void toggleMicrophone();
+    void toggleCamera();
 
     void setShouldExit(bool quitHostApp = false);
 
@@ -188,6 +190,8 @@ private:
     void hideGestureHint();
     void scheduleGestureHintTick(Uint32 delayMs);
     void renderSlowConnectionChip();
+    void renderCaptureChip();
+    void captureStateChanged(bool camera, int state);
     static Uint32 gestureHintTimerCallback(Uint32 interval, void* param);
 
     bool validateLaunch(SDL_Window* testWindow);
@@ -324,6 +328,10 @@ private:
     std::atomic<int> m_OverlayPixelWidth;
     std::atomic<int> m_OverlayScalePermille;
     std::atomic<bool> m_SlowConnectionChipVisible;
+    enum CaptureState { CaptureOff, CaptureStarting, CaptureActive, CaptureUnavailable, CaptureUnsupported, CaptureStopping };
+    int m_CameraState = CaptureOff, m_MicrophoneState = CaptureOff;
+    bool m_CameraEnabled = false, m_MicrophoneEnabled = false;
+    Uint32 m_CaptureChipUntil = 0;
 
     int m_ActiveVideoFormat;
     int m_ActiveVideoWidth;

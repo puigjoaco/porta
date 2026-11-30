@@ -116,6 +116,32 @@ int main(int argc, char** argv)
         unavailable.start(); unavailable.wait();
         assert(!SDL_WasInit(SDL_INIT_AUDIO));
     }
+    // Session toggles restart the same worker, including after an open failure.
+    if (!privatePulse) {
+        std::atomic<unsigned> active{0}, samples{0}, failures{0};
+        // The host keeps its replay boundary across STOP, so every packet,
+        // including STOP and the first after a restart, must be newer.
+        bool anySequence = false; uint32_t lastSequence = 0; uint64_t lastTimestamp = 0;
+        MicrophoneCapture retry([&](const unsigned char*, int length, uint32_t sequence, uint64_t timestamp) {
+            assert(!anySequence || (sequence == lastSequence + 1 && timestamp >= lastTimestamp));
+            anySequence = true; lastSequence = sequence; lastTimestamp = timestamp;
+            if (length) ++samples;
+            return 0;
+        });
+        retry.stateChanged = [&](bool on) { if (on) ++active; else ++failures; };
+        retry.begin(); retry.wait(); // The invalid backend above must report unavailable.
+        assert(failures == 1 && active == 0);
+        qputenv("SDL_AUDIODRIVER", "dummy");
+        for (int cycle = 0; cycle < 2; ++cycle) {
+            samples = 0;
+            retry.begin();
+            for (int i = 0; i < 100 && samples < 3; ++i) QThread::msleep(10);
+            retry.requestStop();
+            assert(retry.wait(3000));
+            assert(samples >= 3);
+        }
+        assert(active == 2 && failures == 1);
+    }
     auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
     std::cout << "Microphone packing, Opus, timestamps, discard, capture and teardown passed: "
               << stoppedCount << " frames / " << elapsed << " ms (" << (privatePulse ? "private Pulse" : "SDL dummy") << ")\n";

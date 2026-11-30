@@ -12,6 +12,8 @@ public:
     ~MicrophoneCapture() override;
     void requestStop() { m_Stopping.store(true); }
     void stop();
+    void begin() { Q_ASSERT(!isRunning()); m_Stopping = false; start(); }
+    std::function<void(bool)> stateChanged;
 
 protected:
     void run() override;
@@ -19,4 +21,7 @@ protected:
 private:
     MicrophoneEncoder::Sender m_Send;
     std::atomic<bool> m_Stopping{false};
+    // Worker-only; runs never overlap, so restarts continue the session's sequence.
+    uint32_t m_Sequence = 0;
+    uint64_t m_Timestamp = 0;
 };

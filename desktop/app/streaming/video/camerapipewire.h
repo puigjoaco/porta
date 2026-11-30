@@ -12,6 +12,7 @@ struct CameraNode
     uint32_t id;
     QString target, name, description;
     int priority;
+    QString label; // Stable V4L2 card name (node.nick may differ from description).
 };
 
 inline bool cameraNodeEligible(const QString& mediaClass, const QString& name,
@@ -22,17 +23,37 @@ inline bool cameraNodeEligible(const QString& mediaClass, const QString& name,
             !description.contains("isys", Qt::CaseInsensitive);
 }
 
-inline int cameraSelectNode(const std::vector<CameraNode>& nodes, const QString& defaultName)
+inline bool cameraForwardedSource(const CameraNode& node)
 {
+    return node.name.contains("porta", Qt::CaseInsensitive) || node.description.contains("porta", Qt::CaseInsensitive) ||
+           node.name.contains("sunshine", Qt::CaseInsensitive) || node.description.contains("sunshine", Qt::CaseInsensitive) ||
+           node.label.contains("porta", Qt::CaseInsensitive) || node.label.contains("sunshine", Qt::CaseInsensitive);
+}
+
+inline int cameraSelectNode(const std::vector<CameraNode>& nodes, const QString& defaultName, const QString& preference = {})
+{
+    // The Galaxy Book's usable camera is its named relay, not the raw IPU
+    // capture nodes. Do not exclude loopback drivers: some provide real cameras.
+    if (preference.isEmpty()) {
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            if (!cameraForwardedSource(nodes[i]) && (nodes[i].description == "Samsung Intel Camera" || nodes[i].label == "Samsung Intel Camera")) return static_cast<int>(i);
+        }
+    }
     int best = -1;
     for (size_t i = 0; i < nodes.size(); ++i) {
+        if (!preference.isEmpty()) {
+            if (preference == "description:" + nodes[i].description || preference == "description:" + nodes[i].label) return static_cast<int>(i);
+            continue;
+        }
+        if (cameraForwardedSource(nodes[i])) continue;
         if (!defaultName.isEmpty() && nodes[i].name == defaultName) return static_cast<int>(i);
         if (best < 0 || nodes[i].priority > nodes[best].priority) best = static_cast<int>(i);
     }
     return best;
 }
 
-// Only NoCamera permits a V4L2 fallback. Never bypass a busy/denied PipeWire camera.
+// Every result is terminal for this attempt. Never bypass portal permissions.
 enum class CameraPipeWireResult { NoCamera, Stopped, Failed };
 CameraPipeWireResult cameraCapturePipeWire(CameraEncoder& encoder, const std::atomic<bool>& stopping,
-                                          const CameraPacketizer::Sender& send);
+                                          const CameraPacketizer::Sender& send, const QString& device = {},
+                                          const std::function<void(int, int)>& active = {});
