@@ -256,8 +256,12 @@ HEADERS += \
     backend/systemproperties.h
 
 linux {
-    SOURCES += streaming/input/desktopgestures.cpp streaming/audio/microphone.cpp
-    HEADERS += streaming/audio/microphone.h streaming/audio/microphoneencoder.h
+    SOURCES += streaming/input/desktopgestures.cpp streaming/audio/microphone.cpp streaming/audio/microphonemute.cpp
+    HEADERS += streaming/audio/microphone.h streaming/audio/microphoneencoder.h streaming/audio/microphonemute.h
+    packagesExist(libpulse) {
+        PKGCONFIG += libpulse
+        DEFINES += HAVE_PULSE_MICROPHONE
+    }
     HEADERS += streaming/input/desktopgestures.h streaming/input/swiperecognizer.h
     ffmpeg {
         SOURCES += streaming/video/camera.cpp streaming/video/cameraencoder.cpp

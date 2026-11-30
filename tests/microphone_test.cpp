@@ -1,6 +1,8 @@
-// g++ -std=c++17 -fPIC tests/microphone_test.cpp app/streaming/audio/microphone.cpp
-//   $(pkg-config --cflags --libs Qt6Core sdl2 opus) -o microphone_test
+// g++ -std=c++17 -fPIC -DHAVE_PULSE_MICROPHONE tests/microphone_test.cpp
+//   app/streaming/audio/{microphone,microphonemute}.cpp
+//   $(pkg-config --cflags --libs Qt6Core sdl2 opus libpulse) -o microphone_test
 #include "../app/streaming/audio/microphone.h"
+#include "../app/streaming/audio/microphonemute.h"
 #include "../moonlight-common-c/moonlight-common-c/src/MicrophoneProtocol.h"
 #include <QCoreApplication>
 #include <SDL.h>
@@ -12,6 +14,18 @@
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
+    MicrophoneMuteState mute;
+    assert(mute.update(true, false, true) == MicrophoneMuteState::None);
+    assert(mute.update(true, true, false) == MicrophoneMuteState::None);
+    assert(mute.update(true, true, true) == MicrophoneMuteState::Muted);
+    assert(mute.update(true, true, true) == MicrophoneMuteState::None);
+    assert(mute.update(true, true, false) == MicrophoneMuteState::Unmuted);
+    assert(mute.update(true, true, false) == MicrophoneMuteState::None);
+    assert(mute.update(true, true, true) == MicrophoneMuteState::Muted);
+    assert(mute.update(false, true, true) == MicrophoneMuteState::Unmuted);
+    assert(mute.update(false, true, true) == MicrophoneMuteState::None);
+    assert(mute.update(true, true, true) == MicrophoneMuteState::Muted);
+    assert(mute.update(true, false, false) == MicrophoneMuteState::Unmuted);
     MicrophoneEncoder split, whole;
     assert(split.isValid() && whole.isValid());
     std::vector<opus_int16> pcm(960 * 3);

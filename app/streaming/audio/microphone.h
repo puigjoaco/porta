@@ -14,6 +14,7 @@ public:
     void stop();
     void begin() { Q_ASSERT(!isRunning()); m_Stopping = false; start(); }
     std::function<void(bool)> stateChanged;
+    std::function<void(bool)> muteChanged; // OS source mute; never changes it
 
 protected:
     void run() override;

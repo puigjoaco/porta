@@ -328,7 +328,7 @@ private:
     std::atomic<int> m_OverlayPixelWidth;
     std::atomic<int> m_OverlayScalePermille;
     std::atomic<bool> m_SlowConnectionChipVisible;
-    enum CaptureState { CaptureOff, CaptureStarting, CaptureActive, CaptureUnavailable, CaptureUnsupported, CaptureStopping };
+    enum CaptureState { CaptureOff, CaptureStarting, CaptureActive, CaptureUnavailable, CaptureUnsupported, CaptureStopping, CaptureMuted };
     int m_CameraState = CaptureOff, m_MicrophoneState = CaptureOff;
     bool m_CameraEnabled = false, m_MicrophoneEnabled = false;
     Uint32 m_CaptureChipUntil = 0;

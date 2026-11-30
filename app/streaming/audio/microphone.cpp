@@ -1,4 +1,5 @@
 #include "microphone.h"
+#include "microphonemute.h"
 #include <SDL.h>
 #include <utility>
 
@@ -44,6 +45,11 @@ void MicrophoneCapture::run()
         failed = !encoder.isValid();
         if (!failed && !m_Stopping.load()) {
             SDL_PauseAudioDevice(device, 0);
+            MicrophoneMuteMonitor muteMonitor([this](bool muted) {
+                if (!m_Stopping.load() && muteChanged) muteChanged(muted);
+            });
+            const char* driver = SDL_GetCurrentAudioDriver();
+            const bool monitorMute = driver && (!SDL_strcmp(driver, "pulseaudio") || !SDL_strcmp(driver, "pipewire"));
             bool reportedActive = false;
             std::array<opus_int16, MicrophoneEncoder::FrameSamples> pcm;
             while (!m_Stopping.load()) {
@@ -70,6 +76,7 @@ void MicrophoneCapture::run()
                 if (!reportedActive && !failed && encoder.isValid()) {
                     reportedActive = true;
                     if (stateChanged) stateChanged(true);
+                    if (monitorMute) muteMonitor.start();
                 }
                 msleep(2);
             }
