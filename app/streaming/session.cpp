@@ -1609,8 +1609,7 @@ private:
     Session* m_Session;
 };
 
-void Session::getWindowDimensions(int& x, int& y,
-                                  int& width, int& height)
+int Session::getDisplayIndex()
 {
     int displayIndex = 0;
 
@@ -1656,6 +1655,14 @@ void Session::getWindowDimensions(int& x, int& y,
             }
         }
     }
+
+    return displayIndex;
+}
+
+void Session::getWindowDimensions(int& x, int& y,
+                                  int& width, int& height)
+{
+    int displayIndex = getDisplayIndex();
 
     // Get the usable display bounds
     SDL_Rect usableBounds;
@@ -1936,7 +1943,9 @@ bool Session::startConnectionAsync()
                       m_Preferences->playAudioOnHost,
                       m_InputHandler->getAttachedGamepadMask(),
                       !m_Preferences->multiController,
-                      rtspSessionUrl);
+                      rtspSessionUrl,
+                      m_TargetScreenNativeSize,
+                      m_TargetScreenScale);
     } catch (const GfeHttpResponseException& e) {
         const int status = e.getStatusCode();
         emit launchFailure(status == 401 || status == 403 ? FK_REVOKED :
@@ -2131,6 +2140,18 @@ void Session::start()
 
     // We're now active
     s_ActiveSession = this;
+
+    // Snapshot GUI-owned screen data before starting the HTTP worker. Use the
+    // same target display as the stream window, and SDL's physical mode to avoid
+    // rounding errors from Qt's fractional-scale logical geometry on Wayland.
+    if (m_QtWindow != nullptr && m_QtWindow->screen() != nullptr) {
+        m_TargetScreenScale = m_QtWindow->screen()->devicePixelRatio();
+        SDL_DisplayMode mode;
+        SDL_Rect safeArea;
+        if (StreamUtils::getNativeDesktopMode(getDisplayIndex(), &mode, &safeArea)) {
+            m_TargetScreenNativeSize = QSize(mode.w, mode.h);
+        }
+    }
 
     // Initialize the gamepad code with our preferences
     // NB: m_InputHandler must be initialize before starting the connection.

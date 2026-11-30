@@ -7,6 +7,7 @@
 #include <Limelight.h>
 
 #include <QUrl>
+#include <QSize>
 #include <atomic>
 #include <memory>
 #include <QNetworkAccessManager>
@@ -172,7 +173,9 @@ public:
              bool localAudio,
              int gamepadMask,
              bool persistGameControllersOnDisconnect,
-             QString& rtspSessionUrl);
+             QString& rtspSessionUrl,
+             QSize nativeDisplaySize = {},
+             qreal displayScale = 1.0);
 
     QVector<NvApp>
     getAppList();
@@ -207,4 +210,5 @@ private:
     QNetworkAccessManager* m_Nam;
     QSslCertificate m_ServerCert;
     bool m_UseTrueUid;
+    bool m_IsPortaHost = false;
 };
