@@ -25,6 +25,7 @@ extern "C" {
 // local includes
 #include "camera.h"
 #include "config.h"
+#include "control_peer_drain.h"
 #include "display_device.h"
 #include "globals.h"
 #include "host_latency.h"
@@ -554,6 +555,7 @@ namespace stream {
       std::string expected_peer_address;  ///< Expected address for legacy clients without `ML_FF_SESSION_ID_V1`.
 
       net::peer_t peer;  ///< Connected ENet peer for the control channel.
+      control_peer_drain_t drain;  ///< Bounded graceful close after an encoder failure.
       std::uint32_t seq;  ///< Sequence number for the next encrypted control message.
 
       platf::feedback_queue_t feedback_queue;  ///< Queue of controller feedback awaiting control-channel delivery.
@@ -567,6 +569,7 @@ namespace stream {
     std::string input_session_id;  ///< Stable client identity used to retain input devices across resume.
 
     safe::mail_raw_t::event_t<bool> shutdown_event;  ///< Event raised when the stream should shut down.
+    safe::mail_raw_t::event_t<std::uint32_t> video_error;  ///< Encoder failure HRESULT awaiting control delivery.
     safe::signal_t controlEnd;  ///< Signal raised when the control channel exits.
 
     std::atomic<session::state_e> state;  ///< Current lifecycle state observed by stream workers.
@@ -786,6 +789,9 @@ namespace stream {
         case ENET_EVENT_TYPE_RECEIVE:
           {
             net::packet_t packet {event.packet};
+            if (session->state.load(std::memory_order_acquire) == session::state_e::STOPPING) {
+              break;
+            }
             auto message = parse_control_packet(*packet);
             if (message) {
               call(message->first, session, message->second, false);
@@ -1413,6 +1419,7 @@ namespace stream {
     auto broadcast_shutdown_event = mail::man->event<bool>(mail::broadcast_shutdown);
     while (!shutdown_event->peek() && !broadcast_shutdown_event->peek()) {
       bool has_session_awaiting_peer = false;
+      bool has_session_draining = false;
 
       {
         auto lg = server->_sessions.lock();
@@ -1427,6 +1434,21 @@ namespace stream {
 
           auto session = *pos;
 
+          // Send the standard video failure reason before removing a failed
+          // session, including when its video thread has already stopped.
+          if (session->control.peer && session->video_error->peek()) {
+            control_terminate_t plaintext;
+            plaintext.header.type = packetTypes[IDX_TERMINATION];
+            plaintext.header.payloadLength = sizeof(plaintext.ec);
+            plaintext.ec = util::endian::big<std::uint32_t>(*session->video_error->pop());
+            auto encrypted_payload = (std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size> {});
+            if (!server->send(encode_control(session, util::view(plaintext), encrypted_payload), session->control.peer)) {
+              session->control.drain.start(session->control.peer, now);
+            }
+            server->flush();
+            session::stop(*session);
+          }
+
           if (now > session->pingTimeout) {
             auto address = session->control.peer ? platf::from_sockaddr((sockaddr *) &session->control.peer->address.address) : session->control.expected_peer_address;
             BOOST_LOG(info) << address << ": Ping Timeout"sv;
@@ -1434,6 +1456,13 @@ namespace stream {
           }
 
           if (session->state.load(std::memory_order_acquire) == session::state_e::STOPPING) {
+            // Service the reliable termination and graceful disconnect without
+            // blocking other sessions or holding their cleanup past the deadline.
+            if (session->control.drain.pending(session->control.peer, now)) {
+              has_session_draining = true;
+              ++pos;
+              continue;
+            }
             pos = server->_sessions->erase(pos);
 
             if (session->control.peer) {
@@ -1479,12 +1508,12 @@ namespace stream {
       }
 
       // Don't break until any pending sessions either expire or connect
-      if (proc::proc.running() == 0 && !has_session_awaiting_peer) {
+      if (proc::proc.running() == 0 && !has_session_awaiting_peer && !has_session_draining) {
         BOOST_LOG(info) << "Process terminated"sv;
         break;
       }
 
-      server->iterate(150ms);
+      server->iterate(has_session_draining ? 10ms : 150ms);
     }
 
     // Let all remaining connections know the server is shutting down
@@ -2483,6 +2512,7 @@ namespace stream {
       auto mail = std::make_shared<safe::mail_raw_t>();
 
       session->shutdown_event = mail->event<bool>(mail::shutdown);
+      session->video_error = mail->event<std::uint32_t>(mail::video_error);
       session->launch_session_id = launch_session.id;
       session->client_cert = launch_session.client_cert;
       session->rotation_key = launch_session.gcm_key;

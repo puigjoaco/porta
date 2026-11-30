@@ -26,6 +26,7 @@ extern "C" {
 
 // local includes
 #include "cbs.h"
+#include "avcodec_encode.h"
 #include "config.h"
 #include "display_device.h"
 #include "globals.h"
@@ -453,11 +454,9 @@ namespace video {
     avcodec_encode_session_t(avcodec_encode_session_t &&other) noexcept = default;
 
     ~avcodec_encode_session_t() {
-      // Flush any remaining frames in the encoder if the encoder started up (frame num > 0)
-      if (avcodec_ctx->frame_num > 0 && avcodec_send_frame(avcodec_ctx.get(), nullptr) == 0) {
-        packet_raw_avcodec pkt;
-        while (avcodec_receive_packet(avcodec_ctx.get(), pkt.av_packet) == 0);
-      }
+      // An encode error can leave FFmpeg's hardware reference state incomplete.
+      // Reentering it to flush then asserts inside hw_base_encode_pick_next().
+      io.drain(avcodec_ctx.get());
 
       // Order matters here because the context relies on the hwdevice still being valid
       avcodec_ctx.reset();
@@ -479,6 +478,7 @@ namespace video {
       vps = std::move(other.vps);
 
       inject = other.inject;
+      io = other.io;
 
       return *this;
     }
@@ -530,6 +530,7 @@ namespace video {
     }
 
     avcodec_ctx_t avcodec_ctx;  ///< FFmpeg codec context owned by the encode session.
+    avcodec_encode_io_t io;  ///< Remembers fatal send/receive errors across teardown.
     std::unique_ptr<platf::avcodec_encode_device_t> device;  ///< Platform device used by the FFmpeg hardware encoder.
 
     std::vector<packet_raw_t::replace_t> replacements;  ///< NAL-unit byte ranges that must be replaced before packet send.
@@ -629,6 +630,7 @@ namespace video {
     safe::mail_raw_t::event_t<bool> idr_events;  ///< Event raised when an IDR frame is requested.
     safe::mail_raw_t::event_t<hdr_info_t> hdr_events;  ///< Event carrying updated HDR metadata.
     safe::mail_raw_t::event_t<input::touch_port_t> touch_port_events;  ///< Event carrying updated touch viewport metadata.
+    safe::mail_raw_t::event_t<std::uint32_t> video_error;  ///< Session-local encoder failure sent to the client.
 
     config_t config;  ///< Stream or encoder configuration captured for the worker.
     int frame_nr;  ///< Next capture-frame number assigned to encoded packets.
@@ -1903,7 +1905,7 @@ namespace video {
     auto &vps = session.vps;
 
     // send the frame to the encoder
-    auto ret = avcodec_send_frame(ctx.get(), frame);
+    auto ret = session.io.send(ctx.get(), frame);
     if (ret < 0) {
       char err_str[AV_ERROR_MAX_STRING_SIZE] {0};
       BOOST_LOG(error) << "Could not send a frame for encoding: "sv << av_make_error_string(err_str, AV_ERROR_MAX_STRING_SIZE, ret);
@@ -1915,7 +1917,7 @@ namespace video {
       auto packet = std::make_unique<packet_raw_avcodec>();
       auto av_packet = packet.get()->av_packet;
 
-      ret = avcodec_receive_packet(ctx.get(), av_packet);
+      ret = session.io.receive(ctx.get(), av_packet);
       if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) {
         return 0;
       } else if (ret < 0) {
@@ -2586,6 +2588,7 @@ namespace video {
 
       if (encode(frame_nr++, *session, packets, channel_data, frame_timestamp)) {
         BOOST_LOG(error) << "Could not encode video packet"sv;
+        mail->event<std::uint32_t>(mail::video_error)->raise(0x800e9403);
         return;
       }
 
@@ -2892,6 +2895,7 @@ namespace video {
 
           if (encode(ctx->frame_nr++, *pos->session, ctx->packets, ctx->channel_data, frame_timestamp)) {
             BOOST_LOG(error) << "Could not encode video packet"sv;
+            ctx->video_error->raise(0x800e9403);
             ctx->shutdown_event->raise(true);
 
             continue;
@@ -3120,6 +3124,7 @@ namespace video {
         std::move(idr_events),
         mail->event<hdr_info_t>(mail::hdr),
         mail->event<input::touch_port_t>(mail::touch_port),
+        mail->event<std::uint32_t>(mail::video_error),
         config,
         1,
         channel_data,

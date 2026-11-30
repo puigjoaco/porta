@@ -56,6 +56,7 @@ extern "C" {
 // local includes
 #include "graphics.h"
 #include "misc.h"
+#include "vaapi_options.h"
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -315,21 +316,8 @@ namespace va {
         quality_attr.value = 0;
       }
       auto vaapi_quality = config::video.vaapi.vaapi_quality.value_or(0);
-      auto target_quality = 0;
-      switch (vaapi_quality) {
-        default:
-        case 0:  // auto or unset
-          break;
-        case 1:  // low quality (highest value in range)
-        case 2:  // med quality (middle value in range)
-          target_quality = quality_attr.value / vaapi_quality;
-          break;
-        case 3:  // high quality (1)
-          target_quality = 1;
-          break;
-      }
       if (quality_attr.value > 0) {
-        ctx->compression_level = target_quality;
+        ctx->compression_level = quality_level(vaapi_quality, quality_attr.value);
         BOOST_LOG(info) << "[VAAPI] Quality level set to "sv << ctx->compression_level << " (fastest level: "sv << quality_attr.value << ")"sv;
       }
 
