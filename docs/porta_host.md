@@ -99,11 +99,14 @@ hyphen. The supervisor itself always runs as that desktop user.
 The supervisor derives HOME and `/run/user/UID` from passwd, then the D-Bus,
 PulseAudio and PipeWire endpoints. It starts the host immediately with no guessed
 Wayland display, preserving pre-login discovery/pairing/network availability.
-The fresh host uses automatic startup capture, retaining KMS/greeter capture when
-available, with the existing per-stream promotion to an exclusive KWin virtual
-output after login. If the compositor/capture devices are unavailable, network
-discovery can remain available without promising a usable greeter stream. Adopted
-configurations keep their previous capture settings.
+The fresh host selects KMS startup capture explicitly, avoiding interactive
+xdg-desktop-portal consent during unattended startup. Connected sleeping outputs
+can probe NVENC or VAAPI by encoding a blank GPU frame without waking the panel;
+real streams still require live capture. Client sessions retain the existing
+promotion to an exclusive KWin virtual output after login. If KMS or its encoder
+probe is unavailable, the service exits for a supervisor retry. Adopted
+configurations keep their previous capture settings; an adopted automatic or
+portal setting may still request interactive consent.
 
 Porta checks `$XDG_RUNTIME_DIR/porta-outgoing.lock` once at the start of each
 GameStream launch/resume request, before changing displays or starting an app.
@@ -248,8 +251,12 @@ Only one user can own the default host ports at a time. The per-user template an
 caller-only toggle do not solve simultaneous multi-user hosting; port conflicts
 surface in the service journal. Older non-Plasma desktops are outside this host
 mode. Sleep/resume and physical GPU hotplug require deployment testing. A host
-started before login can expose discovery while capture is unavailable; startup
-encoder errors in that state are expected.
+started before login still needs a connected KMS output, DRM capture privileges
+and a working encoder. VAAPI codec availability also depends on the installed
+media-driver build: a listed HEVC decoding profile (`VLD`) does not imply an
+encoding entrypoint (`EncSlice` or `EncSliceLP`). For example, Ubuntu's free Intel
+media driver can provide H.264 encoding but only HEVC decoding on UHD 630; the
+full-feature `intel-media-va-driver-non-free` build provides HEVC encoding there.
 
 ## Verification
 
