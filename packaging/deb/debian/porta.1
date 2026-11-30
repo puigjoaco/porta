@@ -1,0 +1,25 @@
+.TH PORTA 1 "November 2026" "Porta" "User Commands"
+.SH NAME
+porta \- remote desktop and Android control client
+.SH SYNOPSIS
+.B porta
+.br
+.B porta role status --json
+.br
+.B porta phone list --json
+.br
+.B porta phone open
+.I SERIAL
+.RB [ --dry-run ]
+.SH DESCRIPTION
+Porta connects to compatible remote desktop hosts and controls Android phones
+using scrcpy. Running it without arguments opens the desktop application.
+For terminal-only commands, set QT_QPA_PLATFORM=offscreen.
+.SH HOSTING
+The same package includes an optional Plasma 6 Wayland host.
+Installation leaves hosting off. Use porta-hostctl to inspect or change it.
+.SH SEE ALSO
+.BR porta-hostctl (1),
+.BR porta-host (1),
+.BR scrcpy (1),
+.BR adb (1)

@@ -1,0 +1,16 @@
+Package: porta
+Version: @VERSION@
+Architecture: amd64
+Section: net
+Priority: optional
+Maintainer: Porta contributors <porta@users.noreply.github.com>
+Homepage: https://github.com/puigjoaco/porta
+Depends: @DEPENDS@
+Recommends: scrcpy (>= 3.3)
+Suggests: adb
+Installed-Size: @SIZE@
+Description: remote desktop client and optional Plasma host
+ One desktop application for connecting to computers and Android phones,
+ with an optional Plasma 6 Wayland host for sharing this computer.
+ Hosting stays off after installation until explicitly enabled by the user
+ with administrator authorization.

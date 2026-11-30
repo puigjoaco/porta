@@ -1,0 +1,32 @@
+#!/bin/sh
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+case "${1:-}" in
+    remove|deconfigure)
+        if command -v systemctl >/dev/null 2>&1; then
+            # Include active transient and disabled instances, as well as
+            # enabled inactive ones. Stop synchronously before removing files;
+            # the unit's 120-second stop timeout allows the guardian to restore.
+            active=''
+            if [ -d /run/systemd/system ]; then
+                active=$(systemctl list-units --all --plain --no-legend --no-pager 'porta-host@*.service')
+            fi
+            installed=$(systemctl list-unit-files --no-legend --no-pager 'porta-host@*.service')
+            units=$(printf '%s\n%s\n' "$active" "$installed" | awk '{print $1}' | sort -u)
+            for unit in $units; do
+                case "$unit" in
+                    porta-host@?*.service)
+                        if [ -d /run/systemd/system ]; then
+                            systemctl stop "$unit"
+                        fi
+                        # Avoid resurrecting a removed host on reinstall/boot.
+                        systemctl --no-reload disable "$unit"
+                        ;;
+                esac
+            done
+        fi
+        ;;
+    upgrade|failed-upgrade) ;; # Keep the user's explicit opt-in and streams.
+esac
+exit 0

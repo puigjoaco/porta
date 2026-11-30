@@ -1,0 +1,20 @@
+.TH PORTA-HOSTCTL 1 "November 2026" "Porta" "User Commands"
+.SH NAME
+porta-hostctl \- inspect and control the optional Porta host
+.SH SYNOPSIS
+.B porta-hostctl
+.RB { status | enable | disable }
+.RB [ --json ]
+.SH DESCRIPTION
+Run this command as the desktop user. Status is unprivileged.
+Enable and disable authenticate an administrator through polkit and apply only
+to the caller's host instance. Do not run the whole desktop application as root.
+Disable waits for the host and its desktop restoration guardian to stop.
+.SH FILES
+.I ~/.config/porta/host
+contains private host configuration and pairing state.
+.I ~/.local/state/porta/host
+contains status and recovery snapshots. Package removal preserves both trees.
+.SH SEE ALSO
+.BR porta (1),
+.BR porta-host (1)

@@ -1,0 +1,17 @@
+.TH PORTA-HOST 1 "November 2026" "Porta" "User Commands"
+.SH NAME
+porta-host \- optional Porta remote desktop host
+.SH SYNOPSIS
+.B porta-host --version
+.SH DESCRIPTION
+This is Porta's modified Sunshine streaming host. The package's system service
+runs it as the selected desktop user through a session supervisor and recovery
+guardian. Use porta-hostctl for normal host lifecycle operations.
+.PP
+For one-time adoption of existing Sunshine configuration, stop the legacy host
+and run /usr/libexec/porta/porta-host-launch migrate as the desktop user.
+The operation copies configuration and pairing state without changing originals.
+It does not merge or overwrite an existing Porta host configuration tree.
+.SH SEE ALSO
+.BR porta (1),
+.BR porta-hostctl (1)

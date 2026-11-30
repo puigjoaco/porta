@@ -1,0 +1,5 @@
+# The host uses FFmpeg's private coded-bitstream API (libcbs) together with the
+# pinned, patched upstream codec bundle. System FFmpeg does not expose that API.
+# Keep this exception restricted to the host; the client uses distro libraries.
+porta: embedded-library libavutil [usr/bin/porta-host]
+porta: embedded-library libswscale [usr/bin/porta-host]

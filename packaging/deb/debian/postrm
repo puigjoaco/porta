@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+case "${1:-}" in
+    remove|purge|disappear)
+        if [ -d /run/systemd/system ]; then
+            systemctl daemon-reload
+        fi
+        if command -v udevadm >/dev/null 2>&1 && [ -d /run/udev ]; then
+            udevadm control --reload-rules
+        fi
+        ;;
+esac
+# Pairings, configuration, recovery snapshots and user preferences are user data.
+# Even purge deliberately leaves them intact. Do not touch legacy deployments.
+exit 0

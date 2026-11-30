@@ -1,0 +1,33 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Porta
+Source: https://github.com/puigjoaco/porta
+
+Files: *
+Copyright: 2026 Porta contributors
+ Sunshine and Moonlight Game Streaming Project contributors;
+ see the retained upstream copyright notices below third-party-notices.
+License: GPL-3
+Comment: Porta combines modified Sunshine and Moonlight Qt sources. The host and
+ client retain their upstream notices. Complete bundled dependency license and
+ notice files are installed under /usr/share/doc/porta/third-party-notices/,
+ grouped by component and source path. Dynamically linked system libraries
+ retain their notices in their respective distribution packages. Build input
+ revisions are recorded in build-inputs.json.gz.
+ .
+ The host contains statically linked NVIDIA CUDA kernel runtime support,
+ under NVIDIA's CUDA license. Its complete distribution notice is retained
+ in third-party-notices/system-static-libraries/cuda-cudart-dev-*/copyright.
+ No NVIDIA driver libraries are included in this package.
+
+License: GPL-3
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License version 3 as
+ published by the Free Software Foundation.
+ .
+ This program is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ GNU General Public License for more details.
+ .
+ On Debian systems the complete text of the GNU General Public License
+ version 3 can be found in /usr/share/common-licenses/GPL-3.

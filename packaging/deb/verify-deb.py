@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Inspect an already built package in scratch space, without installing it."""
+import argparse
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tarfile
+
+
+def output(*args):
+    return subprocess.check_output(list(map(str, args)), text=True, stderr=subprocess.STDOUT)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('package', type=Path)
+    parser.add_argument('--output-dir', type=Path, required=True)
+    parser.add_argument('--build-dir', type=Path, required=True)
+    parser.add_argument('--reference-manifest', type=Path)
+    args = parser.parse_args()
+    package = args.package.resolve()
+    destination = args.output_dir.resolve()
+    if destination == package.parent or destination in package.parents:
+        raise RuntimeError('Verification output must not contain the package')
+    destination.mkdir(parents=True, exist_ok=True)
+    extracted = destination / 'extracted'
+    if extracted.exists():
+        shutil.rmtree(extracted)
+    extracted.mkdir()
+    info = output('dpkg-deb', '--info', package)
+    (destination / 'package-info.txt').write_text(info)
+    listing = output('dpkg-deb', '--contents', package)
+    (destination / 'package-contents.txt').write_text(listing)
+    payload = subprocess.check_output(['dpkg-deb', '--fsys-tarfile', str(package)])
+    with tarfile.open(fileobj=io.BytesIO(payload)) as archive:
+        members = archive.getmembers()
+        for member in members:
+            assert member.uid == member.gid == 0, member.name
+            if not member.issym():
+                assert not member.mode & 0o7022, (member.name, oct(member.mode))
+            assert member.isdir() or member.isfile() or member.issym(), member.name
+    output('dpkg-deb', '--extract', package, extracted)
+    control = destination / 'control'
+    output('dpkg-deb', '--control', package, control)
+    for script in ('postinst', 'prerm', 'postrm'):
+        output('sh', '-n', control / script)
+        assert (control / script).read_bytes() == (Path(__file__).parent / 'debian' / script).read_bytes()
+    for line in (control / 'md5sums').read_text().splitlines():
+        digest, path = line.split('  ', 1)
+        assert hashlib.md5((extracted / path).read_bytes()).hexdigest() == digest, path
+    assert output('dpkg-deb', '-f', package, 'Package').strip() == 'porta'
+    assert output('dpkg-deb', '-f', package, 'Architecture').strip() == 'amd64'
+    depends = output('dpkg-deb', '-f', package, 'Depends').strip()
+    assert not re.search(r'nvidia|cuda|nvenc', depends, re.I), depends
+    assert output('dpkg-deb', '-f', package, 'Recommends').strip() == 'scrcpy (>= 3.3)'
+    assert output('dpkg-deb', '-f', package, 'Suggests').strip() == 'adb'
+    desktops = list(extracted.glob('usr/share/applications/*.desktop'))
+    assert [p.name for p in desktops] == ['app.porta.desktop'], desktops
+    assert not (extracted / 'etc').exists()
+    assert not list(extracted.rglob('*.pyc'))
+    manifest = args.build_dir / 'cmake-build-host/install_manifest.txt'
+    installed = manifest.read_text().splitlines()
+    for path in installed:
+        assert (extracted / path.lstrip('/')).is_file(), path
+    for path in ('usr/bin/porta', 'usr/bin/porta-host', 'usr/bin/porta-hostctl',
+                 'usr/libexec/porta/porta-host-launch', 'usr/libexec/porta/porta-host-admin',
+                 'usr/libexec/porta/porta-host-runtime',
+                 'usr/share/porta/host/sunshine-kwin-output'):
+        assert (extracted / path).stat().st_mode & 0o777 == 0o755, path
+    for path in ('usr/libexec/porta/porta_host.py', 'usr/libexec/porta/porta_hostctl.py',
+                 'usr/libexec/porta/porta_paths.py', 'usr/lib/systemd/system/porta-host@.service',
+                 'usr/share/polkit-1/actions/org.porta.host.policy'):
+        assert (extracted / path).stat().st_mode & 0o777 == 0o644, path
+    reference_missing = []
+    if args.reference_manifest:
+        reference_missing = [p for p in args.reference_manifest.read_text().splitlines()
+                             if not (extracted / p.lstrip('/')).is_file()]
+        # Reused historical build directories contained obsolete hashed bundles.
+        # Everything else in the reference is a required fixed package path.
+        assert all(re.match(r'/usr/share/porta/host/web/assets/[^/]+-[\w-]+\.(js|css)$', p)
+                   for p in reference_missing), reference_missing
+    path_matches = []
+    elf_names = []
+    for item in extracted.rglob('*'):
+        if not item.is_file():
+            continue
+        contents = item.read_bytes()
+        elf = contents.startswith(b'\x7fELF')
+        script = contents.startswith(b'#!') or item.suffix == '.py'
+        if elf or script:
+            if b'/home/' in contents or os.fsencode(args.build_dir.resolve()) in contents:
+                path_matches.append(str(item.relative_to(extracted)))
+        if elf:
+            elf_names.append(str(item.relative_to(extracted)))
+            ldd = output('ldd', item)
+            (destination / (item.name + '-ldd.txt')).write_text(ldd)
+            assert 'not found' not in ldd, ldd
+            paths = re.findall(r'(?:=>\s+|^\s*)(/[^\s]+)', ldd, re.M)
+            assert all(p.startswith(('/lib/', '/lib64/', '/usr/lib/')) for p in paths), ldd
+            dynamic = output('readelf', '-d', item)
+            (destination / (item.name + '-dynamic.txt')).write_text(dynamic)
+            assert not re.search(r'\(NEEDED\).*?(cuda|nvidia|nvenc)', dynamic, re.I), dynamic
+            assert not re.search(r'\((?:RPATH|RUNPATH)\)', dynamic), dynamic
+    assert not path_matches, path_matches
+    lintian = None
+    if shutil.which('lintian'):
+        lint = subprocess.run(['lintian', str(package)], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True)
+        lintian = lint.stdout
+        (destination / 'lintian.txt').write_text(lintian)
+        assert not re.search(r'^E:', lintian, re.M), lintian
+    summary = {'package': package.name, 'sha256': hashlib.sha256(package.read_bytes()).hexdigest(),
+               'bytes': package.stat().st_size, 'payload_files': sum(m.isfile() for m in members),
+               'host_manifest_files': len(installed), 'elf_files': elf_names, 'depends': depends,
+               'reference_obsolete_web_bundles': reference_missing,
+               'path_leaks': path_matches, 'lintian': lintian}
+    (destination / 'verification.json').write_text(json.dumps(summary, indent=2) + '\n')
+    print(json.dumps(summary, indent=2))
+
+
+if __name__ == '__main__':
+    main()
