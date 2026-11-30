@@ -594,6 +594,11 @@ int LiSendMouseMoveEvent(short deltaX, short deltaY);
 // referenceWidth and referenceHeight to your window width and height.
 int LiSendMousePositionEvent(short x, short y, short referenceWidth, short referenceHeight);
 
+// Like LiSendMousePositionEvent(), but identifies touchscreen mouse emulation.
+// Use only for synthetic touch mouse events, never for physical mice or pens.
+// Older hosts safely ignore this marker and retain their compatibility delay.
+int LiSendTouchAsMousePositionEvent(short x, short y, short referenceWidth, short referenceHeight);
+
 // This function queues a mouse position update event to be sent to the remote server, so
 // all of the limitations of LiSendMousePositionEvent() mentioned above apply here too!
 //
@@ -612,6 +617,11 @@ int LiSendMousePositionEvent(short x, short y, short referenceWidth, short refer
 // like on Android or iOS, and the OS cannot provide raw unaccelerated mouse motion when capturing.
 // Using this function avoids double-acceleration in cases when the client motion is also accelerated.
 int LiSendMouseMoveAsMousePositionEvent(short deltaX, short deltaY, short referenceWidth, short referenceHeight);
+
+// Like LiSendMouseMoveAsMousePositionEvent(), but marks the resulting absolute
+// position as touchscreen mouse emulation. Shares the same virtual cursor state
+// and caller synchronization requirements. Physical mice must use the unmarked API.
+int LiSendTouchAsMouseMoveEvent(short deltaX, short deltaY, short referenceWidth, short referenceHeight);
 
 // Error return value to indicate that the requested functionality is not supported by the host
 #define LI_ERR_UNSUPPORTED -5501

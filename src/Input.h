@@ -44,6 +44,9 @@ typedef struct _NV_REL_MOUSE_MOVE_PACKET {
     short deltaY;
 } NV_REL_MOUSE_MOVE_PACKET, *PNV_REL_MOUSE_MOVE_PACKET;
 
+// Explicit touch-as-mouse source marker in the reserved absolute field (big-endian).
+#define SS_TOUCH_MOUSE_SOURCE_MARKER 0x5453
+
 #define MOUSE_MOVE_ABS_MAGIC 0x00000005
 typedef struct _NV_ABS_MOUSE_MOVE_PACKET {
     NV_INPUT_HEADER header;

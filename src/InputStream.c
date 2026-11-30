@@ -90,11 +90,34 @@ static struct {
     int deltaX, deltaY;
     bool dirty; // Update ready to send (queued packet holder in packetQueue)
 } currentRelativeMouseState;
-static struct {
-    int x, y;
-    int width, height;
-    bool dirty; // Update ready to send (queued packet holder in packetQueue)
-} currentAbsoluteMouseState;
+// Protected by batchedInputMutex. Each source/button boundary freezes the preceding
+// absolute packet, just as controller button changes freeze controller snapshots.
+static PPACKET_HOLDER currentQueuedAbsoluteMousePacket;
+
+// Serialize one absolute snapshot while holding batchedInputMutex.
+static void populateAbsoluteMousePacket(PNV_ABS_MOUSE_MOVE_PACKET packet, short x, short y,
+                                        short width, short height, bool touchAsMouse) {
+    packet->unused = BE16(touchAsMouse ? SS_TOUCH_MOUSE_SOURCE_MARKER : 0);
+    packet->x = BE16(x);
+    packet->y = BE16(y);
+
+    // There appears to be a rounding error in GFE's scaling calculation which prevents
+    // the cursor from reaching the far edge of the screen when streaming at smaller
+    // resolutions with a higher desktop resolution (like streaming 720p with a desktop
+    // resolution of 1080p, or streaming 720p/1080p with a desktop resolution of 4K).
+    // Subtracting one from the reference dimensions seems to work around this issue.
+    packet->width = BE16(width - 1);
+    packet->height = BE16(height - 1);
+}
+
+// Latch only this packet; a later batch can already be pending.
+static void latchAbsoluteMousePacket(PPACKET_HOLDER holder) {
+    PltLockMutex(&batchedInputMutex);
+    if (currentQueuedAbsoluteMousePacket == holder) {
+        currentQueuedAbsoluteMousePacket = NULL;
+    }
+    PltUnlockMutex(&batchedInputMutex);
+}
 
 // Initializes the input stream
 int initializeInputStream(void) {
@@ -124,7 +147,7 @@ int initializeInputStream(void) {
 
     memset(currentGamepadSensorState, 0, sizeof(currentGamepadSensorState));
     memset(&currentRelativeMouseState, 0, sizeof(currentRelativeMouseState));
-    memset(&currentAbsoluteMouseState, 0, sizeof(currentAbsoluteMouseState));
+    currentQueuedAbsoluteMousePacket = NULL;
     PltCreateMutex(&batchedInputMutex);
 
     return 0;
@@ -448,24 +471,8 @@ static void inputSendThreadProc(void* context) {
                 now = PltGetMillis();
             }
 
-            PltLockMutex(&batchedInputMutex);
-
-            // Populate the packet with the latest state
-            holder->packet.mouseMoveAbs.x = BE16(currentAbsoluteMouseState.x);
-            holder->packet.mouseMoveAbs.y = BE16(currentAbsoluteMouseState.y);
-
-            // There appears to be a rounding error in GFE's scaling calculation which prevents
-            // the cursor from reaching the far edge of the screen when streaming at smaller
-            // resolutions with a higher desktop resolution (like streaming 720p with a desktop
-            // resolution of 1080p, or streaming 720p/1080p with a desktop resolution of 4K).
-            // Subtracting one from the reference dimensions seems to work around this issue.
-            holder->packet.mouseMoveAbs.width = BE16(currentAbsoluteMouseState.width - 1);
-            holder->packet.mouseMoveAbs.height = BE16(currentAbsoluteMouseState.height - 1);
-
-            // The state change is no longer pending
-            currentAbsoluteMouseState.dirty = false;
-
-            PltUnlockMutex(&batchedInputMutex);
+            // Freeze the queued snapshot before the serializer reads it.
+            latchAbsoluteMousePacket(holder);
 
             lastMousePacketTime = now;
         }
@@ -775,7 +782,7 @@ int LiSendMouseMoveEvent(short deltaX, short deltaY) {
 }
 
 // Send a mouse position update to the streaming machine
-int LiSendMousePositionEvent(short x, short y, short referenceWidth, short referenceHeight) {
+static int sendMousePositionEvent(short x, short y, short referenceWidth, short referenceHeight, bool touchAsMouse) {
     PPACKET_HOLDER holder;
     int err;
 
@@ -785,51 +792,42 @@ int LiSendMousePositionEvent(short x, short y, short referenceWidth, short refer
 
     PltLockMutex(&batchedInputMutex);
 
-    // Overwrite the previous mouse location with the new one
-    currentAbsoluteMouseState.x = x;
-    currentAbsoluteMouseState.y = y;
-    currentAbsoluteMouseState.width = referenceWidth;
-    currentAbsoluteMouseState.height = referenceHeight;
+    holder = currentQueuedAbsoluteMousePacket;
+    if (holder && holder->packet.mouseMoveAbs.unused !=
+                  BE16(touchAsMouse ? SS_TOUCH_MOUSE_SOURCE_MARKER : 0)) {
+        // Never overwrite a queued snapshot with a different input source.
+        holder = NULL;
+    }
 
-    // Queue a packet holder if this is the only pending absolute mouse event
-    if (!currentAbsoluteMouseState.dirty) {
-        // Set the dirty flag to claim ownership of inserting the packet holder
-        // and unlock to allow other threads to enqueue or process input.
-        currentAbsoluteMouseState.dirty = true;
-        PltUnlockMutex(&batchedInputMutex);
-
+    bool enqueueHolder = holder == NULL;
+    if (enqueueHolder) {
         holder = allocatePacketHolder(0);
         if (holder == NULL) {
-            currentAbsoluteMouseState.dirty = false;
+            PltUnlockMutex(&batchedInputMutex);
             return -1;
         }
 
         holder->channelId = CTRL_CHANNEL_MOUSE;
-
-        // TODO: Send this as unreliable sequenced when we have a delayed reliable retransmission thread
         holder->enetPacketFlags = ENET_PACKET_FLAG_RELIABLE;
-
         holder->packet.mouseMoveAbs.header.size = BE32(sizeof(NV_ABS_MOUSE_MOVE_PACKET) - sizeof(uint32_t));
         holder->packet.mouseMoveAbs.header.magic = LE32(MOUSE_MOVE_ABS_MAGIC);
-        holder->packet.mouseMoveAbs.unused = 0;
+    }
 
-        // Remaining fields are set in the input thread based on the latest currentAbsoluteMouseState values
-
+    populateAbsoluteMousePacket(&holder->packet.mouseMoveAbs, x, y, referenceWidth, referenceHeight, touchAsMouse);
+    err = 0;
+    if (enqueueHolder) {
+        // Keep queue insertion ordered with source transitions and button events.
         err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
-        if (err != LBQ_SUCCESS) {
+        if (err == LBQ_SUCCESS) {
+            currentQueuedAbsoluteMousePacket = holder;
+        }
+        else {
             LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
             Limelog("Input queue reached maximum size limit\n");
             freePacketHolder(holder);
-
-            // We weren't able to insert the entry, so let the next call try again
-            currentAbsoluteMouseState.dirty = false;
         }
     }
-    else {
-        // There's already a packet holder queued to send this event
-        PltUnlockMutex(&batchedInputMutex);
-        err = 0;
-    }
+    PltUnlockMutex(&batchedInputMutex);
 
     // This is not thread safe, but it's not a big deal because callers that want to
     // use LiSendRelativeMotionAsMousePositionEvent() must not mix these function
@@ -841,15 +839,32 @@ int LiSendMousePositionEvent(short x, short y, short referenceWidth, short refer
     return err;
 }
 
-// Send a relative motion event using absolute position to the streaming machine
-int LiSendMouseMoveAsMousePositionEvent(short deltaX, short deltaY, short referenceWidth, short referenceHeight) {
+// Physical absolute pointers keep the reserved field zero, including desktop callers.
+int LiSendMousePositionEvent(short x, short y, short referenceWidth, short referenceHeight) {
+    return sendMousePositionEvent(x, y, referenceWidth, referenceHeight, false);
+}
+
+// Only touch emulation calls this API. Older hosts ignore the reserved field.
+int LiSendTouchAsMousePositionEvent(short x, short y, short referenceWidth, short referenceHeight) {
+    return sendMousePositionEvent(x, y, referenceWidth, referenceHeight, true);
+}
+
+static int sendMouseMoveAsMousePositionEvent(short deltaX, short deltaY, short referenceWidth, short referenceHeight, bool touchAsMouse) {
     // Convert the current position to be relative to the provided reference dimensions
     short oldPositionX = (short)(absCurrentPosX * referenceWidth);
     short oldPositionY = (short)(absCurrentPosY * referenceHeight);
 
-    return LiSendMousePositionEvent(CLAMP(oldPositionX + deltaX, 0, referenceWidth),
+    return sendMousePositionEvent(CLAMP(oldPositionX + deltaX, 0, referenceWidth),
                                     CLAMP(oldPositionY + deltaY, 0, referenceHeight),
-                                    referenceWidth, referenceHeight);
+                                    referenceWidth, referenceHeight, touchAsMouse);
+}
+
+int LiSendMouseMoveAsMousePositionEvent(short deltaX, short deltaY, short referenceWidth, short referenceHeight) {
+    return sendMouseMoveAsMousePositionEvent(deltaX, deltaY, referenceWidth, referenceHeight, false);
+}
+
+int LiSendTouchAsMouseMoveEvent(short deltaX, short deltaY, short referenceWidth, short referenceHeight) {
+    return sendMouseMoveAsMousePositionEvent(deltaX, deltaY, referenceWidth, referenceHeight, true);
 }
 
 // Send a mouse button event to the streaming machine
@@ -876,12 +891,17 @@ int LiSendMouseButtonEvent(char action, int button) {
     holder->packet.mouseButton.header.magic = LE32(holder->packet.mouseButton.header.magic);
     holder->packet.mouseButton.button = (uint8_t)button;
 
+    PltLockMutex(&batchedInputMutex);
+    // Positions after this button must not be coalesced into an earlier snapshot.
+    currentQueuedAbsoluteMousePacket = NULL;
     err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
     if (err != LBQ_SUCCESS) {
         LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
         Limelog("Input queue reached maximum size limit\n");
         freePacketHolder(holder);
     }
+
+    PltUnlockMutex(&batchedInputMutex);
 
     return err;
 }
