@@ -20,7 +20,7 @@ public final class ReliableInputSender implements AutoCloseable {
         if (current != null) { current.add(packet); return true; }
         queue.add(packet);
         if (worker == null) {
-            worker = new Thread(this::drain, "Moonlight input sender");
+            worker = new Thread(this::drain, "Porta input sender");
             worker.setDaemon(true);
             worker.start();
         }

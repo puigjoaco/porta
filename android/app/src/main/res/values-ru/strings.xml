@@ -12,8 +12,8 @@
 \n
 \nЭто может занять некоторое время…</string>
     <string name="nettest_title_done">Тестирование подключения завершено</string>
-    <string name="nettest_text_success">Ваша сеть не блокирует Porta. Если у вас всё ещё есть проблемы с соединением, проверьте настройки брандмауэра на компьютере.\n\nЕсли вы пытаетесь транслировать через интернет, установите Moonlight Internet Hosting Tool на ваш компьютер и запустите установленный Internet Streaming Tester, чтобы проверить Интернет-соединение на вашем компьютере.</string>
-    <string name="nettest_text_inconclusive">Тестирование подключения не может быть выполнено, потому что сервера тестирования подключения Moonlight не доступны. Проверьте ваше Интернет-соединение или повторите попытку позже.</string>
+    <string name="nettest_text_success">Ваша сеть не блокирует Porta. Если у вас всё ещё есть проблемы с соединением, проверьте настройки брандмауэра на компьютере.</string>
+    <string name="nettest_text_inconclusive">Не удалось выполнить тест сети: серверы проверки соединения недоступны. Проверьте подключение к Интернету или повторите попытку позже.</string>
     <string name="nettest_text_failure">Похоже, что текущее сетевое подключение вашего устройства блокирует Porta. Трансляция через Интернет может не работать при подключении к этой сети.\n\nСледующие сетевые порты были заблокированы:\n</string>
     <!-- Pair messages -->
     <string name="pairing">Создание пары…</string>
@@ -55,7 +55,7 @@
     <string name="ip_hint">IP-адрес хост-ПК</string>
     <string name="searching_pc">Поиск хост-ПК в вашей локальной сети…
 \n
-\n Убедитесь, что Sunshine работает на вашем хост-компьютере или GameStream включен в настройках GeForce Experience SHIELD.</string>
+\n Убедитесь, что Porta работает на вашем хост-компьютере или GameStream включен в настройках GeForce Experience SHIELD.</string>
     <string name="yes">Да</string>
     <string name="no">Нет</string>
     <string name="lost_connection">Потеряно соединение с ПК</string>
@@ -235,7 +235,7 @@
     <string name="summary_setup_guide">Посмотреть инструкцию о том как настроить ваш ПК для стриминга</string>
     <string name="title_troubleshooting">Руководство по устранению неполадок</string>
     <string name="summary_frame_pacing">Укажите, как сбалансировать задержку и плавность видеосигнала</string>
-    <string name="summary_privacy_policy">Посмотреть политику конфиденциальности Moonlight</string>
+
     <string name="title_privacy_policy">Политика конфиденциальности</string>
     <string name="resolution_360p">360p</string>
     <string name="resolution_1080p">1080p</string>
@@ -263,7 +263,7 @@
     <string name="videoformat_av1always">Предпочитать AV1 (Экспериментальный)</string>
     <string name="title_analog_scrolling">Использовать аналоговый джойстик для прокрутки</string>
     <string name="analogscroll_right">Правый аналоговый джойстик</string>
-    <string name="pair_pairing_help">Если на вашем хост-ПК установлен Sunshine, перейдите в веб-интерфейс Sunshine и введите PIN-код.</string>
+    <string name="pair_pairing_help">Если на вашем хост-ПК установлен Porta, перейдите в веб-интерфейс Porta и введите PIN-код.</string>
     <string name="error_code_prefix">Код ошибки:</string>
     <string name="perf_overlay_hostprocessinglatency">Задержка обработки хоста мин/макс/среднее: %1$.1f/%2$.1f/%3$.1f мс</string>
     <string name="summary_seekbar_vibrate_fallback_strength">Увеличьте или уменьшите интенсивность вибрации на вашем устройстве</string>

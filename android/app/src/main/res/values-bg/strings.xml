@@ -47,8 +47,8 @@
     <string name="pcview_menu_app_list">Преглед на всички приложения</string>
     <string name="pcview_menu_unpair_pc">Раздвояване</string>
     <string name="nettest_text_waiting">Porta тества мрежовата връзка, за да определи дали някой от необходимите портове не е блокиран.\n\nТова може да отнеме няколко секунди…</string>
-    <string name="nettest_text_success">Вашата мрежа изглежда не блокира Porta. Ако все още имате проблеми със свързването, проверете настройките на защитната стена на компютъра си.\n\nАко се опитвате да осъществите достъп през Интернет, инсталирайте „Moonlight Internet Hosting Tool“ на компютъра си и стартирайте включения тестер за достъп през Интернет, за да проверите връзката на компютъра си с Интернет.</string>
-    <string name="nettest_text_inconclusive">Мрежовият тест не може да бъде извършен, защото нито един от сървърите за проверка на връзката на Moonlight не е достъпен. Проверете връзката си с Интернет или опитайте отново по-късно.</string>
+    <string name="nettest_text_success">Вашата мрежа изглежда не блокира Porta. Ако все още имате проблеми със свързването, проверете настройките на защитната стена на компютъра си.</string>
+    <string name="nettest_text_inconclusive">Мрежовият тест не може да се извърши, защото сървърите за проверка на връзката са недостъпни. Проверете интернет връзката или опитайте по-късно.</string>
     <string name="nettest_text_failure">Текущата мрежова връзка на устройството изглежда блокира Porta. Достъпът през Интернет може да не работи, докато компютърът е свързан към тази мрежа.\n\nСледните мрежови портове са блокирани:\n</string>
     <string name="nettest_text_blocked">Текущата мрежова връзка на устройството блокира Porta. Достъпът през Интернет може да не работи, докато компютърът е свързан към тази мрежа.</string>
     <string name="pair_pairing_msg">Моля, въведете следния ПИН на избрания компютър:</string>
@@ -138,7 +138,7 @@
     <string name="summary_checkbox_mouse_emulation">Натискането и задържането на бутона Старт ще превключи контролера в режим на мишка</string>
     <string name="title_checkbox_flip_face_buttons">Размяна на бутоните вдясно</string>
     <string name="error_code_prefix">Код на грешката:</string>
-    <string name="searching_pc">Търсене на достъпни компютри в локалната мрежа…\n\n Уверете се, че Sunshine работи на отдалечения компютър, или че GameStream е включен в настройките на GeForce Experience SHIELD.</string>
+    <string name="searching_pc">Търсене на достъпни компютри в локалната мрежа…\n\n Уверете се, че Porta работи на отдалечения компютър, или че GameStream е включен в настройките на GeForce Experience SHIELD.</string>
     <string name="resolution_prefix_native">Локална</string>
     <string name="fps_suffix_fps">кадри/сек</string>
     <string name="title_native_fps_dialog">Предупреждение за локални кадри/сек</string>
@@ -159,7 +159,7 @@
     <string name="title_checkbox_xb1_driver">USB драйвер за контролери за Xbox 360/One</string>
     <string name="summary_seekbar_deadzone">Забележка: някои игри може да налагат по-голяма мъртва зона от тази, която е настроена в Porta.</string>
     <string name="title_checkbox_mouse_emulation">Симулиране на мишка чрез контролер</string>
-    <string name="pair_pairing_help">Ако на отдалечения компютър работи Sunshine, отворете уеб интерфейса на Sunshine и въведете ПИН кода.</string>
+    <string name="pair_pairing_help">Ако на отдалечения компютър работи Porta, отворете уеб интерфейса на Porta и въведете ПИН кода.</string>
     <string name="frame_conversion_error">Отдалеченият компютър докладва критична грешка при кодиране на видеото.\n\nОпитайте да изключите режима HDR, да промените резолюцията на потока или резолюцията на екрана на отдалечения компютър.</string>
     <string name="perf_overlay_hostprocessinglatency">Забавяне при обработката на отдалечения компютър – мин/макс/средно: %1$.1f/%2$.1f/%3$.1f мсек</string>
     <string name="category_on_screen_controls_settings">Настройки на екранните елементи за управление</string>
@@ -227,7 +227,7 @@
     <string name="summary_setup_guide">Вижте инструкции как да настроите компютъра си за поточно предаване на игри</string>
     <string name="title_troubleshooting">Ръководство за отстраняване на проблеми</string>
     <string name="title_privacy_policy">Политика за поверителност</string>
-    <string name="summary_privacy_policy">Преглед на политиката за поверителност на Moonlight</string>
+
     <string name="resolution_360p">360p</string>
     <string name="resolution_480p">480p</string>
     <string name="resolution_720p">720p</string>

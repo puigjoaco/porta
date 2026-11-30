@@ -17,9 +17,17 @@ public final class MicrophonePump {
     }
     private MicrophonePump() { }
 
-    /** Assemble short reads, encode one 20 ms frame, and discard delayed codec output. */
+    /** Assemble short reads for v1 and discard delayed codec output. */
     public static void run(Capture capture, Encoder encoder, Sink sink, Clock clock, BooleanSupplier running) {
-        short[] frame = new short[FRAME_SAMPLES];
+        run(capture, encoder, sink, clock, running, 1);
+    }
+
+    /** v2 uses 5 ms frames; timestamps follow capture time without comparing host clocks. */
+    public static void run(Capture capture, Encoder encoder, Sink sink, Clock clock, BooleanSupplier running, int version) {
+        if (version != 1 && version != 2) throw new IllegalArgumentException("Unsupported microphone protocol");
+        int frameSamples = version == 2 ? 240 : FRAME_SAMPLES;
+        long durationUs = frameSamples * 1000000L / SAMPLE_RATE;
+        short[] frame = new short[frameSamples];
         int filled = 0;
         long previousPts = 0;
         while (running.getAsBoolean()) {
@@ -28,7 +36,7 @@ public final class MicrophonePump {
             if (count <= 0 || count > frame.length - filled) throw new IllegalStateException("Microphone capture stopped");
             filled += count;
             if (filled != frame.length) continue;
-            long pts = Math.max(previousPts + 20000, clock.microseconds() - 20000);
+            long pts = Math.max(previousPts + durationUs, clock.microseconds() - durationUs);
             previousPts = pts;
             for (Packet packet : encoder.encode(frame, pts)) {
                 if (!running.getAsBoolean()) break;

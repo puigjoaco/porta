@@ -122,6 +122,7 @@ public class NvConnection {
         return com.limelight.binding.video.CameraPacketizer.send(frame, key, rotation,
                 cameraSequence.getAndIncrement(), timestampUs, MoonBridge::sendCameraChunk);
     }
+    public int getMicrophoneProtocolVersion() { return MoonBridge.getMicrophoneProtocolVersion(); }
     public boolean supportsMicrophone() { return MoonBridge.supportsMicrophone(); }
     public void sendMicrophoneFrame(byte[] opus, long timestampSamples) {
         MoonBridge.sendMicrophoneFrame(opus, microphoneSequence.getAndIncrement(), timestampSamples);

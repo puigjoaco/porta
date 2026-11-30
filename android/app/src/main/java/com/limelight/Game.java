@@ -443,12 +443,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // Make sure Wi-Fi is fully powered up
         WifiManager wifiMgr = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
         try {
-            highPerfWifiLock = wifiMgr.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "Moonlight High Perf Lock");
+            highPerfWifiLock = wifiMgr.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "Porta High Perf Lock");
             highPerfWifiLock.setReferenceCounted(false);
             highPerfWifiLock.acquire();
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                lowLatencyWifiLock = wifiMgr.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "Moonlight Low Latency Lock");
+                lowLatencyWifiLock = wifiMgr.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "Porta Low Latency Lock");
                 lowLatencyWifiLock.setReferenceCounted(false);
                 lowLatencyWifiLock.acquire();
             }
@@ -666,7 +666,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
 
         initializeCaptureChoices();
-        phoneMicrophone = new com.limelight.binding.audio.PhoneMicrophone(conn::sendMicrophoneFrame, error -> runOnUiThread(() -> {
+        phoneMicrophone = new com.limelight.binding.audio.PhoneMicrophone(conn::getMicrophoneProtocolVersion, conn::sendMicrophoneFrame, error -> runOnUiThread(() -> {
             LimeLog.warning("Phone microphone: " + error.getClass().getSimpleName());
             microphoneMuted = true;
             getIntent().putExtra("phoneMicrophoneMuted", true);

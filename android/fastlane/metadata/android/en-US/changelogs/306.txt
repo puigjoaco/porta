@@ -1,8 +1,8 @@
-- Added support for horizontal scrolling with Sunshine hosts
-- Enhanced HDR tonemapping when streaming from Sunshine hosts
+- Added support for horizontal scrolling with compatible host hosts
+- Enhanced HDR tonemapping when streaming from compatible host hosts
 - Reduced input latency via increased input polling rate
 - Added support for typing non-ASCII characters with the software keyboard
-- Fixed issues detecting Sunshine and GFE running on the same PC
+- Fixed issues detecting compatible host and GFE running on the same PC
 - Fixed relative mouse mode not working on some Chrome OS devices
 - Fixed error message appearing after Wake-on-LAN even when it was successful
 - Fixed a bug handling PCs with addresses that contain underscores

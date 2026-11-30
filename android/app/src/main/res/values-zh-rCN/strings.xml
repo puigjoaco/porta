@@ -63,7 +63,7 @@
     <string name="ip_hint">串流电脑的IP地址</string>
     <string name="searching_pc">在你的本地网络中搜索串流主机PC...
 \n
-\n 确保Sunshine在主机上运行，或在GeForce Experience SHIELD设置中启用GameStream。</string>
+\n 确保Porta在主机上运行，或在GeForce Experience SHIELD设置中启用GameStream。</string>
     <string name="yes"> 确定 </string>
     <string name="no"> 取消 </string>
     <string name="lost_connection"> 与电脑失去连接 </string>
@@ -181,10 +181,8 @@
 \n
 \n以下网络端口被阻止：
 \n</string>
-    <string name="nettest_text_inconclusive">网络测试无法执行，因为无法连接到Moonlight的连接测试服务器。检查您的互联网连接或稍后再试。</string>
-    <string name="nettest_text_success">您的网络似乎没有屏蔽Porta。如果您仍然无法连接，请检查您的电脑的防火墙设置。
-\n
-\n如果您想通过互联网进行流媒体传输，请在您的电脑上安装Moonlight互联网主机工具，并运行附带的互联网流媒体测试器来检查您的电脑的互联网连接。</string>
+    <string name="nettest_text_inconclusive">无法访问连接测试服务器，因此未能执行网络测试。请检查互联网连接或稍后重试。</string>
+    <string name="nettest_text_success">您的网络似乎没有屏蔽Porta。如果您仍然无法连接，请检查您的电脑的防火墙设置。</string>
     <string name="nettest_title_done">网络测试完成</string>
     <string name="nettest_text_waiting">Porta正在测试你的网络连接，请确保所需端口没有被屏蔽。
 \n
@@ -237,7 +235,7 @@
     <string name="pacing_smoothness">优先视频流畅度（可能会显著增大延迟）</string>
     <string name="summary_setup_guide">查看有关如何设置游戏电脑以进行流传输的说明</string>
     <string name="title_privacy_policy">隐私政策</string>
-    <string name="summary_privacy_policy">查看 Moonlight 隐私政策</string>
+
     <string name="category_help">帮助</string>
     <string name="title_setup_guide">安装向导</string>
     <string name="title_troubleshooting">解决方案向导</string>
@@ -259,7 +257,7 @@
 \n尝试禁用 HDR 模式、更改流分辨率或更改主机 PC 的显示分辨率。</string>
     <string name="summary_full_range">如果你的设备无法正确显示全范围视频内容，这会导致明暗区域的细节丢失。</string>
     <string name="title_full_range">强制完全动态范围视频 (实验性)</string>
-    <string name="pair_pairing_help">如果你的主机运行的是 Sunshine，那请前往Sunshine的网页界面输入PIN码。</string>
+    <string name="pair_pairing_help">如果你的主机运行的是 Porta，那请前往Porta的网页界面输入PIN码。</string>
     <string name="pcview_menu_eol">NVIDIA GameStream 终止服务</string>
     <string name="perf_overlay_hostprocessinglatency">主机处理延迟最小值/最大值/平均值: %1$.1f/%2$.1f/%3$.1f ms</string>
     <string name="fps_suffix_fps">FPS</string>

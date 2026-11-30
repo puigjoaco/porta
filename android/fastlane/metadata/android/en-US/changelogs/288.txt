@@ -1,2 +1,2 @@
-- Fixed streaming from hosts running Sunshine
+- Fixed streaming from hosts running compatible host
 - Updated community contributed translations from Weblate

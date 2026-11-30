@@ -22,10 +22,8 @@
 \n
 \nCela peut prendre quelques secondes…</string>
     <string name="nettest_title_done">Test du réseau terminé</string>
-    <string name="nettest_text_success">Votre réseau ne semble pas bloquer Porta. Si vous avez encore des difficultés à vous connecter, vérifiez les paramètres du pare-feu de votre PC.
-\n
-\nSi vous essayez de streamer depuis Internet, installez l\'outil Moonlight Internet Hosting Tool sur votre PC et exécutez le testeur de streaming Internet inclus pour vérifier la connexion Internet de votre PC.</string>
-    <string name="nettest_text_inconclusive">Le test réseau n\'a pas pu être effectué car aucun des serveurs de test de connexion de Moonlight n\'était accessible. Vérifiez votre connexion Internet ou réessayez plus tard.</string>
+    <string name="nettest_text_success">Votre réseau ne semble pas bloquer Porta. Si vous avez encore des difficultés à vous connecter, vérifiez les paramètres du pare-feu de votre PC.</string>
+    <string name="nettest_text_inconclusive">Le test réseau n\'a pas pu être effectué car aucun serveur de test de connexion n\'était accessible. Vérifiez votre connexion Internet ou réessayez plus tard.</string>
     <string name="nettest_text_failure">La connexion réseau actuelle de votre appareil semble bloquer Porta. Le streaming sur Internet peut ne pas fonctionner lorsque vous êtes connecté à ce réseau.
 \n
 \nLes ports réseau suivants ont été bloqués :
@@ -78,7 +76,7 @@
     <string name="ip_hint">Adresse IP du PC hôte</string>
     <string name="searching_pc">Recherche de PC hôtes sur votre réseau local…
 \n
-\n Assurez-vous que Sunshine est en cours d\'execution ou que GameStream est activé dans les paramètres GeForce Experience SHIELD.</string>
+\n Assurez-vous que Porta est en cours d\'execution ou que GameStream est activé dans les paramètres GeForce Experience SHIELD.</string>
     <string name="yes">Oui</string>
     <string name="no">Non</string>
     <string name="lost_connection">Connexion perdue avec le PC</string>
@@ -242,7 +240,7 @@
     <string name="title_setup_guide">Guide de configuration</string>
     <string name="title_troubleshooting">Guide de dépannage</string>
     <string name="title_privacy_policy">Politique de confidentialité</string>
-    <string name="summary_privacy_policy">Voir la politique de confidentialité de Moonlight</string>
+
     <string name="summary_setup_guide">Voir les instructions sur la façon de configurer votre PC de jeu pour le streaming</string>
     <string name="summary_troubleshooting">Voir des conseils pour diagnostiquer et résoudre les problèmes de streaming courants</string>
     <string name="pacing_balanced_alt">Équilibré avec limite FPS</string>
@@ -261,7 +259,7 @@
     <string name="title_full_range">Forcer la vidéo en gamme complète (expérimental)</string>
     <string name="summary_full_range">Cela causera une perte de détails dans les zones claires et sombres si votre appareil n\'affiche pas correctement la vidéo avec une gamme de couleurs complète.</string>
     <string name="pcview_menu_eol">NVIDIA GameStream : fin de service</string>
-    <string name="pair_pairing_help">Si votre PC hôte utilise Sunshine, accédez à l\'interface web de Sunshine pour saisir le code PIN.</string>
+    <string name="pair_pairing_help">Si votre PC hôte utilise Porta, accédez à l\'interface web de Porta pour saisir le code PIN.</string>
     <string name="category_gamepad_settings">Paramètres manette</string>
     <string name="perf_overlay_hostprocessinglatency">Latence de traitement de l\'hôte min/max/moyenne : %1$.1f/%2$.1f/%3$.1f ms</string>
     <string name="fps_suffix_fps">FPS</string>

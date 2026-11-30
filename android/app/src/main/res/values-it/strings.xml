@@ -62,7 +62,7 @@
     <string name="ip_hint">Indirizzo IP del PC</string>
     <string name="searching_pc">Ricerca di PC nella rete locale…
 \n
-\n Assicurati che Sunshine sia avviato o che GameStream sia abilitato nelle impostazioni SHIELD di GeForce Experience.</string>
+\n Assicurati che Porta sia avviato o che GameStream sia abilitato nelle impostazioni SHIELD di GeForce Experience.</string>
     <string name="yes">Sì</string>
     <string name="no">No</string>
     <string name="lost_connection">Connessione con il PC persa</string>
@@ -166,10 +166,8 @@
 \n
 \nPotrebbero volerci alcuni secondi…</string>
     <string name="nettest_title_done">Test della Rete Completato</string>
-    <string name="nettest_text_inconclusive">Il test della rete non è stato effettuato perché nessuno dei server per il test della connessione di Moonlight era raggiungibile. Controlla la tua connessione ad Internet o riprova più tardi.</string>
-    <string name="nettest_text_success">La tua rete non sembra bloccare Porta. Se hai ancora problemi di connessione, controlla le impostazioni del firewall del PC.
-\n
-\nSe stai cercando di trasmettere via Internet, installa il Moonlight Internet Hosting Tool sul tuo PC ed avvia il Test per la trasmissione via Internet incluso per controllare la connessione ad Internet del tuo PC.</string>
+    <string name="nettest_text_inconclusive">Il test di rete non è stato eseguito perché nessun server di test della connessione era raggiungibile. Controlla la connessione Internet o riprova più tardi.</string>
+    <string name="nettest_text_success">La tua rete non sembra bloccare Porta. Se hai ancora problemi di connessione, controlla le impostazioni del firewall del PC.</string>
     <string name="title_checkbox_vibrate_osc">Abilita vibrazione</string>
     <string name="title_audio_config_list">Configurazione suono surround</string>
     <string name="title_checkbox_touchscreen_trackpad">Usa lo schermo touch come un trackpad</string>
@@ -251,7 +249,7 @@
     <string name="title_troubleshooting">Guida alla risoluzione dei problemi</string>
     <string name="title_privacy_policy">Informativa sulla privacy</string>
     <string name="summary_troubleshooting">Visualizza i suggerimenti per la diagnosi e la risoluzione dei problemi di streaming più comuni</string>
-    <string name="summary_privacy_policy">Visualizza l\'informativa sulla privacy di Moonlight</string>
+
     <string name="frame_conversion_error">Il PC host ha segnalato un errore fatale di codifica video.
 \n
 \nProva a disabilitare la modalità HDR, modificare la risoluzione dello streaming o la risoluzione del display del tuo PC host.</string>
@@ -276,7 +274,7 @@
     <string name="fps_suffix_fps">FPS</string>
     <string name="category_gamepad_settings">Impostazioni del gamepad</string>
     <string name="title_checkbox_gamepad_motion_fallback">Emula il supporto dei sensori giroscopici del gamepad</string>
-    <string name="pair_pairing_help">Se il tuo PC host sta eseguendo Sunshine, vai nella pagina web locale di Sunshine ed inserisci il PIN.</string>
+    <string name="pair_pairing_help">Se il tuo PC host sta eseguendo Porta, vai nella pagina web locale di Porta ed inserisci il PIN.</string>
     <string name="title_checkbox_gamepad_touchpad_as_mouse">Controlla sempre il mouse col touchpad</string>
     <string name="perf_overlay_hostprocessinglatency">Latenza di codifica da parte dell\'host min/max/average: %1$.1f/%2$.1f/%3$.1f ms</string>
     <string name="error_code_prefix">Codice di errore:</string>

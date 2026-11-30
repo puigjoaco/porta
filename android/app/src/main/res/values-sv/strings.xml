@@ -26,7 +26,7 @@
     <string name="pairing">Fogar…</string>
     <string name="pair_pairing_title">Fogning</string>
     <string name="pair_pairing_msg">Ange följande PIN-kod på måldatorn:</string>
-    <string name="pair_pairing_help">Om värddatorn kör Sunshine går du till Sunshine-webbgränssnittet för att ange PIN-koden.</string>
+    <string name="pair_pairing_help">Om värddatorn kör Porta går du till Porta-webbgränssnittet för att ange PIN-koden.</string>
     <string name="pair_incorrect_pin">Felaktig PIN-kod</string>
     <string name="pair_fail">Fogning misslyckad</string>
     <string name="pair_already_in_progress">Fogning redan i utveckling</string>
@@ -173,7 +173,7 @@
     <string name="title_troubleshooting">Vägledning för felsökning</string>
     <string name="summary_troubleshooting">Visa gissningar för att utvärdera och åtgärda vanliga strömningsbeskymmer</string>
     <string name="title_privacy_policy">Integritetspolicy</string>
-    <string name="summary_privacy_policy">Visa Moonlights integritetspolicy</string>
+
     <string name="resolution_360p">360p</string>
     <string name="resolution_480p">480p</string>
     <string name="resolution_720p">720p</string>
@@ -194,10 +194,8 @@
 \n
 \nFöljande nätverksportar blockerades:
 \n</string>
-    <string name="nettest_text_success">Ditt nätverk verkar inte blockera Porta. Om du fortfarande har problem med anslutningen kan du kontrollera datorns brandväggsinställningar.
-\n
-\nOm du försöker streama via Internet installerar du Moonlight Internet Hosting Tool på din dator och kör den medföljande Internet Streaming Tester för att kontrollera datorns Internetanslutning.</string>
-    <string name="nettest_text_inconclusive">Nätverkstestet kunde inte utföras eftersom ingen av Moonlights servrar för anslutningstestning kunde nås. Kontrollera din internetanslutning eller försök igen senare.</string>
+    <string name="nettest_text_success">Ditt nätverk verkar inte blockera Porta. Om du fortfarande har problem med anslutningen kan du kontrollera datorns brandväggsinställningar.</string>
+    <string name="nettest_text_inconclusive">Nätverkstestet kunde inte utföras eftersom servrarna för anslutningstest inte kunde nås. Kontrollera internetanslutningen eller försök igen senare.</string>
     <string name="nettest_text_blocked">Enhetens aktuella nätverksanslutning blockerar Porta. Streaming via Internet kanske inte fungerar när du är ansluten till det här nätverket.</string>
     <string name="pair_pc_offline">Dator är offline</string>
     <string name="error_manager_not_running">Tjänsten ComputerManager körs inte. Vänta några sekunder eller starta om programmet.</string>
@@ -213,7 +211,7 @@
     <string name="ip_hint">IP-adress för värddatorn</string>
     <string name="searching_pc">Söker efter värddatorer i det lokala nätverket...
 \n
-\n Kontrollera att Sunshine körs på värddatorn eller att GameStream är aktiverat i inställningarna för GeForce Experience SHIELD.</string>
+\n Kontrollera att Porta körs på värddatorn eller att GameStream är aktiverat i inställningarna för GeForce Experience SHIELD.</string>
     <string name="perf_overlay_netlatency">Genomsnittlig nätverksfördröjning: %1$d ms (varians: %2$d ms)</string>
     <string name="applist_quit_fail">Misslyckades att avsluta</string>
     <string name="title_native_res_dialog">Varning för ursprunglig upplösning</string>

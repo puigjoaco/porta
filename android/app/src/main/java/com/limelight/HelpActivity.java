@@ -48,7 +48,7 @@ public class HelpActivity extends Activity {
         webView.getSettings().setLoadWithOverviewMode(true);
 
         // This allows the links to places on the same page to work
-        webView.getSettings().setJavaScriptEnabled(true);
+        webView.getSettings().setJavaScriptEnabled(false);
 
         webView.setWebViewClient(new WebViewClient() {
             @Override

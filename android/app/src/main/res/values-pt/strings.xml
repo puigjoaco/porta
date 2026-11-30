@@ -24,9 +24,7 @@
 \n
 \nEste processo pode demorar alguns segundos…</string>
     <string name="pacing_balanced">Balanceado</string>
-    <string name="nettest_text_success">A sua rede não parece estar a bloquear o Porta. Se ainda tiver problemas a se conectar, verifique as configurações de firewall do seu PC.
-\n
-\nSe estiver a tentar transmitir pela Internet, instale o Moonlight Internet Hosting Tool no seu PC e execute o Internet Streaming Tester para verificar a conexão com a Internet do seu PC.</string>
+    <string name="nettest_text_success">A sua rede não parece estar a bloquear o Porta. Se ainda tiver problemas a se conectar, verifique as configurações de firewall do seu PC.</string>
     <string name="nettest_text_failure">A conexão de rede atual do seu aparelho parece estar a bloquear o Porta. A transmissão pela Internet pode não funcionar enquanto estiver conectado a esta rede.
 \n
 \nAs seguintes portas de rede estão bloqueadas:
@@ -210,7 +208,7 @@
     <string name="summary_enable_hdr">Transmita HDR quando o jogo e a GPU do PC suportarem. O HDR requer uma GPU da série GTX 1000 ou posterior.</string>
     <string name="title_enable_perf_overlay">Mostrar status de performance durante a transmissão</string>
     <string name="nettest_title_done">Teste completo da rede</string>
-    <string name="nettest_text_inconclusive">O teste de rede não pôde ser executado porque nenhum dos servidores de teste de conexão do Moonlight estava acessível. Verifique a sua conexão com a Internet ou tente novamente mais tarde.</string>
+    <string name="nettest_text_inconclusive">O teste de rede não pôde ser executado porque nenhum servidor de teste de conexão estava acessível. Verifique a ligação à Internet ou tente novamente mais tarde.</string>
     <string name="pairing">A parear…</string>
     <string name="pair_pc_offline">Esse computador está offline</string>
     <string name="pair_pc_ingame">Esse computador está atualmente num jogo. Deve fechar o jogo antes de parear.</string>
@@ -245,7 +243,7 @@
     <string name="summary_checkbox_mouse_nav_buttons">Ativar esta opção pode bugar o clique com o botão direito em alguns aparelhos com bugs</string>
     <string name="title_checkbox_flip_face_buttons">Inverter botões</string>
     <string name="title_privacy_policy">Política de privacidade</string>
-    <string name="summary_privacy_policy">Veja a política de privacidade do Moonlight</string>
+
     <string name="resolution_480p">480p</string>
     <string name="resolution_720p">720p</string>
     <string name="summary_frame_pacing">Especifique o equilíbrio entre latência e suavidade do vídeo</string>

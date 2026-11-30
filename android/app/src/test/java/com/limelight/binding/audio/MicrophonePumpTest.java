@@ -43,4 +43,27 @@ public class MicrophonePumpTest {
                 (pcm, pts) -> List.of(new MicrophonePump.Packet(new byte[1025], pts)),
                 (opus, timestamp) -> fail("sent oversized packet"), () -> 1000000, () -> true);
     }
+
+    @Test public void v2AssemblesFiveMsWithSampleTimestamps() {
+        AtomicBoolean running = new AtomicBoolean(true);
+        AtomicInteger reads = new AtomicInteger();
+        List<Long> timestamps = new ArrayList<>();
+        MicrophonePump.run((pcm, offset, count) -> {
+            assertEquals(240, pcm.length);
+            reads.incrementAndGet(); return Math.min(count, 60);
+        }, (pcm, pts) -> {
+            assertEquals(995000 + timestamps.size() * 5000, pts);
+            return List.of(new MicrophonePump.Packet(new byte[] {1}, pts));
+        }, (opus, timestamp) -> {
+            timestamps.add(timestamp);
+            if (timestamps.size() == 3) running.set(false);
+        }, () -> 1000000, running::get, 2);
+        assertEquals(12, reads.get());
+        assertEquals(List.of(47760L, 48000L, 48240L), timestamps);
+    }
+
+    @Test(expected = IllegalArgumentException.class) public void rejectsUnknownProtocol() {
+        MicrophonePump.run((pcm, offset, count) -> count, (pcm, pts) -> List.of(),
+                (opus, timestamp) -> fail(), () -> 1000000, () -> true, 3);
+    }
 }

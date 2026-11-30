@@ -117,7 +117,7 @@
     <string name="lost_connection">Megszakadt a kapcsolat a számítógéppel</string>
     <string name="no">Nem</string>
     <string name="yes">Igen</string>
-    <string name="searching_pc">A helyi hálózaton lévő számítógépek keresése...\n\nGyőződj meg róla, hogy a Sunshine fut a gazdagépen, vagy a GameStream engedélyezve van a GeForce Experience SHIELD beállításaiban.</string>
+    <string name="searching_pc">A helyi hálózaton lévő számítógépek keresése...\n\nGyőződj meg róla, hogy a Porta fut a gazdagépen, vagy a GameStream engedélyezve van a GeForce Experience SHIELD beállításaiban.</string>
     <string name="ip_hint">A gazdagép IP-címe</string>
     <string name="conn_terminated_msg">A kapcsolat megszakadt.</string>
     <string name="conn_terminated_title">A kapcsolat megszűnt</string>
@@ -164,8 +164,8 @@
     <string name="pair_pc_offline">A számítógép nem elérhető</string>
     <string name="nettest_text_blocked">Az eszköz jelenlegi hálózati kapcsolata blokkolja a Portát. Előfordulhat, hogy az interneten keresztüli streamelés nem működik, ha csatlakozik ehhez a hálózathoz.</string>
     <string name="nettest_text_failure">Úgy tűnik, hogy az eszköz jelenlegi hálózati kapcsolata blokkolja a Portát. Előfordulhat, hogy az interneten keresztüli streamelés nem működik, ha csatlakozik ehhez a hálózathoz.\n\nA következő hálózati portokat blokkolták:\n</string>
-    <string name="nettest_text_inconclusive">A hálózati tesztet nem sikerült elvégezni, mert a Moonlight egyik kapcsolat tesztelő szervere sem volt elérhető. Ellenőrizd az internetkapcsolatot, vagy próbáld újra később.</string>
-    <string name="nettest_text_success">Úgy tűnik, a hálózatod nem blokkolja a Portát. Ha továbbra is problémáid vannak a csatlakozással, ellenőrizd a számítógép tűzfalbeállításait.\n\nHa az interneten keresztül szeretnél streamelni, telepítsd a Moonlight Internet Hosting Toolt a számítógépedre, és futtassd a mellékelt Internet Streaming Testert a számítógép internetkapcsolatának ellenőrzéséhez.</string>
+    <string name="nettest_text_inconclusive">A hálózati teszt nem végezhető el, mert a kapcsolatot ellenőrző szerverek nem érhetők el. Ellenőrizd az internetkapcsolatot, vagy próbáld újra később.</string>
+    <string name="nettest_text_success">Úgy tűnik, a hálózatod nem blokkolja a Portát. Ha továbbra is problémáid vannak a csatlakozással, ellenőrizd a számítógép tűzfalbeállításait.</string>
     <string name="nettest_title_done">Hálózati kapcsolat tesztelése befejeződött</string>
     <string name="nettest_text_waiting">A Porta teszteli a hálózati kapcsolatot, hogy megállapítsa, nem blokkoltak-e szükséges portokat.\n\nEz eltarthat néhány másodpercig…</string>
     <string name="pcview_menu_test_network">Hálózati kapcsolat tesztelése</string>
@@ -196,7 +196,7 @@
     <string name="title_native_fps_dialog">Natív FPS figyelmeztetés</string>
     <string name="pacing_balanced">Kiegyensúlyozott</string>
     <string name="summary_full_range">Ez részletvesztést okoz a világos és sötét területeken, ha a készülék nem jeleníti meg megfelelően a teljes színtartományú videotartalmat.</string>
-    <string name="summary_privacy_policy">A Moonlight adatvédelmi szabályzatának megtekintése</string>
+
     <string name="resolution_4k">4K</string>
     <string name="pacing_smoothness">Simább videó előnyben részesítése (jelentősen növelheti a késleltetést)</string>
     <string name="fps_120">120 FPS</string>
@@ -233,7 +233,7 @@
     <string name="summary_checkbox_reduce_refresh_rate">Az alacsonyabb kijelzőfrissítési frekvencia energiát takaríthat meg további videókésleltetés árán</string>
     <string name="resolution_prefix_native_portrait">(Portré)</string>
     <string name="summary_checkbox_absolute_mouse_mode">Ez természetesebbé teheti az egérgyorsítást távoli asztalhoz, viszont sok játékkal nem kompatibilis.</string>
-    <string name="pair_pairing_help">Ha a gazdagépen Sunshine fut, lépj a Sunshine webes felhasználói felületére a PIN-kód megadásához.</string>
+    <string name="pair_pairing_help">Ha a gazdagépen Porta fut, lépj a Porta webes felhasználói felületére a PIN-kód megadásához.</string>
     <string name="title_setup_guide">Beállítási útmutató</string>
     <string name="title_checkbox_gamepad_touchpad_as_mouse">Az egeret mindig az érintőpaddal vezérelje</string>
     <string name="resolution_prefix_native_landscape">(Tájkép)</string>
