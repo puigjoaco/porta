@@ -1,7 +1,7 @@
 #pragma once
 #include <enet/enet.h>
 
-// Reverse Opus is already rate-limited to one small frame per 20 ms. ENet's
+// Reverse Opus is already rate-limited to one small frame per 5 or 20 ms. ENet's
 // RTT-based unreliable throttle can discard 31/32 frames on a healthy Wi-Fi
 // link, starving voice for 640 ms. Keep delivery unreliable (no old speech
 // retransmission), but disable that probabilistic deceleration for this peer.

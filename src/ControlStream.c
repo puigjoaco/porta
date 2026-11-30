@@ -1735,14 +1735,18 @@ int LiSendResizeRequest(uint32_t sequence, uint16_t width, uint16_t height) {
 // Caller must stop/join capture before tearing down the connection, just like input.
 // Reuse the control cipher and its mutex-protected IV sequence. Never send raw audio.
 bool LiSupportsMicrophone(void) {
-    return IS_SUNSHINE() && MicrophoneProtocolVersion == 1 && encryptedControlStream &&
+    return IS_SUNSHINE() && (MicrophoneProtocolVersion == 1 || MicrophoneProtocolVersion == 2) && encryptedControlStream &&
            (EncryptionFeaturesEnabled & SS_ENC_CONTROL_V2) != 0;
+}
+
+uint32_t LiGetMicrophoneProtocolVersion(void) {
+    return LiSupportsMicrophone() ? MicrophoneProtocolVersion : 0;
 }
 
 int LiSendMicrophoneFrame(const unsigned char* opus, int length, uint32_t sequence, uint64_t timestamp) {
     unsigned char packet[1040];
     if (!LiSupportsMicrophone()) return LI_ERR_UNSUPPORTED;
-    int packetLength = buildMicrophoneFrame(packet, opus, length, sequence, timestamp);
+    int packetLength = buildMicrophoneFrameVersion(packet, opus, length, sequence, timestamp, MicrophoneProtocolVersion);
     if (packetLength < 0 || stopping || peer == NULL) return -1;
     return sendMessageAndForget(0x5505, (short)packetLength, packet,
                                 0x06, ENET_PACKET_FLAG_UNSEQUENCED, false) ? 0 : -1;
