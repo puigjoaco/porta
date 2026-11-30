@@ -161,6 +161,8 @@ GlobalCommandLineParser::ParseResult GlobalCommandLineParser::parse(const QStrin
         "  quit            Quit the currently running app\n"
         "  stream          Start streaming an app\n"
         "  pair            Pair a new host\n"
+        "  phone           List or control Android devices\n"
+        "  role            Query local streaming roles\n"
         "\n"
         "See 'moonlight <action> --help' for help of specific action."
     );
@@ -176,6 +178,8 @@ GlobalCommandLineParser::ParseResult GlobalCommandLineParser::parse(const QStrin
         return NormalStartRequested;
     }
     else {
+        if (posArgs.first() == "phone") return PhoneRequested;
+        if (posArgs.first() == "role") return RoleRequested;
         // If users supply arguments that accept values prior to the "quit"
         // or "stream" positional arguments, we will not be able to correctly
         // parse the value out of the input because this QCommandLineParser

@@ -14,6 +14,8 @@ public:
         QuitRequested,
         PairRequested,
         ListRequested,
+        PhoneRequested,
+        RoleRequested,
     };
 
     GlobalCommandLineParser();

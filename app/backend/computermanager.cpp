@@ -2,6 +2,8 @@
 #include "boxartmanager.h"
 #include "nvhttp.h"
 #include "nvpairingmanager.h"
+#include "localroleguard.h"
+#include <QHostInfo>
 
 #include <Limelight.h>
 #include <QtEndian>
@@ -399,6 +401,12 @@ void ComputerManager::startPolling()
 // Must hold m_Lock for write
 void ComputerManager::startPollingComputer(NvComputer* computer)
 {
+    {
+        // uniqueAddresses() takes computer->lock itself; QReadWriteLock is not recursive.
+        QStringList addresses;
+        for (const auto& address : computer->uniqueAddresses()) addresses.append(address.address());
+        if (isLocalComputer(addresses)) return;
+    }
     if (m_PollingRef == 0) {
         return;
     }
@@ -424,6 +432,13 @@ void ComputerManager::startPollingComputer(NvComputer* computer)
 void ComputerManager::handleMdnsServiceResolved(MdnsPendingComputer* computer,
                                                 QVector<QHostAddress>& addresses)
 {
+    QStringList resolved;
+    for (const auto& address : addresses) resolved.append(address.toString());
+    if (isLocalComputer(resolved)) {
+        m_PendingResolution.removeOne(computer);
+        computer->deleteLater();
+        return;
+    }
     QHostAddress v6Global = getBestGlobalAddressV6(addresses);
     bool added = false;
 
@@ -495,6 +510,11 @@ QVector<NvComputer*> ComputerManager::getComputers()
 
     // Return a sorted host list
     auto hosts = QVector<NvComputer*>::fromList(m_KnownHosts.values());
+    hosts.erase(std::remove_if(hosts.begin(), hosts.end(), [](const NvComputer* host) {
+        QStringList addresses;
+        for (const auto& address : host->uniqueAddresses()) addresses.append(address.address());
+        return isLocalComputer(addresses);
+    }), hosts.end());
     std::stable_sort(hosts.begin(), hosts.end(), [](const NvComputer* host1, const NvComputer* host2) {
         return host1->name.toLower() < host2->name.toLower();
     });
@@ -860,6 +880,16 @@ private:
     void run()
     {
         // Use the placeholder UID for the initial poll, then we'll switch to the real one if it's not GFE
+        QStringList resolved;
+        const auto info = QHostInfo::fromName(m_Address.address());
+        for (const auto& address : info.addresses()) resolved.append(address.toString());
+        if (isLocalComputer(resolved)) {
+            if (!m_Mdns) {
+                emit manualAddResult(m_Address.address(), QString(), ComputerManager::AR_INVALID, false, m_RequestId);
+                emit computerAddCompleted(false, false);
+            }
+            return;
+        }
         NvHTTP http(m_Address, 0, QSslCertificate(), false);
 
         if (m_Mdns) {
@@ -1034,6 +1064,13 @@ private:
 
 void ComputerManager::addNewHost(NvAddress address, bool mdns, QString name, NvAddress mdnsIpv6Address, QString requestId)
 {
+    if (isLocalComputer({address.address(), mdnsIpv6Address.address()})) {
+        if (!mdns) {
+            emit manualAddResult(address.address(), QString(), AR_INVALID, false, requestId);
+            emit computerAddCompleted(false, false);
+        }
+        return;
+    }
     // Punt to a worker thread to avoid stalling the
     // UI while waiting for serverinfo query to complete
     PendingAddTask* addTask = new PendingAddTask(this, name, address, mdnsIpv6Address, mdns, requestId);

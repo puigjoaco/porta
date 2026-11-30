@@ -44,6 +44,9 @@
 #include "cli/quitstream.h"
 #include "cli/startstream.h"
 #include "cli/pair.h"
+#include "cli/phone.h"
+#include "backend/phonemanager.h"
+#include "backend/localroleguard.h"
 #include "cli/commandlineparser.h"
 #include "path.h"
 #include "utils.h"
@@ -848,6 +851,12 @@ int main(int argc, char *argv[])
     GlobalCommandLineParser parser;
     GlobalCommandLineParser::ParseResult commandLineParserResult = parser.parse(app.arguments());
     switch (commandLineParserResult) {
+    case GlobalCommandLineParser::PhoneRequested:
+        s_SuppressVerboseOutput = true;
+        return runPhoneCommand(app.arguments());
+    case GlobalCommandLineParser::RoleRequested:
+        s_SuppressVerboseOutput = true;
+        return runRoleCommand(app.arguments());
     case GlobalCommandLineParser::ListRequested:
         // Don't log to the console since it will jumble the command output
         s_SuppressVerboseOutput = true;
@@ -970,6 +979,10 @@ int main(int argc, char *argv[])
 
     // Register our C++ types for QML
     qmlRegisterType<ComputerModel>("ComputerModel", 1, 0, "ComputerModel");
+    qmlRegisterSingletonType<PhoneManager>("PhoneManager", 1, 0, "PhoneManager",
+        [](QQmlEngine*, QJSEngine*) -> QObject* { return new PhoneManager(); });
+    qmlRegisterSingletonType<LocalRoleGuard>("LocalRoleGuard", 1, 0, "LocalRoleGuard",
+        [](QQmlEngine*, QJSEngine*) -> QObject* { return new LocalRoleGuard(); });
     qmlRegisterType<AppModel>("AppModel", 1, 0, "AppModel");
     qmlRegisterUncreatableType<Session>("Session", 1, 0, "Session", "Session cannot be created from QML");
     qmlRegisterSingletonType<ComputerManager>("ComputerManager", 1, 0,
@@ -1048,6 +1061,9 @@ int main(int argc, char *argv[])
     bool hasGUI = true;
 
     switch (commandLineParserResult) {
+    case GlobalCommandLineParser::PhoneRequested:
+    case GlobalCommandLineParser::RoleRequested:
+        Q_UNREACHABLE();
     case GlobalCommandLineParser::NormalStartRequested:
         initialView = "qrc:/gui/PcView.qml";
         break;

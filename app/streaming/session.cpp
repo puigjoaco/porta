@@ -796,6 +796,12 @@ Session::~Session()
 bool Session::initialize(QQuickWindow* qtWindow)
 {
     m_QtWindow = qtWindow;
+    QString roleError;
+    auto role = OutgoingRoleLease::acquire(&roleError);
+    if (!role) {
+        emit displayLaunchError(roleError);
+        return false;
+    }
     m_Preferences->refreshAutomaticSettings();
 
 #ifdef Q_OS_DARWIN
@@ -1131,6 +1137,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
         return false;
     }
 
+    m_OutgoingRole = std::move(role);
     return true;
 }
 
@@ -1437,6 +1444,7 @@ private:
     {
         // Allow another session to start now that we're cleaned up
         Session::s_ActiveSession = nullptr;
+        m_Session->m_OutgoingRole.reset();
         Session::s_ActiveSessionSemaphore.release();
 
         // Notify that the session is ready to be cleaned up
@@ -2000,6 +2008,9 @@ void Session::setShouldExit(bool quitHostApp)
 
 void Session::discard()
 {
+    // Active connections keep their role until DeferredSessionCleanupTask has
+    // finished. Cancelled initialization can release immediately.
+    if (s_ActiveSession != this) m_OutgoingRole.reset();
     if (m_VideoInitialized) {
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
         m_VideoInitialized = false;
