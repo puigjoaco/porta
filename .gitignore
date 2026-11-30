@@ -57,3 +57,6 @@ node_modules/
 *.pyc
 .venv/
 venv/
+
+# test run logs
+test_sunshine.log*
