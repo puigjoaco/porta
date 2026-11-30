@@ -42,5 +42,15 @@
         <file>gui/PortaSnackbar.qml</file>
         <file>gui/AddPcDialog.qml</file>
         <file>gui/PairingView.qml</file>
+        <file>gui/DeviceDoor.qml</file>
+        <file>gui/SmallDoor.qml</file>
+        <file>gui/HomeSurface.qml</file>
+        <file>gui/PortaHeader.qml</file>
+        <file>gui/ControlledBanner.qml</file>
+        <file>gui/PortaSegments.qml</file>
+        <file>gui/AdvancedSettingsView.qml</file>
+        <file>gui/PairingDialog.qml</file>
+        <file>gui/IncomingPairing.qml</file>
+        <file>gui/PhoneSegue.qml</file>
     </qresource>
 </RCC>

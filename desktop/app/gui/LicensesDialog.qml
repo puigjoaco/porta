@@ -21,6 +21,8 @@ PortaDialog {
             selectByMouse: true
             wrapMode: TextEdit.Wrap
             textFormat: TextEdit.PlainText
+            background: Rectangle {color:Porta.tile2;radius:12}
+            padding:16
             color: Porta.surfaceText
             font.family: Porta.fontFamily
             Accessible.name: dialog.titleText
@@ -28,6 +30,7 @@ PortaDialog {
     }
 
     actions: PortaButton {
+        kind:"solid"
         text: qsTr("Close")
         onClicked: dialog.close()
     }

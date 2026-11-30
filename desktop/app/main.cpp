@@ -47,6 +47,7 @@
 #include "cli/phone.h"
 #include "backend/phonemanager.h"
 #include "backend/localroleguard.h"
+#include "backend/hostcontroller.h"
 #include "cli/commandlineparser.h"
 #include "path.h"
 #include "utils.h"
@@ -978,6 +979,8 @@ int main(int argc, char *argv[])
     qputenv("SDL_VIDEO_X11_WMCLASS", "app.porta");
 
     // Register our C++ types for QML
+    qmlRegisterSingletonType<HostController>("HostController",1,0,"HostController",
+        [](QQmlEngine*,QJSEngine*) -> QObject* { return new HostController(); });
     qmlRegisterType<ComputerModel>("ComputerModel", 1, 0, "ComputerModel");
     qmlRegisterSingletonType<PhoneManager>("PhoneManager", 1, 0, "PhoneManager",
         [](QQmlEngine*, QJSEngine*) -> QObject* { return new PhoneManager(); });

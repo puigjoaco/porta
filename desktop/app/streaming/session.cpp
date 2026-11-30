@@ -8,6 +8,7 @@
 #include "settings/streamingpreferences.h"
 #include "streaming/streamutils.h"
 #include "backend/richpresencemanager.h"
+#include "backend/systemproperties.h"
 
 #include <Limelight.h>
 #include "SDL_compat.h"
@@ -38,6 +39,7 @@
 #define SDL_CODE_PORTA_GESTURE_APPLIED 120
 #define SDL_CODE_PORTA_CAPTURE_STATE 121
 #define SDL_CODE_PORTA_CONNECTION_STATE 122
+#define SDL_CODE_PORTA_CAPTURE_TICK 123
 #ifdef Q_OS_LINUX
 static_assert(DesktopGestures::kGestureAppliedEventCode == SDL_CODE_PORTA_GESTURE_APPLIED,
               "Gesture event code must match the session's event switch");
@@ -54,6 +56,7 @@ static_assert(DesktopGestures::kGestureAppliedEventCode == SDL_CODE_PORTA_GESTUR
 
 #include <QtEndian>
 #include <QCoreApplication>
+#include <QTimer>
 #include <QThreadPool>
 #include <QSvgRenderer>
 #include <QPainter>
@@ -266,31 +269,45 @@ void Session::captureStateChanged(bool camera, int state)
     (camera ? m_CameraState : m_MicrophoneState) = state;
     if (state == CaptureStarting) (camera ? m_CameraEnabled : m_MicrophoneEnabled) = true;
     if (state == CaptureUnavailable) (camera ? m_CameraEnabled : m_MicrophoneEnabled) = false;
+    if (m_CaptureChipUntil == 0) m_CaptureChipShownAt = SDL_GetTicks();
     m_CaptureChipUntil = SDL_GetTicks() + 5000;
     renderCaptureChip();
 }
 
+Uint32 Session::captureChipTimerCallback(Uint32, void* token)
+{
+    SDL_Event event = {};
+    event.type = SDL_USEREVENT;
+    event.user.code = SDL_CODE_PORTA_CAPTURE_TICK;
+    event.user.data1 = token;
+    SDL_PushEvent(&event);
+    return 0;
+}
+
 void Session::renderCaptureChip()
 {
-    if (m_CaptureChipUntil == 0 && m_MicrophoneState != CaptureMuted) {
+    if (m_CaptureChipTimer) { SDL_RemoveTimer(m_CaptureChipTimer); m_CaptureChipTimer=0; }
+    static std::atomic<uintptr_t> sequence{0};
+    m_CaptureChipGeneration=++sequence;
+    const auto now=SDL_GetTicks();
+    const auto frame=PortaOverlay::captureAnimationFrame(now,m_CaptureChipShownAt,m_CaptureChipUntil,
+        m_MicrophoneState==CaptureMuted,m_ChipReducedMotion,
+        m_MicrophoneState==CaptureStarting || m_MicrophoneState==CaptureStopping ||
+        m_CameraState==CaptureStarting || m_CameraState==CaptureStopping);
+    if (!frame.visible) {
+        m_CaptureChipUntil=0;
         if (m_SlowConnectionChipVisible) renderSlowConnectionChip();
         else m_OverlayManager.updateOverlayImage(Overlay::OverlayNotice, QImage());
         return;
     }
-    auto stateText = [](int state) {
-        switch (state) {
-        case CaptureActive: return tr("On");
-        case CaptureStarting: return tr("Starting");
-        case CaptureUnavailable: return tr("Unavailable");
-        case CaptureUnsupported: return tr("Host unsupported");
-        case CaptureStopping: return tr("Stopping");
-        default: return tr("Off");
-        }
-    };
-    const QString text = m_MicrophoneState == CaptureMuted ? tr("Your microphone is muted on this computer") :
-        tr("Mic: %1 · Camera: %2").arg(stateText(m_MicrophoneState), stateText(m_CameraState));
     m_OverlayManager.updateOverlayImage(Overlay::OverlayNotice,
-        PortaOverlay::renderSlowConnectionChip(m_OverlayPixelWidth, m_OverlayScalePermille / 1000.0, text));
+        PortaOverlay::renderCaptureChip(m_OverlayPixelWidth, m_OverlayScalePermille / 1000.0,
+                                        m_MicrophoneState, m_CameraState,
+                                        m_Computer ? m_Computer->name : QString(), true,
+                                        frame.opacity,frame.spinnerDegrees));
+    // Timer messages, never video-frame callbacks, drive raster updates. Stable
+    // chips sleep until expiry; busy spinners and fades tick at about 30 Hz.
+    if(frame.nextTick) m_CaptureChipTimer=SDL_AddTimer(frame.nextTick,captureChipTimerCallback,reinterpret_cast<void*>(m_CaptureChipGeneration));
 }
 
 void Session::toggleMicrophone()
@@ -2121,7 +2138,11 @@ void Session::start()
 
     // Kick off the async connection thread then return to the caller to pump the event loop
     auto thread = new AsyncConnectionStartThread(this);
-    QObject::connect(thread, &QThread::finished, this, &Session::exec);
+    QObject::connect(thread, &QThread::finished, this, [this] {
+        // Give the QML doorway time to cross before SDL owns the UI thread.
+        // CLI and reduced-motion sessions keep the immediate handover.
+        QTimer::singleShot(m_PresentationDelayMs, this, &Session::exec);
+    });
     QObject::connect(thread, &QThread::finished, thread, &QThread::deleteLater);
     thread->start();
 }
@@ -2349,12 +2370,9 @@ void Session::exec()
 #else
     auto gesturesAvailable = []() { return false; };
 #endif
+    m_ChipReducedMotion=SystemProperties::isReducedMotion();
     SDL_Event event;
     for (;;) {
-        if (m_CaptureChipUntil && SDL_TICKS_PASSED(SDL_GetTicks(), m_CaptureChipUntil)) {
-            m_CaptureChipUntil = 0;
-            renderCaptureChip();
-        }
 #if SDL_VERSION_ATLEAST(2, 0, 18) && !defined(STEAM_LINK)
         // SDL 2.0.18 has a proper wait event implementation that uses platform
         // support to block on events rather than polling on Windows, macOS, X11,
@@ -2402,6 +2420,11 @@ void Session::exec()
 
         case SDL_USEREVENT:
             switch (event.user.code) {
+            case SDL_CODE_PORTA_CAPTURE_TICK:
+                if(uintptr_t(event.user.data1)!=m_CaptureChipGeneration) break;
+                m_CaptureChipTimer=0;
+                renderCaptureChip();
+                break;
             case SDL_CODE_PORTA_CONNECTION_STATE:
                 m_SlowConnectionChipVisible = uintptr_t(event.user.data1) == CONN_STATUS_POOR;
                 renderCaptureChip();
@@ -2737,6 +2760,7 @@ void Session::exec()
     }
 
 DispatchDeferredCleanup:
+    if(m_CaptureChipTimer) { SDL_RemoveTimer(m_CaptureChipTimer); m_CaptureChipTimer=0; }
 #ifdef Q_OS_LINUX
     // Do not wait for portal/device teardown on the render/input thread.
     // DeferredSessionCleanupTask joins both workers before LiStopConnection().

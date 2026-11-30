@@ -22,7 +22,7 @@ Popup {
 
     parent: Overlay.overlay
     x: Math.round((parent.width - width) / 2)
-    y: parent.height - height - 24
+    y: parent.height - height - 28
     width: Math.min(parent.width - 32, Math.max(288, implicitContentWidth + leftPadding + rightPadding))
     padding: 0
     modal: false
@@ -38,7 +38,7 @@ Popup {
 
     Timer {
         id: hideTimer
-        interval: 4000
+        interval: 2600
         onTriggered: snackbar.close()
     }
 

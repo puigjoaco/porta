@@ -17,7 +17,7 @@ public:
         ALREADY_IN_PROGRESS
     };
 
-    explicit NvPairingManager(NvComputer* computer);
+    explicit NvPairingManager(NvComputer* computer, std::shared_ptr<std::atomic_bool> cancelled = {});
 
     ~NvPairingManager();
 
@@ -50,6 +50,8 @@ private:
     signMessage(const QByteArray& message);
 
     NvHTTP m_Http;
+    std::shared_ptr<std::atomic_bool> m_Cancelled;
+    QByteArray m_PairingSalt;
     X509* m_Cert;
     EVP_PKEY* m_PrivateKey;
 };

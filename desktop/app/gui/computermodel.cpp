@@ -385,6 +385,11 @@ void ComputerModel::pairComputer(int computerIndex, QString pin)
     m_ComputerManager->pairHost(m_Computers[computerIndex], pin);
 }
 
+void ComputerModel::cancelPairing(QString uuid)
+{
+    m_ComputerManager->cancelPairing(uuid);
+}
+
 void ComputerModel::handlePairingCompleted(NvComputer*, QString error)
 {
     emit pairingCompleted(error.isEmpty() ? QVariant() : error);

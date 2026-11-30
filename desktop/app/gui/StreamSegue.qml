@@ -57,7 +57,6 @@ PortalPage {
     primaryText: {
         if (!showingFailure) return ""
         if (failureKind === Session.FK_REVOKED) return computerModel ? qsTr("Pair again") : ""
-        if (failureKind === Session.FK_NO_RESPONSE && rowWakeable()) return qsTr("Turn on")
         return retryFactory ? qsTr("Retry") : ""
     }
     secondaryText: showingFailure ? qsTr("Back") : (cancelling ? "" : qsTr("Cancel"))
@@ -82,10 +81,6 @@ PortalPage {
                 "computerIndex": index, "computerName": computerName,
                 "computerUuid": data ? data.uuid : "", "computerModel": computerModel
             }))
-        }
-        else if (failureKind === Session.FK_NO_RESPONSE && rowWakeable()) {
-            computerModel.wakeComputer(index)
-            stackView.pop()
         }
         else if (retryFactory) {
             stackView.replace(segue, retryFactory(index), StackView.Immediate)
@@ -137,7 +132,7 @@ PortalPage {
             Qt.quit()
         }
         else {
-            stackView.pop()
+            closeToHome(function(){stackView.pop(null,StackView.Immediate)})
         }
     }
 
@@ -178,10 +173,11 @@ PortalPage {
             return
         }
         streamStarted = true
-
-        // Hide the window now that streaming has begun
-        window.visible = false
+        session.presentationDelay = Porta.reducedMotion ? 0 : 950 + (phase==="opening" ? Math.max(0,openingDuration-(Date.now()-openingStarted)) : 0)
+        cross()
     }
+
+    onCrossed: window.visible = false
 
     function displayLaunchError(text)
     {
@@ -301,6 +297,7 @@ PortalPage {
 
             // Run the streaming session to completion
             segue.sessionRunning = true
+            session.presentationDelay = isGuiLaunch && !Porta.reducedMotion ? 950 : 0
             session.start()
         }
     }

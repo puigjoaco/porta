@@ -133,6 +133,7 @@ public:
     Q_INVOKABLE void interrupt();
     // Release our SDL video reference before start, or after streaming ends.
     Q_INVOKABLE void discard();
+    Q_PROPERTY(int presentationDelay MEMBER m_PresentationDelayMs);
     Q_PROPERTY(QStringList launchWarnings MEMBER m_LaunchWarnings NOTIFY launchWarningsChanged);
 
     static
@@ -191,6 +192,7 @@ private:
     void scheduleGestureHintTick(Uint32 delayMs);
     void renderSlowConnectionChip();
     void renderCaptureChip();
+    static Uint32 captureChipTimerCallback(Uint32 interval, void* param);
     void captureStateChanged(bool camera, int state);
     static Uint32 gestureHintTimerCallback(Uint32 interval, void* param);
 
@@ -331,7 +333,11 @@ private:
     enum CaptureState { CaptureOff, CaptureStarting, CaptureActive, CaptureUnavailable, CaptureUnsupported, CaptureStopping, CaptureMuted };
     int m_CameraState = CaptureOff, m_MicrophoneState = CaptureOff;
     bool m_CameraEnabled = false, m_MicrophoneEnabled = false;
-    Uint32 m_CaptureChipUntil = 0;
+    Uint32 m_CaptureChipUntil = 0, m_CaptureChipShownAt = 0;
+    SDL_TimerID m_CaptureChipTimer = 0;
+    uintptr_t m_CaptureChipGeneration = 0;
+    bool m_ChipReducedMotion = false;
+    int m_PresentationDelayMs = 0;
 
     int m_ActiveVideoFormat;
     int m_ActiveVideoWidth;

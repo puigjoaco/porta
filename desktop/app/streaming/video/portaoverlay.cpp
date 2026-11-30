@@ -1,6 +1,8 @@
 #include "portaoverlay.h"
 
 #include <QFont>
+#include <QEasingCurve>
+#include <QObject>
 #include <QFontMetricsF>
 #include <QPainter>
 #include <QPainterPath>
@@ -9,11 +11,11 @@
 
 namespace {
 // Fixed dark colors: the content behind the overlays is arbitrary.
-const QColor kPanel(0x12, 0x10, 0x19, int(0.92 * 255));
-const QColor kText(0xEC, 0xE7, 0xEF);
+const QColor kPanel(0x0E, 0x0E, 0x0F, 230);
+const QColor kText(0xF3, 0xF2, 0xEF);
 const QColor kTextVariant(0xA5, 0x9D, 0xAE);
 const QColor kAccent(0xFF, 0xB2, 0x7A);
-const QColor kWarning(0xF2, 0xB3, 0x3D);
+const QColor kWarning(0xFF, 0xC2, 0x1A);
 
 QFont interFont(qreal pixelSize, int weight)
 {
@@ -143,12 +145,12 @@ QImage PortaOverlay::renderSlowConnectionChip(int pixelWidth, qreal scale, const
     }
 
     const qreal s = scale;
-    const QFont font = interFont(14 * s, 500);
+    const QFont font = interFont(13 * s, 500);
     const QFontMetricsF metrics(font);
     const qreal height = 36 * s;
     const qreal dot = 8 * s;
     const qreal width = 14 * s + dot + 8 * s + metrics.horizontalAdvance(text) + 16 * s;
-    const qreal topGap = 16 * s;
+    const qreal topGap = 14 * s;
     const qreal shadowRoom = 24 * s;
     const int imageHeight = qCeil(topGap + height + shadowRoom);
 
@@ -163,7 +165,7 @@ QImage PortaOverlay::renderSlowConnectionChip(int pixelWidth, qreal scale, const
     drawShadow(painter, chip, height / 2, 14 * s, 6 * s, 0.3);
     painter.setPen(Qt::NoPen);
     painter.setBrush(kPanel);
-    painter.drawRoundedRect(chip, height / 2, height / 2);
+    painter.drawRoundedRect(chip, 14 * s, 14 * s);
 
     painter.setBrush(kWarning);
     painter.drawEllipse(QRectF(chip.left() + 14 * s, chip.center().y() - dot / 2, dot, dot));
@@ -175,4 +177,95 @@ QImage PortaOverlay::renderSlowConnectionChip(int pixelWidth, qreal scale, const
     painter.end();
 
     return image.convertToFormat(QImage::Format_ARGB32);
+}
+
+PortaOverlay::CaptureAnimationFrame PortaOverlay::captureAnimationFrame(unsigned now, unsigned shownAt,
+        unsigned until, bool muted, bool reducedMotion, bool busy)
+{
+    const auto elapsed=now-shownAt;
+    const auto remaining=qint32(until-now); // SDL's wrapping 32-bit clock.
+    const auto fadeOut=reducedMotion?0:400;
+    if(!muted && (!until || remaining<=-fadeOut)) return {false,0,0,0};
+    static const QEasingCurve ease=[] {
+        QEasingCurve curve(QEasingCurve::BezierSpline);
+        curve.addCubicBezierSegment(QPointF(0.2,0.8),QPointF(0.2,1),QPointF(1,1));
+        return curve;
+    }();
+    const qreal opacity=reducedMotion?1:qMin(ease.valueForProgress(qBound(0.0,elapsed/350.0,1.0)),
+        muted?1.0:1-ease.valueForProgress(qBound(0.0,-remaining/400.0,1.0)));
+    const bool animating=busy || (!reducedMotion && elapsed<350) || (!muted && remaining<=0);
+    return {true,opacity,(now%900)*360.0/900,animating?30u:muted?0u:unsigned(qMax(1,remaining))};
+}
+
+QImage PortaOverlay::renderCaptureChip(int pixelWidth, qreal scale, int microphone, int camera,
+                                       const QString& hostName, bool shortcuts, qreal opacity, qreal spinnerDegrees)
+{
+    if (pixelWidth <= 0) return {};
+    const qreal s=scale;
+    const bool narrow=pixelWidth/s<=720;
+    const QFont regular=interFont((narrow?12.5:13)*s,500), bold=interFont((narrow?12.5:13)*s,620);
+    const QFontMetricsF fm(regular), bm(bold);
+    auto state=[&](int value,bool cam) -> QString {
+        switch(value) {
+        case 1:return QObject::tr("starting…");
+        case 2:case 6:return cam?QObject::tr("on", "camera"):QObject::tr("on", "microphone");
+        case 3:return QObject::tr("unavailable");
+        case 4:return QObject::tr("%1 does not support it").arg(hostName);
+        case 5:return QObject::tr("stopping…");
+        default:return cam?QObject::tr("off", "camera"):QObject::tr("off", "microphone");
+        }
+    };
+    const QString labels[]={QObject::tr("Microphone:"),QObject::tr("Camera:")};
+    const QString states[]={state(microphone,false),state(camera,true)};
+    const int values[]={microphone,camera};
+    const qreal widths[]={22*s+fm.horizontalAdvance(labels[0])+6*s+bm.horizontalAdvance(states[0]),
+                          22*s+fm.horizontalAdvance(labels[1])+6*s+bm.horizontalAdvance(states[1])};
+    const qreal maxContent=qMax(40*s,pixelWidth-52*s);
+    const bool stacked=widths[0]+widths[1]+24*s>maxContent;
+    const bool muted=microphone==6;
+    const QString warning=QObject::tr("Your microphone is muted on this computer");
+    const qreal contentWidth=qMin(maxContent,qMax(stacked?qMax(widths[0],widths[1]):widths[0]+widths[1]+24*s,
+        qMax(muted?22*s+fm.horizontalAdvance(warning):0,shortcuts?(narrow?290:510)*s:0)));
+    const qreal rowHeight=20*s, statusHeight=stacked?rowHeight*2+4*s:rowHeight;
+    const qreal warningHeight=muted?(narrow?54:34)*s:0;
+    const qreal shortcutHeight=shortcuts?(narrow?52:34)*s:0;
+    const QRectF chip((pixelWidth-contentWidth-28*s)/2,14*s,contentWidth+28*s,statusHeight+16*s+warningHeight+shortcutHeight);
+    QImage result(pixelWidth,qCeil(chip.bottom()+34*s),QImage::Format_ARGB32_Premultiplied);result.fill(Qt::transparent);
+    QPainter p(&result);p.setRenderHint(QPainter::Antialiasing);p.setRenderHint(QPainter::TextAntialiasing);
+    p.setOpacity(qBound<qreal>(0,opacity,1));
+    drawShadow(p,chip,14*s,24*s,10*s,0.6);
+    p.setPen(QPen(QColor("#1AFFFFFF"),s));p.setBrush(QColor("#E60E0E0F"));p.drawRoundedRect(chip,14*s,14*s);
+    qreal x=chip.left()+14*s,y=chip.top()+8*s;
+    for(int i=0;i<2;i++) {
+        if(i==1) {
+            if(stacked){x=chip.left()+14*s;y+=rowHeight+4*s;}
+            else{p.setBrush(QColor("#59F3F2EF"));p.setPen(Qt::NoPen);p.drawEllipse(QPointF(x+12*s,y+10*s),1.5*s,1.5*s);x+=24*s;}
+        }
+        const int v=values[i];
+        const QColor tint=v==3?QColor("#FFC21A"):v==0||v==4?QColor("#73F3F2EF"):QColor("#FF7A45");
+        if(v==1||v==5){p.setBrush(Qt::NoBrush);p.setPen(QPen(QColor("#2EFFFFFF"),1.8*s));p.drawEllipse(QRectF(x+1*s,y+3*s,13*s,13*s));p.setPen(QPen(tint,1.8*s));p.drawArc(QRectF(x+1*s,y+3*s,13*s,13*s),qRound((30-spinnerDegrees)*16),260*16);}
+        else p.drawImage(QRectF(x,y+2*s,16*s,16*s),tintedIcon(QStringLiteral(":/res/porta/v3/icons/")+(i?"cam":"mic")+((v==0||v==4)?"off.svg":".svg"),qCeil(16*s),tint));
+        x+=22*s;p.setFont(regular);p.setPen(QColor("#F3F2EF"));p.drawText(QRectF(x,y,contentWidth,rowHeight),Qt::AlignLeft|Qt::AlignVCenter,labels[i]);x+=fm.horizontalAdvance(labels[i])+6*s;
+        p.setFont(bold);p.setPen(v==3?QColor("#FFC21A"):v==0||v==4?QColor("#B8F3F2EF"):QColor("#F3F2EF"));
+        p.drawText(QRectF(x,y,chip.right()-14*s-x,rowHeight),Qt::AlignLeft|Qt::AlignVCenter,bm.elidedText(states[i],Qt::ElideRight,chip.right()-14*s-x));x+=bm.horizontalAdvance(states[i]);
+    }
+    y=chip.top()+8*s+statusHeight;
+    auto divider=[&]{y+=7*s;p.setPen(QPen(QColor("#1AFFFFFF"),s));p.drawLine(QPointF(chip.left()+14*s,y),QPointF(chip.right()-14*s,y));y+=7*s;};
+    if(muted){divider();p.drawImage(QRectF(chip.left()+14*s,y+2*s,16*s,16*s),tintedIcon(":/res/porta/v3/icons/micoff.svg",qCeil(16*s),QColor("#FFC21A")));p.setFont(regular);p.setPen(QColor("#FFC21A"));p.drawText(QRectF(chip.left()+36*s,y,contentWidth-22*s,warningHeight-14*s),Qt::TextWordWrap|Qt::AlignVCenter,warning);y+=warningHeight-14*s;}
+    if(shortcuts){
+        divider();
+        const auto font=interFont(11*s,500);p.setFont(font);const QFontMetricsF metrics(font);
+        qreal cursor=chip.left()+14*s;
+        auto key=[&](const QString& text){
+            const qreal width=metrics.horizontalAdvance(text)+10*s;
+            p.setPen(QPen(QColor("#2EF3F2EF"),s));p.setBrush(QColor("#0DF3F2EF"));
+            p.drawRoundedRect(QRectF(cursor,y,width,20*s),5*s,5*s);
+            p.setPen(QColor("#B8F3F2EF"));p.drawText(QRectF(cursor,y,width,20*s),Qt::AlignCenter,text);cursor+=width+4*s;
+        };
+        auto label=[&](const QString& text){p.setPen(QColor("#8CF3F2EF"));p.drawText(QRectF(cursor,y,contentWidth,20*s),Qt::AlignVCenter|Qt::AlignLeft,text);cursor+=metrics.horizontalAdvance(text)+12*s;};
+        key("Ctrl");key("Alt");key(QObject::tr("Shift"));label("+");
+        if(narrow){cursor=chip.left()+14*s;y+=24*s;}
+        key("B");label(QObject::tr("microphone"));key("W");label(QObject::tr("camera"));key("Q");label(QObject::tr("leave"));
+    }
+    p.end();return result.convertToFormat(QImage::Format_ARGB32);
 }

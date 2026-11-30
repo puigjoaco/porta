@@ -83,6 +83,8 @@ public:
                 else {
                     Q_ASSERT(!m_PredefinedPin.isEmpty());
 
+                    m_Computer = event.computer;
+                    m_TimeoutTimer->start(150000);
                     m_State = StatePairing;
                     m_ComputerManager->pairHost(event.computer, m_PredefinedPin);
                     emit q->pairing(event.computer->name, m_PredefinedPin);
@@ -91,7 +93,8 @@ public:
             break;
         // Occurs when pairing operation completes
         case Event::PairingCompleted:
-            if (m_State == StatePairing) {
+            if (m_State == StatePairing && event.computer == m_Computer) {
+                m_TimeoutTimer->stop();
                 if (event.errorMessage.isEmpty()) {
                     m_State = StateComplete;
                     emit q->success();
@@ -104,6 +107,11 @@ public:
             break;
         // Occurs when computer search timed out
         case Event::Timedout:
+            if(m_State == StatePairing) {
+                m_ComputerManager->cancelPairing(m_Computer->uuid);
+                m_State = StateFailure;
+                emit q->failed(QObject::tr("Pairing timed out. Please try again."));
+            }
             if (m_State == StateSeekComputer) {
                 m_State = StateFailure;
                 emit q->failed(QObject::tr("Failed to connect to %1").arg(m_ComputerName));
@@ -117,7 +125,7 @@ public:
     QString m_PredefinedPin;
     ComputerManager *m_ComputerManager;
     ComputerSeeker *m_ComputerSeeker;
-    NvComputer *m_Computer;
+    NvComputer *m_Computer = nullptr;
     State m_State;
     QTimer *m_TimeoutTimer;
 };

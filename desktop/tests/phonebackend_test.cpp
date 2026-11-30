@@ -8,6 +8,9 @@
 #include <QJsonDocument>
 #include <QSettings>
 #include <QTemporaryDir>
+#include <QElapsedTimer>
+#include <QThread>
+#include <QTimer>
 #include <cassert>
 #include <iostream>
 
@@ -140,5 +143,29 @@ int main(int argc, char** argv)
     assert(manager.adbPath() == sdk);
     assert(manager.rowCount() == 0 && manager.roleNames().value(PhoneManager::SerialRole) == "serial");
     assert(!manager.open("MISSING") && !manager.lastError().isEmpty());
+    executable(sdk, "#!/bin/sh\nif [ \"$1\" = version ]; then /bin/sleep 0.15; echo 'Android Debug Bridge version 1.0.41'; else echo 'FAKE device usb:1 model:Test_Phone'; fi\n");
+    executable(bin + "/porta-hostctl", "#!/bin/sh\n/bin/sleep 0.2\necho '{\"busy\":false}'\n");
+    executable(bin + "/scrcpy", "#!/usr/bin/python3\nimport signal,time\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\ntime.sleep(30)\n");
+    auto waitUntil = [](auto condition, int timeout=6000) {
+        QElapsedTimer timer;timer.start();
+        while(!condition() && timer.elapsed()<timeout){QCoreApplication::processEvents();QThread::msleep(2);}
+        assert(condition());
+    };
+    manager.refresh();waitUntil([&]{return manager.rowCount()==1;});
+    bool opened=false,closed=false;int heartbeats=0;
+    QObject::connect(&manager,&PhoneManager::openFinished,&manager,[&](const QString& serial,bool success){assert(serial=="FAKE");opened=success;});
+    QObject::connect(&manager,&PhoneManager::closeFinished,&manager,[&]{closed=true;});
+    QTimer heartbeat;heartbeat.setInterval(10);QObject::connect(&heartbeat,&QTimer::timeout,&manager,[&]{++heartbeats;});heartbeat.start();
+    QElapsedTimer responsiveness;responsiveness.start();
+    assert(manager.open("FAKE"));assert(responsiveness.elapsed()<100);
+    waitUntil([&]{return opened;});assert(heartbeats>=10);assert(OutgoingRoleLease::active());
+    // Allow the fake process to install its SIGTERM handler, then exercise kill deadline.
+    QElapsedTimer settling;settling.start();waitUntil([&]{return settling.elapsed()>100;});
+    responsiveness.restart();manager.close();assert(responsiveness.elapsed()<100);
+    waitUntil([&]{return closed;});assert(manager.activeSerial().isEmpty());assert(!OutgoingRoleLease::active());
+    opened=false;closed=false;assert(manager.open("FAKE"));manager.close();
+    settling.restart();waitUntil([&]{return settling.elapsed()>700;});
+    assert(!opened&&manager.activeSerial().isEmpty()&&!OutgoingRoleLease::active());
+    heartbeat.stop();
     std::cout << "Phone parsing, path resolution, adb protocol safety, self-filter, arguments and role guard passed\n";
 }

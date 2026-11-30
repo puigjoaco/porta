@@ -1,72 +1,28 @@
 import QtQuick
 import QtQuick.Controls
-
 import PortaTheme 1.0
-
-// Material 3 switch, 52 × 32.
 Switch {
     id: control
-
-    padding: 0
-    spacing: 0
-    topInset: 0
-    bottomInset: 0
-    leftInset: 0
-    rightInset: 0
-    implicitWidth: 52
-    implicitHeight: 32
+    property bool pending: false
+    padding: 0; spacing: 0
+    implicitWidth: 50; implicitHeight: 30
+    opacity: enabled ? 1 : 0.45
     focusPolicy: Qt.StrongFocus
-    hoverEnabled: true
-
-    function activate() {
-        toggle()
-        toggled()
-    }
+    function activate() { if (enabled && !pending) { toggle(); toggled() } }
     Keys.onReturnPressed: activate()
     Keys.onEnterPressed: activate()
-
     indicator: Rectangle {
-        implicitWidth: 52
-        implicitHeight: 32
-        x: 0
-        y: (control.height - height) / 2
-        radius: 16
-        color: control.checked ? Porta.primary : Porta.surfaceContainerHighest
-        border.width: control.checked ? 0 : 2
-        border.color: Porta.outline
-
+        implicitWidth: 50; implicitHeight: 30; radius: 15
+        color: control.checked ? Porta.acc : Porta.dark ? Porta.tile3 : "#D9D9DD"
+        border.width: 1; border.color: Porta.edge2
         Rectangle {
-            readonly property int thumb: control.checked || control.down ? 24 : 16
-            width: thumb
-            height: thumb
-            radius: thumb / 2
-            anchors.verticalCenter: parent.verticalCenter
-            x: control.checked ? parent.width - width - 4 : (control.down ? 4 : 8)
-            color: control.checked ? Porta.primaryContent : Porta.outline
-            Behavior on x { NumberAnimation { duration: Porta.reducedMotion ? 0 : 120; easing.type: Easing.OutCubic } }
-            Behavior on width { NumberAnimation { duration: Porta.reducedMotion ? 0 : 120 } }
-
-            Rectangle {
-                anchors.centerIn: parent
-                width: 40
-                height: 40
-                radius: 20
-                z: -1
-                color: Porta.surfaceText
-                opacity: control.hovered ? 0.08 : 0
-            }
+            width: 24; height: 24; radius: 12; y: 3
+            x: control.pending ? 13 : control.checked ? 23 : 3
+            color: "white"
+            Behavior on x { NumberAnimation { duration: Porta.reducedMotion ? 0 : 300; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.2,0.8,0.2,1,1,1] } }
+            PortaSpinner { visible: control.pending; size: 14; anchors.centerIn: parent; color: "#808080" }
         }
-
-        Rectangle {
-            anchors.fill: parent
-            anchors.margins: -4
-            radius: height / 2
-            color: "transparent"
-            border.width: 2
-            border.color: Porta.primary
-            visible: control.visualFocus
-        }
+        Rectangle { visible: control.visualFocus; anchors.fill: parent; anchors.margins: -4; radius: 19; color: "transparent"; border.width: 2; border.color: Porta.focus }
     }
-
     contentItem: Item {}
 }

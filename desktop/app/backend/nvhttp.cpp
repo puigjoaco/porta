@@ -537,7 +537,7 @@ NvHTTP::openConnection(QUrl baseUrl,
     connect(connectTimer, &QTimer::timeout, reply, [reply, logLevel, url]() {
         if (!reply->isFinished()) {
             if (logLevel >= NvLogLevel::NVLL_ERROR) {
-                qWarning() << "Aborting timed out connection for" << url.toString();
+                qWarning() << "Aborting timed out connection for" << url.toString(QUrl::RemoveQuery);
             }
 
             reply->setProperty("timeout_reason", "connection_timeout");
@@ -549,16 +549,26 @@ NvHTTP::openConnection(QUrl baseUrl,
 #endif
 
     if (logLevel >= NvLogLevel::NVLL_VERBOSE) {
-        qInfo() << "Executing request:" << url.toString();
+        qInfo() << "Executing request:" << url.toString(QUrl::RemoveQuery);
     }
     emit requestStarted(reply);
-    loop.exec(QEventLoop::ExcludeUserInputEvents);
+    // Pairing may wait for human input. Cancellation aborts the actual request,
+    // so abandoning a page cannot leave a thread waiting indefinitely.
+    QTimer cancelTimer;
+    if (m_Cancelled) {
+        connect(&cancelTimer, &QTimer::timeout, reply, [reply, token=m_Cancelled] {
+            if (token->load() && !reply->isFinished()) reply->abort();
+        });
+        cancelTimer.start(50);
+        if (m_Cancelled->load()) reply->abort();
+    }
+    if (!reply->isFinished()) loop.exec(QEventLoop::ExcludeUserInputEvents);
 
     // Abort the request if it timed out
     if (!reply->isFinished())
     {
         if (logLevel >= NvLogLevel::NVLL_ERROR) {
-            qWarning() << "Aborting timed out request for" << url.toString();
+            qWarning() << "Aborting timed out request for" << url.toString(QUrl::RemoveQuery);
         }
         reply->abort();
     }

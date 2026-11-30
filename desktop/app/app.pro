@@ -1,3 +1,4 @@
+!versionAtLeast(QT_VERSION, 6.8.0): error("Porta desktop requires Qt 6.8 or later")
 QT += core quick network quickcontrols2 svg concurrent
 linux: QT += dbus
 CONFIG += c++17
@@ -170,6 +171,7 @@ SOURCES += \
     backend/phonebackend.cpp \
     backend/phonemanager.cpp \
     backend/localroleguard.cpp \
+    backend/hostcontroller.cpp \
     cli/phone.cpp \
     backend/nvaddress.cpp \
     backend/nvapp.cpp \
@@ -216,6 +218,7 @@ HEADERS += \
     backend/phonebackend.h \
     backend/phonemanager.h \
     backend/localroleguard.h \
+    backend/hostcontroller.h \
     cli/phone.h \
     SDL_compat.h \
     backend/nvaddress.h \

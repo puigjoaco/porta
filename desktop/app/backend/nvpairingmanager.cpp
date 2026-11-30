@@ -11,9 +11,10 @@
 
 #define REQUEST_TIMEOUT_MS 5000
 
-NvPairingManager::NvPairingManager(NvComputer* computer) :
-    m_Http(computer)
+NvPairingManager::NvPairingManager(NvComputer* computer, std::shared_ptr<std::atomic_bool> cancelled) :
+    m_Http(computer), m_Cancelled(std::move(cancelled))
 {
+    m_Http.setCancellation(m_Cancelled);
     QByteArray cert = IdentityManager::get()->getCertificate();
     BIO *bio = BIO_new_mem_buf(cert.data(), -1);
     THROW_BAD_ALLOC_IF_NULL(bio);
@@ -39,6 +40,14 @@ NvPairingManager::NvPairingManager(NvComputer* computer) :
 
 NvPairingManager::~NvPairingManager()
 {
+    if (m_Cancelled && m_Cancelled->load() && !m_PairingSalt.isEmpty()) {
+        // Cancel just this attempt. Do not unpair a previously linked client.
+        m_Http.setCancellation({});
+        try {
+            m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "pair",
+                "phrase=cancel&salt=" + m_PairingSalt.toHex(), 1500, NvHTTP::NVLL_NONE);
+        } catch (...) { /* Cleanup is best effort and has a finite deadline. */ }
+    }
     X509_free(m_Cert);
     EVP_PKEY_free(m_PrivateKey);
 }
@@ -256,6 +265,7 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
     }
 
     QByteArray salt = generateRandomBytes(16);
+    m_PairingSalt = salt;
     QByteArray saltedPin = saltPin(salt, pin);
 
     QByteArray aesKey = QCryptographicHash::hash(saltedPin, hashAlgo);
@@ -265,7 +275,7 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
                                                     "pair",
                                                     "devicename=roth&updateState=1&phrase=getservercert&salt=" +
                                                     salt.toHex() + "&clientcert=" + IdentityManager::get()->getCertificate().toHex(),
-                                                    0);
+                                                    120000);
     NvHTTP::verifyResponseStatus(getCert);
     if (NvHTTP::getXmlString(getCert, "paired") != "1")
     {
