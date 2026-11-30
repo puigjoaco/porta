@@ -13,6 +13,7 @@
 #endif
 
 // standard includes
+#include <mutex>
 #include <optional>
 #include <unordered_map>
 
@@ -32,6 +33,11 @@
 #define DEFAULT_APP_IMAGE_PATH SUNSHINE_ASSETS_DIR "/box.png"
 
 namespace proc {
+  /**
+   * @brief Protect the shared process manager, including nested running/terminate calls.
+   * @return Recursive mutex shared by launch, teardown, status and configuration refresh.
+   */
+  std::recursive_mutex &process_mutex();
   /**
    * @brief Boost.Process pipe stream used for child-process I/O.
    */

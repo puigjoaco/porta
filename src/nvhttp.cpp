@@ -32,6 +32,10 @@
 #include "logging.h"
 #include "network.h"
 #include "nvhttp.h"
+#ifdef SUNSHINE_BUILD_PORTA
+  #include "porta_ipc.h"
+#endif
+
 #include "platform/common.h"
 #include "process.h"
 #include "rtsp.h"
@@ -65,6 +69,9 @@ namespace nvhttp {
     return mutex;
   }
 
+  /** @brief Serialize HTTP launch/teardown transactions and local client removal. */
+  std::mutex session_control_mutex;
+
   /**
    * @brief HTTPS server backend that adds Sunshine's client-certificate verification.
    */
@@ -84,6 +91,25 @@ namespace nvhttp {
       context.set_options(boost::asio::ssl::context::no_tlsv1_1);
       context.use_certificate_chain_file(certification_file);
       context.use_private_key_file(private_key_file, boost::asio::ssl::context::pem);
+    }
+
+    /**
+     * @brief Read the certificate from the live connection owning a request.
+     * @param request Request whose remote endpoint identifies the live TLS socket.
+     * @return Canonical peer certificate, or empty when the connection is gone.
+     */
+    std::string peer_certificate(const std::shared_ptr<Request> &request) {
+      const auto endpoint = request->remote_endpoint();
+      SimpleWeb::LockGuard lock(connections->mutex);
+      for (auto *connection : connections->set) {
+        boost::system::error_code error;
+        if (connection->socket->lowest_layer().remote_endpoint(error) != endpoint || error) {
+          continue;
+        }
+        crypto::x509_t certificate {SSL_get_peer_certificate(connection->socket->native_handle())};
+        return certificate ? crypto::pem(certificate) : std::string {};
+      }
+      return {};
     }
 
     std::function<int(SSL *)> verify;  ///< Callback that validates a client's TLS certificate after handshake.
@@ -204,8 +230,6 @@ namespace nvhttp {
   std::atomic<uint32_t> session_id_counter;  ///< Monotonic counter used to allocate GameStream session IDs.
 
   // Set by TLS verify callback, read by launch/resume handler (single-threaded HTTPS server)
-  std::string last_verified_client_cert;  ///< Last client certificate accepted by the TLS verify callback.  // NOSONAR(cpp:S5421): intentionally mutable global
-  std::string last_verified_client_name;  ///< Friendly name of last client certificate accepted by the TLS verify callback. // NOSONAR(cpp:S5421): intentionally mutable global
 
   /**
    * @brief Case-insensitive map used for HTTP headers and query parameters.
@@ -465,13 +489,23 @@ namespace nvhttp {
   }
 
   /**
+   * @brief Check whether a paired client certificate is allowed to connect and retrieve its friendly name.
+   *
+   * @param cert_pem PEM-encoded client certificate to look up.
+   * @return Pair of (bool enabled, string name) where "enabled" is True when the client certificate belongs to an
+             enabled device and "name" is the friendly client name set during pairing.
+   */
+  std::pair<bool, std::string> get_client_status(const std::string_view cert_pem);
+
+  /**
    * @brief Create launch session.
    *
    * @param host_audio Host audio.
    * @param args Arguments forwarded to the callable or parser.
+   * @param client_cert Certificate belonging to this launch request.
    * @return Constructed launch session object.
    */
-  std::shared_ptr<rtsp_stream::launch_session_t> make_launch_session(bool host_audio, const args_t &args) {
+  std::shared_ptr<rtsp_stream::launch_session_t> make_launch_session(bool host_audio, const args_t &args, const std::string &client_cert) {
     auto launch_session = std::make_shared<rtsp_stream::launch_session_t>();
 
     launch_session->id = ++session_id_counter;
@@ -516,8 +550,11 @@ namespace nvhttp {
       launch_session->rtsp_iv_counter = 0;
     }
     launch_session->rtsp_url_scheme = launch_session->rtsp_cipher ? "rtspenc://"s : "rtsp://"s;
-    launch_session->client_cert = last_verified_client_cert;
-    launch_session->client_name = last_verified_client_name;
+    launch_session->client_cert = client_cert;
+    {
+      std::lock_guard lock {client_auth_mutex()};
+      launch_session->client_name = get_client_status(client_cert).second;
+    }
 
     // Generate the unique identifiers for this connection that we will send later during RTSP handshake
     unsigned char raw_payload[8];
@@ -602,6 +639,16 @@ namespace nvhttp {
     const auto now = std::chrono::steady_clock::now();
     expire_pair_sessions_unlocked(now);
     pairing_id.clear();
+
+    // Bound untrusted display metadata, preserving a complete UTF-8 prefix.
+    auto &name = sess.async_insert_pin.device_name;
+    if (name.size() > MAX_PAIRING_CLIENT_NAME_SIZE) {
+      auto end = MAX_PAIRING_CLIENT_NAME_SIZE;
+      while (end && (static_cast<unsigned char>(name[end]) & 0xc0) == 0x80) {
+        --end;
+      }
+      name.resize(end);
+    }
 
     if (map_id_sess.contains(sess.client.uniqueID)) {
       return pair_session_insert_e::ALREADY_EXISTS;
@@ -1067,6 +1114,23 @@ namespace nvhttp {
     auto uniqID {get_arg(args, "uniqueid")};
 
     const auto phrase_it = args.find("phrase");
+    if (phrase_it != std::end(args) && phrase_it->second == "cancel"sv) {
+      std::scoped_lock lock {map_id_sess_mutex()};
+      const auto it = map_id_sess.find(uniqID);
+      // The per-attempt random salt prevents stale cancellation from removing a retry.
+      if (it != map_id_sess.end() && get_arg(args, "salt", "").size() >= 32 &&
+          it->second.async_insert_pin.salt == get_arg(args, "salt", "")) {
+        pt::ptree cancelled;
+        cancelled.put("root.paired", 0);
+        cancelled.put("root.<xmlattr>.status_code", 410);
+        write_pairing_response(it->second, cancelled);
+        complete_pairing(it->second, false);
+        map_id_sess.erase(it);
+      }
+      tree.put("root.paired", 0);
+      tree.put("root.<xmlattr>.status_code", 200);
+      return;
+    }
     if (phrase_it != std::end(args) && phrase_it->second == "getservercert"sv) {
       if (start_pairing_session<T>(response, request, args, tree, uniqID)) {
         fg.disable();
@@ -1319,6 +1383,7 @@ namespace nvhttp {
 
     apps.put("<xmlattr>.status_code", 200);
 
+    std::lock_guard process_lock {proc::process_mutex()};
     for (auto &proc : proc::proc.get_apps()) {
       pt::ptree app;
 
@@ -1331,13 +1396,35 @@ namespace nvhttp {
   }
 
   /**
+   * @brief Revalidate a request's TLS identity before session-control side effects.
+   * @param cert Certificate belonging to this request's connection.
+   * @param tree Response populated with a forbidden result on revocation.
+   * @param field Session result field (gamesession or resume).
+   * @return Whether the exact paired certificate is still enabled.
+   * @note The caller holds session_control_mutex through all launch/resume effects.
+   */
+  bool authorize_session_request(const std::string_view cert, pt::ptree &tree, const char *field) {
+    std::lock_guard lock {client_auth_mutex()};
+    auto certificate = crypto::x509(cert);
+    if (certificate && verify_client_certificate(certificate.get()) == nullptr) {
+      return true;
+    }
+    tree.put(std::string("root.") + field, 0);
+    tree.put("root.<xmlattr>.status_code", 403);
+    tree.put("root.<xmlattr>.status_message", "Client certificate is no longer authorized");
+    return false;
+  }
+
+  /**
    * @brief Launch the requested application for a GameStream session.
    *
    * @param host_audio Host audio.
    * @param response HTTP response object to populate.
    * @param request HTTP request data from the client.
+   * @param client_cert Certificate of the TLS connection submitting this request.
    */
-  void launch(bool &host_audio, resp_https_t response, req_https_t request) {
+  void launch(bool &host_audio, resp_https_t response, req_https_t request, const std::string &client_cert) {
+    std::lock_guard control_lock {session_control_mutex};
     print_req<SunshineHTTPS>(request);
 
     pt::ptree tree;
@@ -1357,6 +1444,10 @@ namespace nvhttp {
         display_device::revert_configuration();
       }
     });
+
+    if (!authorize_session_request(client_cert, tree, "gamesession")) {
+      return;
+    }
 
 #ifdef SUNSHINE_BUILD_PORTA
     if (porta::reject_incoming_session(tree, "gamesession")) {
@@ -1390,7 +1481,7 @@ namespace nvhttp {
     }
 
     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
-    auto launch_session = make_launch_session(host_audio, args);
+    auto launch_session = make_launch_session(host_audio, args, client_cert);
 
     if (rtsp_stream::session_count() == 0) {
       // The display should be restored in case something fails as there are no other sessions.
@@ -1460,8 +1551,10 @@ namespace nvhttp {
    * @param host_audio Host audio.
    * @param response HTTP response object to populate.
    * @param request HTTP request data from the client.
+   * @param client_cert Certificate of the TLS connection submitting this request.
    */
-  void resume(bool &host_audio, resp_https_t response, req_https_t request) {
+  void resume(bool &host_audio, resp_https_t response, req_https_t request, const std::string &client_cert) {
+    std::lock_guard control_lock {session_control_mutex};
     print_req<SunshineHTTPS>(request);
 
     pt::ptree tree;
@@ -1476,6 +1569,10 @@ namespace nvhttp {
       response->write(data.str());
       response->close_connection_after_response = true;
     });
+
+    if (!authorize_session_request(client_cert, tree, "resume")) {
+      return;
+    }
 
 #ifdef SUNSHINE_BUILD_PORTA
     if (porta::reject_incoming_session(tree, "resume")) {
@@ -1511,7 +1608,7 @@ namespace nvhttp {
     if (no_active_sessions && args.find("localAudioPlayMode"s) != std::end(args)) {
       host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     }
-    const auto launch_session = make_launch_session(host_audio, args);
+    const auto launch_session = make_launch_session(host_audio, args, client_cert);
 
     if (no_active_sessions) {
       // We want to prepare display only if there are no active sessions at
@@ -1565,6 +1662,7 @@ namespace nvhttp {
    * @param request HTTP request data from the client.
    */
   void cancel(resp_https_t response, req_https_t request) {
+    std::lock_guard control_lock {session_control_mutex};
     print_req<SunshineHTTPS>(request);
 
     pt::ptree tree;
@@ -1613,15 +1711,6 @@ namespace nvhttp {
     conf_intern.servercert = cert;
   }
 
-  /**
-   * @brief Check whether a paired client certificate is allowed to connect and retrieve its friendly name.
-   *
-   * @param cert_pem PEM-encoded client certificate to look up.
-   * @return Pair of (bool enabled, string name) where "enabled" is True when the client certificate belongs to an
-             enabled device and "name" is the friendly client name set during pairing.
-   */
-  std::pair<bool, std::string> get_client_status(const std::string_view cert_pem);
-
   void start() {
     platf::set_thread_name("nvhttp");
     auto shutdown_event = mail::man->event<bool>(mail::shutdown);
@@ -1639,6 +1728,43 @@ namespace nvhttp {
     auto pkey = file_handler::read_file(config::nvhttp.pkey.c_str());
     auto cert = file_handler::read_file(config::nvhttp.cert.c_str());
     setup(pkey, cert);
+#ifdef SUNSHINE_BUILD_PORTA
+    std::unique_ptr<porta::ipc::server> local_control;
+    try {
+      const auto runtime = std::getenv("XDG_RUNTIME_DIR");
+      if (runtime && *runtime) {
+        local_control = std::make_unique<porta::ipc::server>(runtime, porta::ipc::handlers {[] {
+                                                                                              auto result = nlohmann::json::array();
+                                                                                              for (const auto &pending : get_pending_pairings()) {
+                                                                                                result.push_back({{"id", pending.id}, {"name", pending.name}, {"address", pending.address}});
+                                                                                              }
+                                                                                              return result;
+                                                                                            },
+                                                                                            [] {
+                                                                                              return get_all_clients();
+                                                                                            },
+                                                                                            [](const auto &id, const auto &code, const auto &name) {
+                                                                                              return pin(id, code, name);
+                                                                                            },
+                                                                                            [](const auto &id) {
+                                                                                              return cancel_pairing(id);
+                                                                                            },
+                                                                                            [](const auto &id) {
+                                                                                              return remove_client_and_cleanup(id, [] {
+                                                                                                proc::proc.terminate();
+                                                                                              });
+                                                                                            },
+                                                                                            [] {
+                                                                                              rtsp_stream::terminate_sessions();
+                                                                                            },
+                                                                                            [] {
+                                                                                              expire_pair_sessions(std::chrono::steady_clock::time_point::max());
+                                                                                            }});
+      }
+    } catch (...) {
+      BOOST_LOG(error) << "Private Porta host controls unavailable";
+    }
+#endif
 
     // resume doesn't always get the parameter "localAudioPlayMode"
     // launch will store it in host_audio
@@ -1687,8 +1813,6 @@ namespace nvhttp {
         return verified;
       }
 
-      last_verified_client_cert = pem;
-      last_verified_client_name = client_name;
       verified = 1;
 
       return verified;
@@ -1716,11 +1840,11 @@ namespace nvhttp {
     };
     https_server.resource["^/applist$"]["GET"] = applist;
     https_server.resource["^/appasset$"]["GET"] = appasset;
-    https_server.resource["^/launch$"]["GET"] = [&host_audio](auto resp, auto req) {
-      launch(host_audio, resp, req);
+    https_server.resource["^/launch$"]["GET"] = [&host_audio, &https_server](auto resp, auto req) {
+      launch(host_audio, resp, req, https_server.peer_certificate(req));
     };
-    https_server.resource["^/resume$"]["GET"] = [&host_audio](auto resp, auto req) {
-      resume(host_audio, resp, req);
+    https_server.resource["^/resume$"]["GET"] = [&host_audio, &https_server](auto resp, auto req) {
+      resume(host_audio, resp, req, https_server.peer_certificate(req));
     };
     https_server.resource["^/cancel$"]["GET"] = cancel;
     // A hint never stops the app or stream. The fresh launch key binds it to
@@ -1781,6 +1905,9 @@ namespace nvhttp {
 
     ssl.join();
     tcp.join();
+#ifdef SUNSHINE_BUILD_PORTA
+    local_control.reset();  // Cancel PIN waiters while the HTTP response owners still exist.
+#endif
   }
 
   void erase_all_clients() {
@@ -1804,6 +1931,29 @@ namespace nvhttp {
 
     rebuild_client_cert_chain();
     save_state();
+    return removed;
+  }
+
+  bool start_authorized_stream(const std::string_view cert, const std::function<void()> &start) {
+    std::lock_guard lock {client_auth_mutex()};
+    const auto certificate = crypto::x509(cert);
+    if (!certificate || !is_client_enabled(certificate.get())) {
+      return false;
+    }
+    start();
+    return true;
+  }
+
+  bool remove_client_and_cleanup(const std::string_view uuid, const std::function<void()> &cleanup) {
+    std::lock_guard control_lock {session_control_mutex};
+    const auto cert = get_cert_by_uuid(uuid);
+    const auto removed = unpair_client(uuid);
+    if (removed && !cert.empty()) {
+      rtsp_stream::terminate_sessions_by_cert(cert);
+    }
+    if (removed && get_all_clients().empty()) {
+      cleanup();
+    }
     return removed;
   }
 
@@ -1884,6 +2034,39 @@ namespace nvhttp {
 
       std::lock_guard lock {client_auth_mutex()};
       return verify_client_certificate(certificate.get()) == nullptr;
+    }
+
+    std::shared_ptr<SimpleWeb::ServerBase<SunshineHTTPS>> session_control_server(const std::string &cert_file, const std::string &key_file) {
+      auto server = std::make_shared<https_server_t>(cert_file, key_file);
+      server->config.address = "127.0.0.1";
+      server->config.port = 0;
+      server->config.timeout_request = 5;
+      server->config.timeout_content = 5;
+      server->verify = [](SSL *ssl) {
+        crypto::x509_t certificate {SSL_get_peer_certificate(ssl)};
+        std::lock_guard lock {client_auth_mutex()};
+        return certificate && verify_client_certificate(certificate.get()) == nullptr;
+      };
+      server->on_verify_failed = [](auto response, auto) {
+        response->write("denied");
+      };
+      auto host_audio = std::make_shared<bool>(false);
+      // The probe retains audio storage for the handlers without retaining the server.
+      server->resource["^/probe$"]["GET"] = [host_audio](auto response, auto) {
+        response->write("authenticated");
+      };
+      server->resource["^/launch$"]["GET"] = [host_audio, endpoint = server.get()](auto response, auto request) {
+        launch(*host_audio, response, request, endpoint->peer_certificate(request));
+      };
+      server->resource["^/resume$"]["GET"] = [host_audio, endpoint = server.get()](auto response, auto request) {
+        resume(*host_audio, response, request, endpoint->peer_certificate(request));
+      };
+      return server;
+    }
+
+    bool authorize_session_request(const std::string_view cert, pt::ptree &tree, const char *field) {
+      std::lock_guard control_lock {session_control_mutex};
+      return nvhttp::authorize_session_request(cert, tree, field);
     }
 
     bool complete_pairing(const std::string_view pairing_id, const bool success) {

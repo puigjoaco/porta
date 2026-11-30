@@ -10,7 +10,9 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <future>
 #include <mutex>
 #include <sstream>
@@ -19,11 +21,18 @@
 
 // lib includes
 #include <Simple-Web-Server/client_http.hpp>
+#include <Simple-Web-Server/client_https.hpp>
 #include <Simple-Web-Server/server_http.hpp>
 
 // local includes
 #include <src/config.h>
 #include <src/nvhttp.h>
+#include <src/process.h>
+#include <src/rtsp.h>
+#ifdef SUNSHINE_BUILD_PORTA
+  #include <src/porta_ipc.h>
+  #include <unistd.h>
+#endif
 
 using namespace nvhttp;
 
@@ -640,6 +649,38 @@ TEST_F(PairingSessionRegistryTest, PinApprovalTargetsExplicitPairingId) {
   EXPECT_EQ(pending.front().address, "192.0.2.20");
 }
 
+#ifdef SUNSHINE_BUILD_PORTA
+TEST_F(PairingSessionRegistryTest, LocalIpcApprovalUsesExistingPinStateMachine) {
+  std::string selected, competing;
+  ASSERT_EQ(insert_pair_session(pending_session("local", "Laptop", "192.0.2.1"), selected), pair_session_insert_e::ADDED);
+  ASSERT_EQ(insert_pair_session(pending_session("other", "Laptop", "192.0.2.2"), competing), pair_session_insert_e::ADDED);
+  porta::ipc::dispatcher local({[] {
+                                  return nlohmann::json::array();
+                                },
+                                [] {
+                                  return nlohmann::json::array();
+                                },
+                                [](const auto &id, const auto &code, const auto &name) {
+                                  return pin(id, code, name);
+                                },
+                                [](const auto &id) {
+                                  return cancel_pairing(id);
+                                },
+                                [](const auto &) {
+                                  return false;
+                                },
+                                [] {
+                                }});
+  // Fake registry state has no parked HTTP response. Existing pin() consumes
+  // only the selected request and reports that the handshake did not finish.
+  const auto result = local.request(getuid(), nlohmann::json({{"action", "pairing.approve"}, {"id", selected}, {"pin", "1234"}, {"name", "Laptop"}}).dump());
+  EXPECT_FALSE(result["ok"]);
+  const auto pending = get_pending_pairings();
+  ASSERT_EQ(pending.size(), 1);
+  EXPECT_EQ(pending.front().id, competing);
+}
+#endif
+
 TEST_F(PairingSessionRegistryTest, InvalidApprovalCannotConsumePendingSession) {
   std::string pairing_id;
   ASSERT_EQ(
@@ -784,6 +825,209 @@ TEST_F(PairingSessionRegistryTest, ConcurrentInsertionAndCancellationLeaveConsis
 
   EXPECT_EQ(successful_cancellations, session_count);
   EXPECT_TRUE(get_pending_pairings().empty());
+}
+
+TEST_F(PairingSessionRegistryTest, UntrustedNamesFitTheIpcResponseBudget) {
+  const std::string huge_name(100000, '\x01');
+  for (std::size_t i = 0; i < MAX_PENDING_PAIRING_SESSIONS; ++i) {
+    std::string id;
+    ASSERT_EQ(insert_pair_session(pending_session(std::to_string(i), huge_name, "2001:db8::1"), id), pair_session_insert_e::ADDED);
+  }
+  nlohmann::json response = nlohmann::json::array();
+  for (const auto &entry : get_pending_pairings()) {
+    EXPECT_LE(entry.name.size(), MAX_PAIRING_CLIENT_NAME_SIZE);
+    response.push_back({{"id", entry.id}, {"name", entry.name}, {"address", entry.address}});
+  }
+  EXPECT_LT(response.dump().size() + 1024, 65536);
+  expire_pair_sessions(std::chrono::steady_clock::time_point::max());
+  std::string id;
+  ASSERT_EQ(insert_pair_session(pending_session("unicode", std::string(127, 'a') + "é", "127.0.0.1"), id), pair_session_insert_e::ADDED);
+  EXPECT_EQ(get_pending_pairings()[0].name, std::string(127, 'a'));
+}
+
+TEST_F(PairingHttpHandlerTest, ClientCancellationAllowsRetryAndCannotCancelANewerAttempt) {
+  auto session = pending_session("cancel-retry", "Client", "127.0.0.1");
+  session.async_insert_pin.salt = std::string(32, 'a');
+  std::string id;
+  ASSERT_EQ(insert_pair_session(std::move(session), id), pair_session_insert_e::ADDED);
+  EXPECT_NE(request("/pair?uniqueid=cancel-retry&phrase=cancel&salt=" + std::string(32, 'a')).find("status_code=\"200\""), std::string::npos);
+  EXPECT_TRUE(get_pending_pairings().empty());
+  auto retry = pending_session("cancel-retry", "Client", "127.0.0.1");
+  retry.async_insert_pin.salt = std::string(32, 'b');
+  ASSERT_EQ(insert_pair_session(std::move(retry), id), pair_session_insert_e::ADDED);
+  request("/pair?uniqueid=cancel-retry&phrase=cancel&salt=" + std::string(32, 'a'));
+  ASSERT_EQ(get_pending_pairings().size(), 1);
+  request("/pair?uniqueid=cancel-retry&phrase=cancel&salt=" + std::string(32, 'b'));
+  EXPECT_TRUE(get_pending_pairings().empty());
+}
+
+/** @brief Isolate revocation persistence in a private temporary directory. */
+class LocalClientRevocation: public BaseTest {
+protected:
+  /** @brief Redirect state before any removal can persist it. */
+  void SetUp() override {
+    BaseTest::SetUp();
+    original_state = config::nvhttp.file_state;
+    original_fresh = config::sunshine.flags[config::flag::FRESH_STATE];
+    const auto directory = std::filesystem::temp_directory_path() / std::format("porta-revocation-{}", std::chrono::steady_clock::now().time_since_epoch().count());
+    ASSERT_TRUE(std::filesystem::create_directory(directory));
+    state_directory = directory;
+    config::nvhttp.file_state = (state_directory / "state.json").string();
+    config::sunshine.flags[config::flag::FRESH_STATE] = true;
+    nvhttp::test_support::reset_client_state();
+  }
+
+  /** @brief Restore configuration and remove only fixture-owned state. */
+  void TearDown() override {
+    nvhttp::test_support::reset_client_state();
+    config::nvhttp.file_state = original_state;
+    config::sunshine.flags[config::flag::FRESH_STATE] = original_fresh;
+    if (!state_directory.empty()) {
+      std::filesystem::remove_all(state_directory);
+    }
+    BaseTest::TearDown();
+  }
+
+  std::filesystem::path state_directory;  ///< Private fixture-owned directory.
+
+private:
+  std::string original_state;  ///< Caller state path restored after each test.
+  bool original_fresh;  ///< Caller fresh-state flag.
+};
+
+TEST_F(LocalClientRevocation, AuthenticatedConnectionCannotLaunchOrResumeAfterRemoval) {
+  const auto id = nvhttp::test_support::add_client("Selected", PUBLIC_CERT, true);
+  const auto other = crypto::gen_creds("Still paired", 2048).x509;
+  ASSERT_FALSE(nvhttp::test_support::add_client("Remaining", other, true).empty());
+  ASSERT_TRUE(nvhttp::test_support::authorize_client_certificate(PUBLIC_CERT));
+  ASSERT_TRUE(remove_client_and_cleanup(id, [] {
+    ADD_FAILURE() << "Remaining client still linked";
+  }));
+  for (const auto field : {"gamesession", "resume"}) {
+    boost::property_tree::ptree tree;
+    EXPECT_FALSE(nvhttp::test_support::authorize_session_request(PUBLIC_CERT, tree, field));
+    EXPECT_EQ(tree.get<int>("root.<xmlattr>.status_code"), 403);
+    EXPECT_EQ(tree.get<int>(std::string("root.") + field), 0);
+    EXPECT_TRUE(nvhttp::test_support::authorize_session_request(other, tree, field));
+  }
+}
+
+TEST_F(LocalClientRevocation, LiveAuthenticatedTlsConnectionsCannotLaunchOrResumeAfterRemoval) {
+  const auto selected = nvhttp::test_support::add_client("Selected", PUBLIC_CERT, true);
+  const auto remaining = crypto::gen_creds("Remaining TLS client", 2048);
+  ASSERT_FALSE(nvhttp::test_support::add_client("Remaining", remaining.x509, true).empty());
+  const auto cert = (state_directory / "test-cert.pem").string();
+  const auto key = (state_directory / "test-key.pem").string();
+  const auto other_cert = (state_directory / "other-cert.pem").string();
+  const auto other_key = (state_directory / "other-key.pem").string();
+  std::ofstream(cert) << PUBLIC_CERT;
+  std::ofstream(key) << PRIVATE_KEY;
+  std::ofstream(other_cert) << remaining.x509;
+  std::ofstream(other_key) << remaining.pkey;
+  auto server = nvhttp::test_support::session_control_server(cert, key);
+  std::atomic<unsigned short> port {0};
+  std::jthread thread([&] {
+    server->start([&](unsigned short assigned) {
+      port = assigned;
+    });
+  });
+  auto stop = util::fail_guard([&] {
+    server->stop();
+    thread.join();
+  });
+  for (int i = 0; i < 100 && !port; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  ASSERT_NE(port, 0);
+  const auto address = std::format("127.0.0.1:{}", port.load());
+  SimpleWeb::Client<SimpleWeb::HTTPS> launch_client(address, false, cert, key);
+  SimpleWeb::Client<SimpleWeb::HTTPS> resume_client(address, false, cert, key);
+  SimpleWeb::Client<SimpleWeb::HTTPS> other_client(address, false, other_cert, other_key);
+  for (auto *client : {&launch_client, &resume_client, &other_client}) {
+    client->config.timeout = 3;
+    ASSERT_EQ(client->request("GET", "/probe")->content.string(), "authenticated");
+  }
+  ASSERT_TRUE(remove_client_and_cleanup(selected, [] {
+    ADD_FAILURE() << "Remaining client still linked";
+  }));
+  // These requests reuse connections authenticated before removal. A different
+  // still-paired client's handshake was most recent and cannot authorize them.
+  for (const auto &[client, path] : {std::pair {&launch_client, "/launch"}, std::pair {&resume_client, "/resume"}}) {
+    const auto xml = client->request("GET", path)->content.string();
+    // The production server closes each control response and performs TLS
+    // shutdown. Close the client too before asking its single I/O thread to
+    // service the next already-authenticated connection.
+    client->stop();
+    EXPECT_NE(xml.find("status_code=\"403\""), std::string::npos);
+    EXPECT_NE(xml.find("no longer authorized"), std::string::npos);
+  }
+}
+
+TEST_F(LocalClientRevocation, PendingAndRetainedLaunchesAreRevokedAndStartupIsSerialized) {
+  const auto id = nvhttp::test_support::add_client("Selected", PUBLIC_CERT, true);
+  ASSERT_FALSE(nvhttp::test_support::add_client("Remaining", crypto::gen_creds("Remaining test client", 2048).x509, true).empty());
+  auto pending = std::make_shared<rtsp_stream::launch_session_t>();
+  pending->id = 991;
+  pending->client_cert = get_cert_by_uuid(id);
+  rtsp_stream::launch_session_raise(pending);
+  rtsp_stream::launch_session_clear(pending->id);  // An RTSP socket can still retain this object.
+  auto next = std::make_shared<rtsp_stream::launch_session_t>();
+  next->id = 992;
+  next->client_cert = pending->client_cert;
+  rtsp_stream::launch_session_raise(next);
+  std::promise<void> entered, release;
+  auto ready = release.get_future();
+  auto startup = std::async(std::launch::async, [&] {
+    return start_authorized_stream(PUBLIC_CERT, [&] {
+      entered.set_value();
+      ready.wait();
+    });
+  });
+  EXPECT_EQ(entered.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+  auto removal = std::async(std::launch::async, [&] {
+    return remove_client_and_cleanup(id, [] {
+      ADD_FAILURE() << "Another client is still linked";
+    });
+  });
+  EXPECT_EQ(removal.wait_for(std::chrono::milliseconds(30)), std::future_status::timeout);
+  release.set_value();
+  EXPECT_TRUE(startup.get());
+  EXPECT_TRUE(removal.get());
+  EXPECT_TRUE(pending->revoked);
+  EXPECT_TRUE(next->revoked);
+  EXPECT_FALSE(start_authorized_stream(PUBLIC_CERT, [] {
+    ADD_FAILURE() << "Removed client started";
+  }));
+  EXPECT_EQ(get_all_clients().size(), 1);
+}
+
+TEST_F(LocalClientRevocation, ParallelLastClientRemovalCleansUpExactlyOnce) {
+  const auto first = nvhttp::test_support::add_client("First", PUBLIC_CERT, true);
+  const auto second = nvhttp::test_support::add_client("Second", crypto::gen_creds("Second test client", 2048).x509, true);
+  ASSERT_FALSE(first.empty());
+  ASSERT_FALSE(second.empty());
+  std::atomic_int cleanups {0};
+  auto remove = [&](const auto &id) {
+    return remove_client_and_cleanup(id, [&] {
+      ++cleanups;
+    });
+  };
+  auto one = std::async(std::launch::async, [&] {
+    return remove(first);
+  });
+  auto two = std::async(std::launch::async, [&] {
+    return remove(second);
+  });
+  EXPECT_TRUE(one.get());
+  EXPECT_TRUE(two.get());
+  EXPECT_EQ(cleanups, 1);
+  std::unique_lock lock {proc::process_mutex()};
+  auto status = std::async(std::launch::async, [] {
+    return proc::proc.get_last_run_app_name();
+  });
+  EXPECT_EQ(status.wait_for(std::chrono::milliseconds(30)), std::future_status::timeout);
+  lock.unlock();
+  status.get();
 }
 
 /** @brief Porta identity is additive; the signed compatibility version remains intact. */

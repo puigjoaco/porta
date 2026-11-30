@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import socket
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -902,6 +903,81 @@ class OptimusTest(unittest.TestCase):
             config.write_text("")
             (root / "drm/renderD128/device/boot_vga").write_text("0")
             self.assertEqual(host.optimus_arguments(config, root / "drm", root), [])
+
+
+
+
+
+class LocalControlCliTest(unittest.TestCase):
+    """Local actions use IPC, keep the PIN on stdin and never elevate."""
+
+    def test_response_limit_includes_newline(self):
+        for size in (65536, 65537):
+            with self.subTest(size=size), tempfile.TemporaryDirectory() as directory:
+                runtime = Path(directory)
+                runtime.chmod(0o700)
+                path = runtime / "porta-host.sock"
+                with socket.socket(socket.AF_UNIX) as server:
+                    server.bind(str(path))
+                    path.chmod(0o600)
+                    server.listen(1)
+                    base = b'{"schema_version":1,"ok":true}'
+                    response = base + b' ' * (size - len(base) - 1) + b'\n'
+
+                    def serve():
+                        with server.accept()[0] as peer:
+                            peer.recv(4096)
+                            peer.sendall(response)
+
+                    worker = threading.Thread(target=serve)
+                    worker.start()
+                    try:
+                        with patch.dict(os.environ, {"XDG_RUNTIME_DIR": directory}):
+                            if size == 65536:
+                                self.assertTrue(ctl.local_request({"action": "state"}, timeout=2)["ok"])
+                            else:
+                                with self.assertRaises(ValueError):
+                                    ctl.local_request({"action": "state"}, timeout=2)
+                    finally:
+                        worker.join(2)
+                    self.assertFalse(worker.is_alive())
+
+    def test_approve_reads_stdin_and_uses_only_local_ipc(self):
+        output = io.StringIO()
+        payload = SimpleNamespace(buffer=io.BytesIO(b'{"pin":"1234","name":"Peer"}'))
+        with patch.object(ctl.sys, "stdin", payload), patch.object(ctl, "local_request", return_value={"schema_version": 1, "ok": True}) as ipc, \
+                patch.object(ctl.subprocess, "run") as run, contextlib.redirect_stdout(output):
+            self.assertEqual(ctl.main(["pairing", "approve", "a" * 32, "--json"]), 0)
+        run.assert_not_called()
+        ipc.assert_called_once_with({"action": "pairing.approve", "id": "a" * 32, "pin": "1234", "name": "Peer"})
+        self.assertNotIn("1234", output.getvalue())
+
+    def test_remove_reject_and_end_are_unprivileged(self):
+        for args in (["clients", "remove", "client"], ["pairing", "reject", "b" * 32], ["session", "end"], ["pairing", "list"], ["clients", "list"]):
+            with patch.object(ctl, "local_request", return_value={"schema_version": 1, "ok": True}) as ipc, \
+                    patch.object(ctl.subprocess, "run") as run, contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(ctl.main([*args, "--json"]), 0)
+            run.assert_not_called()
+            self.assertEqual(ipc.call_args.args[0]["action"], ".".join(args[:2]))
+
+    def test_endpoint_refuses_unsafe_runtime_or_socket_without_connecting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(os.environ, {"XDG_RUNTIME_DIR": directory}), patch.object(ctl.socket, "socket") as connection:
+                Path(directory).chmod(0o755)
+                with self.assertRaises(PermissionError): ctl.local_request({"action": "state"})
+                Path(directory).chmod(0o700)
+                path = Path(directory) / "porta-host.sock"
+                path.write_text("keep")
+                with self.assertRaises(PermissionError): ctl.local_request({"action": "state"})
+                connection.assert_not_called()
+                self.assertEqual(path.read_text(), "keep")
+
+    def test_invalid_pairing_payload_errors_do_not_echo_it(self):
+        payload = SimpleNamespace(buffer=io.BytesIO(b'{"pin":"private-invalid'))
+        output = io.StringIO()
+        with patch.object(ctl.sys, "stdin", payload), contextlib.redirect_stderr(output):
+            self.assertEqual(ctl.entry(lambda: ctl.main(["pairing", "approve", "a" * 32, "--json"])), 1)
+        self.assertNotIn("private-invalid", output.getvalue())
 
 
 if __name__ == "__main__":

@@ -10,6 +10,9 @@ import json
 import os
 from pathlib import Path
 import pwd
+import socket
+import stat
+import struct
 import subprocess
 import sys
 
@@ -19,6 +22,7 @@ except ImportError:
     ADMIN_HELPER = "/usr/libexec/porta/porta-host-admin"
 
 ACTION_ID = "org.porta.host.manage"
+LOCAL_CONTROL_RESPONSE_LIMIT = 65536  # Includes the terminating newline; matches porta_ipc.h.
 
 
 def command(args, timeout=10):
@@ -143,12 +147,69 @@ def runtime_main(argv=None, euid=None, execute=command, provision=None):
     return 0
 
 
+def local_request(value, timeout=310):
+    """Authenticate both ends by uid. Never read host credentials or use TCP."""
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+    info = runtime.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise PermissionError("unsafe runtime directory")
+    path = runtime / "porta-host.sock"
+    info = path.lstat()
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
+        raise PermissionError("unsafe host endpoint")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(timeout)
+        connection.connect(str(path))
+        _, uid, _ = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+        if uid != os.getuid():
+            raise PermissionError("unexpected host owner")
+        payload = json.dumps(value).encode() + b"\n"
+        if len(payload) > 4096:
+            raise ValueError("request too large")
+        connection.sendall(payload)
+        data = bytearray()
+        while len(data) <= LOCAL_CONTROL_RESPONSE_LIMIT:
+            chunk = connection.recv(4096)
+            if not chunk:
+                break
+            data.extend(chunk)
+            if b"\n" in chunk:
+                break
+        if not data.endswith(b"\n") or len(data) > LOCAL_CONTROL_RESPONSE_LIMIT:
+            raise ValueError("invalid host response")
+        result = json.loads(data)
+        if not isinstance(result, dict) or result.get("schema_version") != 1 or type(result.get("ok")) is not bool:
+            raise ValueError("invalid host response")
+        return result
+
+
 def main(argv=None):
-    """Public CLI; mutations always go through the annotated pkexec executable."""
+    """Public CLI: service changes use polkit; own-user controls use private IPC."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("status", "enable", "disable"))
+    parser.add_argument("action", choices=("status", "enable", "disable", "pairing", "clients", "session"))
     parser.add_argument("--json", action="store_true", help="emit schema-versioned JSON")
+    parser.add_argument("operation", nargs="?", choices=("list", "approve", "reject", "remove", "end"))
+    parser.add_argument("id", nargs="?")
     args = parser.parse_args(argv)
+    if args.action in ("pairing", "clients", "session"):
+        allowed = {"pairing": ("list", "approve", "reject"), "clients": ("list", "remove"), "session": ("end",)}
+        if args.operation not in allowed[args.action] or bool(args.id) != (args.operation in ("approve", "reject", "remove")):
+            parser.error("invalid local control operation")
+        request = {"action": args.action + "." + args.operation}
+        if args.id:
+            request["id"] = args.id
+        if args.operation == "approve":
+            # PINs must never appear in process arguments or diagnostics.
+            payload = sys.stdin.buffer.read(2049)
+            if len(payload) > 2048:
+                raise ValueError("invalid approval payload")
+            approval = json.loads(payload)
+            request.update(pin=approval["pin"], name=approval["name"])
+        value = local_request(request)
+        print(json.dumps(value))
+        return 0 if value["ok"] else 1
+    if args.operation or args.id:
+        parser.error("unexpected operation")
     if os.getuid() == 0:
         parser.error("run as the desktop user; enable/disable request admin authentication")
     if args.action != "status":
@@ -159,6 +220,14 @@ def main(argv=None):
                                   "exit_code": result.returncode}))
             return result.returncode
     value = status()
+    value.update(pairings=[], linked_clients=[], local_control=False)
+    if value.get("active", False):
+        try:
+            local = local_request({"action": "state"}, timeout=1)
+            if local["ok"]:
+                value.update(pairings=local["pairings"], linked_clients=local["clients"], local_control=True)
+        except (OSError, ValueError, KeyError):
+            pass
     if args.json:
         print(json.dumps(value))
     else:
@@ -173,6 +242,6 @@ def entry(function):
     """Report a stable machine-readable error without including environment or file contents."""
     try:
         return function()
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         print(json.dumps({"schema_version": 1, "ok": False, "error": type(error).__name__}), file=sys.stderr)
         return 1

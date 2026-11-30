@@ -60,7 +60,7 @@ endif()
 
 if(SUNSHINE_BUILD_PORTA)
     list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_BUILD_PORTA)
-    list(APPEND PLATFORM_TARGET_FILES "${CMAKE_SOURCE_DIR}/src/porta_host.cpp")
+    list(APPEND PLATFORM_TARGET_FILES "${CMAKE_SOURCE_DIR}/src/porta_host.cpp" "${CMAKE_SOURCE_DIR}/src/porta_ipc.cpp")
 endif()
 
 # platform specific compile definitions

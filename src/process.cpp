@@ -41,6 +41,11 @@
 #endif
 
 namespace proc {
+  std::recursive_mutex &process_mutex() {
+    static std::recursive_mutex mutex;
+    return mutex;
+  }
+
   using namespace std::literals;
   namespace pt = boost::property_tree;
 
@@ -150,6 +155,7 @@ namespace proc {
   }
 
   int proc_t::execute(int app_id, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
+    std::lock_guard lock {process_mutex()};
     // Ensure starting from a clean slate
     terminate();
 
@@ -289,6 +295,7 @@ namespace proc {
   }
 
   int proc_t::running() {
+    std::lock_guard lock {process_mutex()};
 #ifndef _WIN32
     // On POSIX OSes, we must periodically wait for our children to avoid
     // them becoming zombies. This must be synchronized carefully with
@@ -324,6 +331,7 @@ namespace proc {
   }
 
   void proc_t::terminate() {
+    std::lock_guard lock {process_mutex()};
     input::terminate_gamepads();
     std::error_code ec;
     placebo = false;
@@ -386,6 +394,7 @@ namespace proc {
   // Returns default image if image configuration is not set.
   // Returns http content-type header compatible image type.
   std::string proc_t::get_app_image(int app_id) {
+    std::lock_guard lock {process_mutex()};
     auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id](const auto app) {
       return app.id == std::to_string(app_id);
     });
@@ -395,6 +404,7 @@ namespace proc {
   }
 
   std::string proc_t::get_last_run_app_name() {
+    std::lock_guard lock {process_mutex()};
     return _app.name;
   }
 
@@ -803,6 +813,7 @@ namespace proc {
    * @brief Refresh cached platform state from the operating system.
    */
   void refresh(const std::string &file_name) {
+    std::lock_guard lock {process_mutex()};
     auto proc_opt = proc::parse(file_name);
 
     if (proc_opt) {
