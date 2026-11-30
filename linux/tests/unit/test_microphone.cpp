@@ -3,6 +3,7 @@
  * @brief Packet validation, replay handling and deterministic jitter/PLC scheduling.
  */
 #include <gtest/gtest.h>
+#include <src/config.h>
 #include <src/microphone.h>
 using namespace std::chrono_literals;
 
@@ -12,6 +13,10 @@ namespace {
     return {true, seq, uint64_t(seq) * 960, audio};
   }
 }  // namespace
+
+TEST(Microphone, RemoteSourceSwitchingIsEnabledByDefaultInAllBuilds) {
+  EXPECT_TRUE(config::audio.microphone_switch_default);
+}
 
 TEST(Microphone, FramingRejectsTruncatedOversizedUnknownAndInconsistentPackets) {
   EXPECT_FALSE(microphone::parse(""));

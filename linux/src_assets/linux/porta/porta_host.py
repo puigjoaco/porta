@@ -40,7 +40,6 @@ virtual_display = enabled
 virtual_display_mode = exclusive
 origin_web_ui_allowed = pc
 system_tray = disabled
-microphone_switch_default = disabled
 """
 
 
@@ -139,6 +138,9 @@ def migrate(home=None):
                 os.fsync(stream.fileno())
             (staging / "host.conf").chmod(0o600)
             output_json(staging / "migration.json", {"version": 1, "result": result})
+            # New/adopted configs already use the current policy. Mark them
+            # before publication so concurrent launches preserve upstream opt-outs.
+            output_json(staging / ".microphone-default-v1.json", {"version": 1})
             sync_tree(staging)
             os.rename(staging, destination)
             fd = os.open(parent, os.O_DIRECTORY)
@@ -150,6 +152,43 @@ def migrate(home=None):
         finally:
             if staging.exists():
                 shutil.rmtree(staging)
+
+
+def migrate_microphone_default(destination):
+    """Remove the old service-enforced seed once, retaining later user choices.
+
+    Only the exact LF-terminated line emitted by the old FRESH_CONFIG is removed.
+    New/adopted configs are already marked, preserving upstream opt-outs.
+    Persist the replacement before publishing a marker; an interrupted upgrade
+    can safely retry. Other settings, comments and user apps are never rewritten.
+    """
+    marker = destination / ".microphone-default-v1.json"
+    config = destination / "host.conf"
+    with (destination.parent / ".host-migration.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if marker.exists() or not config.exists():
+            return
+        original = config.read_bytes()
+        updated = b"".join(line for line in original.splitlines(keepends=True)
+                           if line != b"microphone_switch_default = disabled\n")
+        if updated != original:
+            fd, name = tempfile.mkstemp(prefix=".host.conf-", dir=destination)
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(updated)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(name, config)
+            finally:
+                if os.path.exists(name):
+                    os.unlink(name)
+        fd = os.open(destination, os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+            output_json(marker, {"version": 1})
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 def run(args, env=None, timeout=3):
@@ -439,7 +478,7 @@ class Supervisor:
             print("porta-host: Plasma socket selected; existing stream can recover without host restart", flush=True)
             return
         args = [BINARY, str(self.config), "origin_web_ui_allowed=pc", "system_tray=disabled",
-                "microphone_switch_default=disabled", *optimus_arguments(self.config)]
+                *optimus_arguments(self.config)]
         self.child = self.spawn(args, cwd=self.config.parent, env=env, start_new_session=True)
         print("porta-host: started with " + ("Plasma session" if identity else "no desktop session (waiting for login)"), flush=True)
 
@@ -470,6 +509,7 @@ def main(argv=None):
             env.update({key: value for key, value in saved.items() if key in ENV_KEYS and isinstance(value, str)})
         return 0 if restore_environment(env) else 1
     destination, result = migrate(account.pw_dir)
+    migrate_microphone_default(destination)
     if args.action == "migrate":
         print(json.dumps({"schema_version": 1, "result": result, "config_dir": str(destination)}))
         return 0

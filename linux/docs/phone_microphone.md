@@ -41,12 +41,16 @@ crash. Muting keeps the selected phone source silent until unmute or disconnect.
 An explicit user selection while streaming is respected. No account details or
 source names are written to a state file.
 
-Porta builds default `microphone_switch_default` to `disabled`, and the Porta
-system service enforces that policy. The virtual source has low session priority
-and remains available for explicit selection in recording applications. A local
-Porta client therefore keeps its existing input instead of capturing the remote
-phone source and feeding it back to the peer. Sunshine builds retain the guardian
-behavior described above.
+Both Sunshine and Porta default `microphone_switch_default` to `enabled`. The
+Porta service honors `microphone_switch_default = disabled` in
+`~/.config/porta/host/host.conf` to opt out; applications can still select
+**Sunshine Microphone** explicitly. Hosting and outgoing Porta connections are
+mutually exclusive: the client's LocalRoleGuard blocks outgoing connections
+while hosting, and the host rejects launch/resume while the outgoing lock is held.
+The previous feedback-loop workaround is no longer needed. On the first launch
+after upgrading, Porta removes only the exact old seeded
+`microphone_switch_default = disabled` line and records the migration. Subsequent
+explicit choices are retained.
 
 The Android sender uses `VOICE_RECOGNITION`, requests platform AEC/NS where
 available, and uses MediaCodec Opus at 40 kbps VBR. Recognition was selected
@@ -67,12 +71,16 @@ Focused tests:
 ```sh
 cmake --build cmake-build-kwin --target test_sunshine
 cmake-build-kwin/tests/test_sunshine --gtest_filter='Microphone.*'
-SUNSHINE_TEST_MICROPHONE_INTEGRATION=1 cmake-build-kwin/tests/test_sunshine \
-  --gtest_filter='MicrophoneIntegration.*'
+heavy python3 tests/integration/linux/porta_microphone_isolated.py ARTIFACT_DIR
 ```
 
-The opt-in integration test temporarily changes the desktop default microphone,
+The isolated harness starts private PipeWire/Pulse and D-Bus servers and enables
+`SUNSHINE_TEST_MICROPHONE_INTEGRATION` only inside that environment. It
 feeds synthetic Opus, records the native source with `pw-record`, checks a 733 Hz
 tone (which exposes whole-frame skips), measures packet-to-record latency, and
-checks recording continuity across a receiver reconnect. Run it only in an idle local PipeWire session. It requires
-`pw-record` in PATH and does not record a physical microphone.
+checks recording continuity across a receiver reconnect. It also checks default
+switching and restoration on disconnect and host SIGKILL, explicit user selection,
+and disabled switching. It requires `pw-record`, `pactl`, PipeWire, WirePlumber
+and `dbus-run-session` in PATH and never records a physical microphone or changes
+the real desktop's defaults. Running the C++ integration tests directly with the
+opt-in variable would change the selected session's default input.

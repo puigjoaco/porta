@@ -3,7 +3,9 @@
  * @brief Opt-in native PipeWire sine capture and default-source lifecycle check.
  */
 #include <gtest/gtest.h>
+#include <src/config.h>
 #include <src/microphone.h>
+#include <src/utility.h>
 #ifdef SUNSHINE_BUILD_MICROPHONE
   #include <array>
   #include <atomic>
@@ -22,10 +24,19 @@
   #include <vector>
 extern char **environ;
 
-TEST(MicrophoneIntegration, SyntheticOpusBecomesARecordableSine) {
+/**
+ * @brief Record synthetic audio with either default-source policy in an opt-in session.
+ * @param switch_default Whether the receiver should start the default-source guardian.
+ */
+static void synthetic_opus_becomes_a_recordable_sine(bool switch_default) {
   if (!std::getenv("SUNSHINE_TEST_MICROPHONE_INTEGRATION")) {
     GTEST_SKIP() << "Requires a local PipeWire/Pulse session; temporarily changes the default source";
   }
+  const auto previous_policy = config::audio.microphone_switch_default;
+  auto restore = util::fail_guard([&]() {
+    config::audio.microphone_switch_default = previous_policy;
+  });
+  config::audio.microphone_switch_default = switch_default;
   int error;
   auto encoder = opus_encoder_create(48000, 1, OPUS_APPLICATION_VOIP, &error);
   ASSERT_NE(encoder, nullptr);
@@ -129,5 +140,13 @@ TEST(MicrophoneIntegration, SyntheticOpusBecomesARecordableSine) {
   EXPECT_LT(latency, 130);  // Leaves 20 ms for phone capture on LAN.
   EXPECT_GT(rms, 1000);
   EXPECT_GT(tone_fraction, 0.8);
+}
+
+TEST(MicrophoneIntegration, SyntheticOpusBecomesARecordableSine) {
+  synthetic_opus_becomes_a_recordable_sine(true);
+}
+
+TEST(MicrophoneIntegration, SyntheticOpusWithSwitchingDisabled) {
+  synthetic_opus_becomes_a_recordable_sine(false);
 }
 #endif

@@ -25,10 +25,10 @@
   #include <thread>
   #include <unistd.h>
 
-TEST(PortaDefaults, WebUiTrayAndMicrophoneAreLocalByDefault) {
+TEST(PortaDefaults, WebUiAndTrayAreLocalAndRemoteMicrophoneSwitchesByDefault) {
   EXPECT_EQ(config::nvhttp.origin_web_ui_allowed, "pc");
   EXPECT_FALSE(config::sunshine.system_tray);
-  EXPECT_FALSE(config::audio.microphone_switch_default);
+  EXPECT_TRUE(config::audio.microphone_switch_default);
   EXPECT_EQ(platf::appdata().filename(), "host");
   EXPECT_EQ(platf::appdata().parent_path().filename(), "porta");
 }

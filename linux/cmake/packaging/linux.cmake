@@ -6,14 +6,24 @@ if(KWIN_FOUND)
     install(TARGETS sunshine-kwin-output DESTINATION "${SUNSHINE_ASSETS_DIR}")
 endif()
 
+if(SUNSHINE_BUILD_PORTA)
+    set(LINUX_APPS_JSON "${PORTA_SOURCE_DIR}/apps.json")
+else()
+    set(LINUX_APPS_JSON "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/assets/apps.json")
+endif()
+
+# Select apps.json exactly once. Installing both variants lets timestamp-based
+# install checks retain upstream's file instead of the Porta Desktop-only list.
 install(DIRECTORY "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/assets/"
         DESTINATION "${SUNSHINE_ASSETS_DIR}"
+        PATTERN "apps.json" EXCLUDE
         PATTERN "__pycache__" EXCLUDE
         PATTERN "*.pyc" EXCLUDE)
 
 # copy assets (excluding shaders) to build directory, for running without install
 file(COPY "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/assets/"
         DESTINATION "${CMAKE_BINARY_DIR}/assets"
+        PATTERN "apps.json" EXCLUDE
         PATTERN "shaders" EXCLUDE
         PATTERN "__pycache__" EXCLUDE
         PATTERN "*.pyc" EXCLUDE)
@@ -21,11 +31,8 @@ file(COPY "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/assets/"
 file(CREATE_LINK "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/assets/shaders"
         "${CMAKE_BINARY_DIR}/assets/shaders" COPY_ON_ERROR SYMBOLIC)
 
-if(SUNSHINE_BUILD_PORTA)
-    # A fresh Plasma host offers Desktop without upstream X11 output commands.
-    install(FILES "${PORTA_SOURCE_DIR}/apps.json" DESTINATION "${SUNSHINE_ASSETS_DIR}")
-    configure_file("${PORTA_SOURCE_DIR}/apps.json" "${CMAKE_BINARY_DIR}/assets/apps.json" COPYONLY)
-endif()
+install(FILES "${LINUX_APPS_JSON}" DESTINATION "${SUNSHINE_ASSETS_DIR}")
+configure_file("${LINUX_APPS_JSON}" "${CMAKE_BINARY_DIR}/assets/apps.json" COPYONLY)
 
 if(${SUNSHINE_BUILD_APPIMAGE} OR ${SUNSHINE_BUILD_FLATPAK})
     install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/misc/60-sunshine.rules"

@@ -43,6 +43,12 @@ class MigrationTest(unittest.TestCase):
         """Run the real copying code in the private filesystem fixture."""
         return host.migrate(self.home)
 
+    def old_host(self):
+        """Emulate a host published by a build before the microphone migration."""
+        destination, _ = self.adopt()
+        (destination / ".microphone-default-v1.json").unlink()
+        return destination
+
     def test_preserves_only_owner_execute_permission_on_copied_helpers(self):
         helpers = self.legacy / "helpers"
         helpers.mkdir(mode=0o755)
@@ -138,7 +144,7 @@ class MigrationTest(unittest.TestCase):
         self.assertFalse((self.root / "porta/host").exists())
         self.assertEqual((self.legacy / "sunshine_state.json").read_text(), "fixture original")
 
-    def test_fresh_defaults_are_local_and_do_not_select_a_microphone(self):
+    def test_fresh_defaults_leave_microphone_policy_to_the_host(self):
         self.legacy.rmdir()
         destination, result = self.adopt()
         self.assertEqual(result, "fresh")
@@ -148,7 +154,77 @@ class MigrationTest(unittest.TestCase):
         self.assertIn("capture = kms\n", text)
         self.assertIn("origin_web_ui_allowed = pc", text)
         self.assertIn("system_tray = disabled", text)
-        self.assertIn("microphone_switch_default = disabled", text)
+        self.assertNotIn("microphone_switch_default", text)
+        self.assertFalse((destination / "apps.json").exists())  # Seeded by the host from installed assets.
+
+    def test_microphone_upgrade_removes_only_exact_seed_once(self):
+        destination = self.old_host()
+        config = destination / "host.conf"
+        retained = (b"# microphone_switch_default = disabled\n"
+                    b"microphone_switch_default=disabled\n"
+                    b"microphone_switch_default = disabled # user choice\n"
+                    b"microphone_switch_default = enabled\n"
+                    b"other = keep\r\n")
+        config.write_bytes(b"microphone_switch_default = disabled\n" + retained)
+        host.migrate_microphone_default(destination)
+        self.assertEqual(config.read_bytes(), retained)
+        self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+        explicit = b"microphone_switch_default = disabled\n" + retained
+        config.write_bytes(explicit)
+        host.migrate_microphone_default(destination)
+        self.assertEqual(config.read_bytes(), explicit)
+
+    def test_microphone_upgrade_marks_even_configs_without_old_seed(self):
+        destination = self.old_host()
+        host.migrate_microphone_default(destination)
+        config = destination / "host.conf"
+        config.write_text("microphone_switch_default = disabled\n")
+        host.migrate_microphone_default(destination)
+        self.assertEqual(config.read_text(), "microphone_switch_default = disabled\n")
+
+    def test_microphone_upgrade_retries_after_interrupted_marker_write(self):
+        destination = self.old_host()
+        config = destination / "host.conf"
+        config.write_text("microphone_switch_default = disabled\nother = keep\n")
+        with patch.object(host, "output_json", side_effect=OSError("fixture interruption")):
+            with self.assertRaises(OSError):
+                host.migrate_microphone_default(destination)
+        self.assertEqual(config.read_text(), "other = keep\n")
+        host.migrate_microphone_default(destination)
+        config.write_text("microphone_switch_default = disabled\n")
+        host.migrate_microphone_default(destination)
+        self.assertEqual(config.read_text(), "microphone_switch_default = disabled\n")
+
+    def test_microphone_upgrade_failed_replace_keeps_config_and_no_marker(self):
+        destination = self.old_host()
+        config = destination / "host.conf"
+        original = b"microphone_switch_default = disabled\n"
+        config.write_bytes(original)
+        with patch.object(host.os, "replace", side_effect=OSError("fixture interruption")):
+            with self.assertRaises(OSError):
+                host.migrate_microphone_default(destination)
+        self.assertEqual(config.read_bytes(), original)
+        self.assertFalse((destination / ".microphone-default-v1.json").exists())
+        self.assertEqual(list(destination.glob(".host.conf-*")), [])
+
+    def test_launcher_runs_upgrade_and_preserves_existing_apps(self):
+        destination = self.old_host()
+        (destination / "host.conf").write_text("microphone_switch_default = disabled\n")
+        apps = destination / "apps.json"
+        apps.write_text('{"apps": [{"name": "My app"}]}')
+        account = SimpleNamespace(pw_uid=os.getuid(), pw_name="fixture", pw_dir=str(self.home))
+        with patch.object(host.pwd, "getpwuid", return_value=account), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(host.main(["migrate"]), 0)
+        self.assertEqual((destination / "host.conf").read_text(), "")
+        self.assertEqual(apps.read_text(), '{"apps": [{"name": "My app"}]}')
+
+    def test_launcher_retains_upstream_opt_out_on_first_adoption(self):
+        (self.legacy / "sunshine.conf").write_text("microphone_switch_default = disabled\n")
+        account = SimpleNamespace(pw_uid=os.getuid(), pw_name="fixture", pw_dir=str(self.home))
+        with patch.object(host.pwd, "getpwuid", return_value=account), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(host.main(["migrate"]), 0)
+            self.assertEqual(host.main(["migrate"]), 0)
+        self.assertEqual((self.root / "porta/host/host.conf").read_text(), "microphone_switch_default = disabled\n")
 
 
 class DetectionTest(unittest.TestCase):
@@ -240,6 +316,9 @@ class DetectionTest(unittest.TestCase):
                                                    "DBUS_SESSION_BUS_ADDRESS": "wrong"})
         self.assertEqual(env["XDG_RUNTIME_DIR"], f"/run/user/{os.getuid()}")
         self.assertNotIn("WAYLAND_DISPLAY", env)
+        self.assertEqual(env["HOME"], self.account.pw_dir)
+        self.assertEqual(env["PULSE_SERVER"], f"unix:/run/user/{os.getuid()}/pulse/native")
+        self.assertEqual(env["PIPEWIRE_REMOTE"], "pipewire-0")
         self.assertEqual(env["PORTA_HOST_STATUS_FILE"], str(Path(self.account.pw_dir) / ".local/state/porta/host/streaming.json"))
 
 
@@ -347,11 +426,13 @@ class SupervisorTest(unittest.TestCase):
             self.supervisor.step()
         self.assertEqual(len(self.children), 1)
 
-    def test_service_enforces_safe_defaults_even_after_migration(self):
+    def test_service_enforces_ui_defaults_but_honors_configured_microphone_policy(self):
+        self.config.write_text("microphone_switch_default = disabled\n")
         self.supervisor.step()
         self.assertIn("origin_web_ui_allowed=pc", self.children[-1].args)
         self.assertIn("system_tray=disabled", self.children[-1].args)
-        self.assertIn("microphone_switch_default=disabled", self.children[-1].args)
+        self.assertFalse(any(arg.startswith("microphone_switch_default=") for arg in self.children[-1].args))
+        self.assertEqual(self.config.read_text(), "microphone_switch_default = disabled\n")
 
     def test_unexpected_exit_is_recovered_before_retry(self):
         self.supervisor.step()
