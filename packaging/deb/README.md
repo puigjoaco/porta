@@ -5,6 +5,8 @@ the `/usr/bin/porta` desktop client, its single launcher, and the optional
 `porta-host` system host. Installation leaves hosting off. `scrcpy (>= 3.3)`
 is recommended for Android control, and `intel-media-va-driver-non-free` for
 HEVC encoding on Intel GPUs (Ubuntu's free Intel driver encodes H.264 only);
+The v4l2loopback module package is recommended for the host's virtual
+"Porta Camera" (created when hosting starts; streaming works without it).
 `adb` is suggested. All remain external distribution packages.
 
 ## Build without installing

@@ -60,11 +60,25 @@ def main():
     assert output('dpkg-deb', '-f', package, 'Architecture').strip() == 'amd64'
     depends = output('dpkg-deb', '-f', package, 'Depends').strip()
     assert not re.search(r'nvidia|cuda|nvenc', depends, re.I), depends
-    assert output('dpkg-deb', '-f', package, 'Recommends').strip() == 'scrcpy (>= 3.3), intel-media-va-driver-non-free'
+    # The camera fails softly without the module, so a kernel flavor without the
+    # generic module package must not block installation.
+    for dependency in ('ffmpeg', 'xdg-desktop-portal', 'xdg-desktop-portal-kde'):
+        assert dependency in depends, (dependency, depends)
+    assert output('dpkg-deb', '-f', package, 'Recommends').strip() == ('scrcpy (>= 3.3), intel-media-va-driver-non-free, '
+                                                                  'linux-modules-v4l2loopback-generic | v4l2loopback-dkms (>= 0.15.3)')
     assert output('dpkg-deb', '-f', package, 'Suggests').strip() == 'adb'
     desktops = list(extracted.glob('usr/share/applications/*.desktop'))
     assert [p.name for p in desktops] == ['app.porta.desktop'], desktops
     assert not (extracted / 'etc').exists()
+    # Camera provisioning belongs to authorized runtime startup, not dpkg or boot.
+    assert not list(extracted.glob('**/modprobe.d/*'))
+    for path in extracted.glob('**/modules-load.d/*'):
+        assert 'v4l2loopback' not in path.read_text(), path
+    for script in ('postinst', 'prerm', 'postrm'):
+        text = (control / script).read_text()
+        assert 'v4l2loopback' not in text and 'rmmod' not in text
+        assert not re.search(r'modprobe\s+(?:-r|--remove)', text)
+        assert not re.search(r'systemctl\s+(?:--\S+\s+)*(?:enable|preset|start|restart)\b', text)
     assert not list(extracted.rglob('*.pyc'))
     manifest = args.build_dir / 'cmake-build-host/install_manifest.txt'
     installed = manifest.read_text().splitlines()
@@ -79,6 +93,7 @@ def main():
                  'usr/share/porta/host/sunshine-kwin-output'):
         assert (extracted / path).stat().st_mode & 0o777 == 0o755, path
     for path in ('usr/libexec/porta/porta_host.py', 'usr/libexec/porta/porta_hostctl.py',
+                 'usr/libexec/porta/porta_camera.py',
                  'usr/libexec/porta/porta_paths.py', 'usr/lib/systemd/system/porta-host@.service',
                  'usr/share/polkit-1/actions/org.porta.host.policy'):
         assert (extracted / path).stat().st_mode & 0o777 == 0o644, path

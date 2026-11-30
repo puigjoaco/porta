@@ -49,6 +49,9 @@ exit 0
         scripts = {}
         for name in ('postinst', 'prerm', 'postrm'):
             original = HERE / 'debian' / name
+            content = original.read_text()
+            assert 'v4l2loopback' not in content and 'rmmod' not in content
+            assert 'modprobe -r' not in content and 'modprobe --remove' not in content
             subprocess.run(['sh', '-n', str(original)], check=True)
             script = original.read_text().replace(
                 'PATH=/usr/sbin:/usr/bin:/sbin:/bin', f'PATH={commands}:/usr/bin:/bin')
@@ -71,6 +74,8 @@ exit 0
             assert lines[0].startswith('setcap <cap_sys_admin,cap_sys_nice+p>'), lines
             assert 'systemctl <daemon-reload>' in lines
             assert not any(word in '\n'.join(lines) for word in ('<start>', '<restart>', '<enable>', '<preset>'))
+            probes = [line for line in lines if line.startswith('modprobe ')]
+            assert probes == ['modprobe <uinput>', 'modprobe <uhid>'], probes
         invoke('postinst', 'configure', expected=7, PORTA_TEST_CAP_FAILURE='7')
         assert invoke('postinst', 'abort-upgrade') == []
         assert invoke('prerm', 'upgrade') == []
