@@ -2,74 +2,151 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="el" sourcelanguage="en_GB">
 <context>
-    <name>AppView</name>
+    <name>AddPcDialog</name>
     <message>
-        <location filename="../gui/AppView.qml" line="143"/>
-        <location filename="../gui/AppView.qml" line="299"/>
-        <source>Resume Game</source>
-        <translation>Συνέχιση παιχνιδιού</translation>
-    </message>
-    <message>
-        <location filename="../gui/AppView.qml" line="169"/>
-        <location filename="../gui/AppView.qml" line="303"/>
-        <source>Quit Game</source>
-        <translation>Έξοδος από το παιχνίδι</translation>
-    </message>
-    <message>
-        <location filename="../gui/AppView.qml" line="299"/>
-        <source>Launch Game</source>
-        <translation>Έναρξη παιχνιδιού</translation>
-    </message>
-    <message>
-        <location filename="../gui/AppView.qml" line="310"/>
-        <source>Direct Launch</source>
-        <translation>Άμεση εκκίνηση</translation>
-    </message>
-    <message>
-        <location filename="../gui/AppView.qml" line="314"/>
-        <source>Launch this app immediately when the host is selected, bypassing the app selection grid.</source>
-        <translation>Εκκινήστε αυτή την εφαρμογή αμέσως μόλις επιλεγεί ο κεντρικός υπολογιστής, παρακάμπτοντας το πλέγμα επιλογής εφαρμογών.</translation>
-    </message>
-    <message>
-        <location filename="../gui/AppView.qml" line="322"/>
-        <source>Hide Game</source>
-        <translation>Απόκρυψη παιχνιδιού</translation>
-    </message>
-    <message>
-        <location filename="../gui/AppView.qml" line="326"/>
-        <source>Hide this game from the app grid. To access hidden games, right-click on the host and choose %1.</source>
-        <translation>Κρύψτε αυτό το παιχνίδι από το πλέγμα εφαρμογών. Για να αποκτήσετε πρόσβαση στα κρυμμένα παιχνίδια, κάντε δεξί κλικ στον κεντρικό υπολογιστή και επιλέξτε %1.</translation>
-    </message>
-    <message>
-        <location filename="../gui/AppView.qml" line="326"/>
-        <source>View All Apps</source>
-        <translation>Προβολή όλων των εφαρμογών</translation>
-    </message>
-    <message>
-        <location filename="../gui/AppView.qml" line="341"/>
-        <source>This computer doesn&apos;t seem to have any applications or some applications are hidden</source>
+        <location filename="../gui/AddPcDialog.qml" line="20"/>
+        <source>Add by name or IP</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="354"/>
-        <source>Are you sure you want to quit %1? Any unsaved progress will be lost.</source>
-        <translation>Είστε βέβαιοι ότι θέλετε να κλείσετε το %1; Τυχόν μη αποθηκευμένη πρόοδος θα χαθεί.</translation>
+        <location filename="../gui/AddPcDialog.qml" line="49"/>
+        <source>Couldn&apos;t find “%1”</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AddPcDialog.qml" line="52"/>
+        <source>Porta isn&apos;t running on %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AddPcDialog.qml" line="55"/>
+        <source>Enter a computer name or IP address</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AddPcDialog.qml" line="58"/>
+        <source>%1 isn&apos;t responding</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AddPcDialog.qml" line="62"/>
+        <source>Blocked ports: %1.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AddPcDialog.qml" line="87"/>
+        <source>Name or IP</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AddPcDialog.qml" line="98"/>
+        <source>Cancel</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AddPcDialog.qml" line="106"/>
+        <source>Searching</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AddPcDialog.qml" line="106"/>
+        <source>Add</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
+    <name>AddRow</name>
+    <message>
+        <location filename="../gui/AddRow.qml" line="74"/>
+        <source>Add by name or IP</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
+    <name>AppView</name>
+    <message>
+        <location filename="../gui/AppView.qml" line="126"/>
+        <location filename="../gui/AppView.qml" line="253"/>
+        <source>In use</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="263"/>
+        <source>More options</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="276"/>
+        <source>No applications to show</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="292"/>
+        <source>Resume</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="292"/>
+        <source>Open</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="296"/>
+        <source>Unhide</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="301"/>
+        <source>Close on %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="311"/>
+        <location filename="../gui/AppView.qml" line="333"/>
+        <source>Close %1 on %2?</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="316"/>
+        <source>Anything unsaved will be lost.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="321"/>
+        <location filename="../gui/AppView.qml" line="343"/>
+        <source>Cancel</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="322"/>
+        <source>Close</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="338"/>
+        <source>To open %1 it has to be closed. Anything unsaved will be lost.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/AppView.qml" line="344"/>
+        <source>Close and connect</source>
+        <translation type="unfinished"></translation>
     </message>
 </context>
 <context>
     <name>CliPair</name>
     <message>
-        <location filename="../gui/CliPair.qml" line="8"/>
+        <location filename="../gui/CliPair.qml" line="10"/>
         <source>Establishing connection to PC...</source>
         <translation>Έναρξη σύνδεσης στον υπολογιστή...</translation>
     </message>
     <message>
-        <location filename="../gui/CliPair.qml" line="12"/>
+        <location filename="../gui/CliPair.qml" line="14"/>
         <source>Pairing... Please enter &apos;%1&apos; on %2.</source>
         <translation>Σύζευξη...Παρακαλώ εισάγετε &apos;%1&apos; στο %2.</translation>
     </message>
     <message>
-        <location filename="../gui/CliPair.qml" line="81"/>
+        <location filename="../gui/CliPair.qml" line="90"/>
         <source>Pairing completed successfully</source>
         <translation>Η σύζευξη ολοκληρώθηκε επιτυχώς</translation>
     </message>
@@ -77,12 +154,12 @@
 <context>
     <name>CliQuitStreamSegue</name>
     <message>
-        <location filename="../gui/CliQuitStreamSegue.qml" line="9"/>
+        <location filename="../gui/CliQuitStreamSegue.qml" line="11"/>
         <source>Establishing connection to PC...</source>
         <translation>Δημιουργείται σύνδεση στον υπολογιστή...</translation>
     </message>
     <message>
-        <location filename="../gui/CliQuitStreamSegue.qml" line="13"/>
+        <location filename="../gui/CliQuitStreamSegue.qml" line="15"/>
         <source>Quitting app...</source>
         <translation>Τερματισμός εφαρμογής...</translation>
     </message>
@@ -90,17 +167,17 @@
 <context>
     <name>CliStartStreamSegue</name>
     <message>
-        <location filename="../gui/CliStartStreamSegue.qml" line="8"/>
+        <location filename="../gui/CliStartStreamSegue.qml" line="10"/>
         <source>Establishing connection to PC...</source>
         <translation>Δημιουργία σύνδεσης με υπολογιστή...</translation>
     </message>
     <message>
-        <location filename="../gui/CliStartStreamSegue.qml" line="12"/>
+        <location filename="../gui/CliStartStreamSegue.qml" line="14"/>
         <source>Loading app list...</source>
         <translation>Φόρτωση λίστας εφαρμογών...</translation>
     </message>
     <message>
-        <location filename="../gui/CliStartStreamSegue.qml" line="78"/>
+        <location filename="../gui/CliStartStreamSegue.qml" line="87"/>
         <source>Are you sure you want to quit %1? Any unsaved progress will be lost.</source>
         <translation>Είστε βέβαιοι ότι θέλετε να κλείσετε το πρόγραμμα %1; Τυχόν μη αποθηκευμένη πρόοδος θα χαθεί.</translation>
     </message>
@@ -108,92 +185,158 @@
 <context>
     <name>ComputerModel</name>
     <message>
-        <location filename="../gui/computermodel.cpp" line="50"/>
+        <location filename="../gui/computermodel.cpp" line="194"/>
+        <source>Compatible host</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/computermodel.cpp" line="202"/>
         <source>Online</source>
         <translation type="unfinished">Σε σύνδεση</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="53"/>
+        <location filename="../gui/computermodel.cpp" line="205"/>
         <source>Offline</source>
         <translation type="unfinished">Εκτός σύνδεσης</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="56"/>
-        <location filename="../gui/computermodel.cpp" line="68"/>
-        <location filename="../gui/computermodel.cpp" line="80"/>
-        <location filename="../gui/computermodel.cpp" line="82"/>
-        <location filename="../gui/computermodel.cpp" line="83"/>
+        <location filename="../gui/computermodel.cpp" line="208"/>
+        <location filename="../gui/computermodel.cpp" line="220"/>
+        <location filename="../gui/computermodel.cpp" line="232"/>
+        <location filename="../gui/computermodel.cpp" line="234"/>
+        <location filename="../gui/computermodel.cpp" line="235"/>
         <source>Unknown</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="62"/>
+        <location filename="../gui/computermodel.cpp" line="214"/>
         <source>Paired</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="65"/>
+        <location filename="../gui/computermodel.cpp" line="217"/>
         <source>Unpaired</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="72"/>
+        <location filename="../gui/computermodel.cpp" line="224"/>
         <source>Name: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="73"/>
+        <location filename="../gui/computermodel.cpp" line="225"/>
         <source>Status: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="74"/>
+        <location filename="../gui/computermodel.cpp" line="226"/>
         <source>Active Address: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="75"/>
+        <location filename="../gui/computermodel.cpp" line="227"/>
         <source>UUID: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="76"/>
+        <location filename="../gui/computermodel.cpp" line="228"/>
         <source>Local Address: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="77"/>
+        <location filename="../gui/computermodel.cpp" line="229"/>
         <source>Remote Address: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="78"/>
+        <location filename="../gui/computermodel.cpp" line="230"/>
         <source>IPv6 Address: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="79"/>
+        <location filename="../gui/computermodel.cpp" line="231"/>
         <source>Manual Address: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="80"/>
+        <location filename="../gui/computermodel.cpp" line="232"/>
         <source>MAC Address: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="81"/>
+        <location filename="../gui/computermodel.cpp" line="233"/>
         <source>Pair State: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="82"/>
+        <location filename="../gui/computermodel.cpp" line="234"/>
         <source>Running Game ID: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="83"/>
+        <location filename="../gui/computermodel.cpp" line="235"/>
         <source>HTTPS Port: %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
+    <name>DesktopSegue</name>
+    <message>
+        <location filename="../gui/DesktopSegue.qml" line="34"/>
+        <source>Connecting</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopSegue.qml" line="37"/>
+        <source>Turn on</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopSegue.qml" line="37"/>
+        <location filename="../gui/DesktopSegue.qml" line="39"/>
+        <source>Retry</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopSegue.qml" line="38"/>
+        <source>View applications</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopSegue.qml" line="41"/>
+        <location filename="../gui/DesktopSegue.qml" line="212"/>
+        <source>Cancel</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopSegue.qml" line="41"/>
+        <source>Back</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopSegue.qml" line="75"/>
+        <source>Applications on %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopSegue.qml" line="190"/>
+        <location filename="../gui/DesktopSegue.qml" line="222"/>
+        <source>Desktop</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopSegue.qml" line="201"/>
+        <source>Close %1 on %2?</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopSegue.qml" line="206"/>
+        <source>To open the desktop it has to be closed. Anything unsaved will be lost.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopSegue.qml" line="213"/>
+        <source>Close and connect</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -206,6 +349,19 @@
     </message>
 </context>
 <context>
+    <name>LicensesDialog</name>
+    <message>
+        <location filename="../gui/LicensesDialog.qml" line="8"/>
+        <source>Licenses</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/LicensesDialog.qml" line="31"/>
+        <source>Close</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
     <name>NvHTTP</name>
     <message>
         <location filename="../backend/nvhttp.cpp" line="381"/>
@@ -214,167 +370,287 @@
     </message>
 </context>
 <context>
-    <name>PcView</name>
+    <name>PairingView</name>
     <message>
-        <location filename="../gui/PcView.qml" line="21"/>
-        <source>Computers</source>
-        <translation>Υπολογιστές</translation>
-    </message>
-    <message>
-        <location filename="../gui/PcView.qml" line="63"/>
-        <source>Unable to connect to the specified PC.</source>
-        <translation>Δεν είναι δυνατή η σύνδεση στον καθορισμένο υπολογιστή.</translation>
-    </message>
-    <message>
-        <location filename="../gui/PcView.qml" line="66"/>
-        <source>This PC&apos;s Internet connection is blocking Moonlight. Streaming over the Internet may not work while connected to this network.</source>
-        <translation>Η σύνδεση αυτού του υπολογιστή στο Διαδίκτυο εμποδίζει το Moonlight. Η ροή μέσω του Internet ενδέχεται να μην λειτουργεί ενώ είστε συνδεδεμένοι σε αυτό το δίκτυο.</translation>
-    </message>
-    <message>
-        <location filename="../gui/PcView.qml" line="69"/>
-        <source>Click the Help button for possible solutions.</source>
-        <translation>Κάντε κλικ στο κουμπί Βοήθεια για πιθανές λύσεις.</translation>
-    </message>
-    <message>
-        <location filename="../gui/PcView.qml" line="100"/>
-        <source>Automatic PC discovery is disabled. Add your PC manually.</source>
-        <translation>Η αυτόματη ανακάλυψη υπολογιστή είναι απενεργοποιημένη. Προσθέστε τον υπολογιστή σας χειροκίνητα.</translation>
-    </message>
-    <message>
-        <location filename="../gui/PcView.qml" line="99"/>
-        <source>Searching for compatible hosts on your local network...</source>
-        <translation>Γίνεται αναζήτηση για συμβατούς οικοδεσπότες στο τοπικό σας δίκτυο...</translation>
-    </message>
-    <message>
-        <location filename="../gui/PcView.qml" line="184"/>
-        <source>Wake PC</source>
-        <translation>Ξύπνημα PC</translation>
-    </message>
-    <message>
-        <location filename="../gui/PcView.qml" line="189"/>
-        <source>Test Network</source>
-        <translation>Δοκιμή δικτύου</translation>
-    </message>
-    <message>
-        <location filename="../gui/PcView.qml" line="197"/>
-        <source>Rename PC</source>
-        <translation>Μετονομασία υπολογιστή</translation>
-    </message>
-    <message>
-        <location filename="../gui/PcView.qml" line="205"/>
-        <source>Delete PC</source>
-        <translation>Διαγραφή υπολογιστή</translation>
-    </message>
-    <message>
-        <location filename="../gui/PcView.qml" line="213"/>
-        <source>View Details</source>
+        <location filename="../gui/PairingView.qml" line="28"/>
+        <source>Pair</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="225"/>
-        <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
-        <translation>Η έκδοση του GeForce Experience στο %1 δεν υποστηρίζεται από αυτήν την έκδοση του Moonlight. Πρέπει να ενημερώσετε το Moonlight για ροή από το %1.</translation>
+        <location filename="../gui/PairingView.qml" line="59"/>
+        <source>The PIN doesn&apos;t match.</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="324"/>
-        <source>This may take a few seconds…</source>
-        <translation>Αυτό μπορεί να διαρκέσει μερικά δευτερόλεπτα…</translation>
+        <location filename="../gui/PairingView.qml" line="60"/>
+        <source>%1 is pairing another device.</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="335"/>
-        <source>This network does not appear to be blocking Moonlight. If you still have trouble connecting, check your PC&apos;s firewall settings.</source>
-        <translation>Αυτό το δίκτυο δεν φαίνεται να εμποδίζει το Moonlight. Αν εξακολουθείτε να αντιμετωπίζετε προβλήματα σύνδεσης, ελέγξτε τις ρυθμίσεις τείχους προστασίας του υπολογιστή σας.</translation>
+        <location filename="../gui/PairingView.qml" line="164"/>
+        <source>Couldn&apos;t pair</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="335"/>
-        <source>If you are trying to stream over the Internet, install the Moonlight Internet Hosting Tool on your gaming PC and run the included Internet Streaming Tester to check your gaming PC&apos;s Internet connection.</source>
-        <translation>Αν προσπαθείτε να κάνετε streaming μέσω του Διαδικτύου, εγκαταστήστε το Moonlight Internet Hosting Tool στον υπολογιστή παιχνιδιών σας και εκτελέστε το συμπεριλαμβανόμενο Internet Streaming Tester για να ελέγξετε τη σύνδεση Internet του υπολογιστή παιχνιδιών σας.</translation>
+        <location filename="../gui/PairingView.qml" line="164"/>
+        <source>Enter this PIN on %1</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="339"/>
-        <source>Your PC&apos;s current network connection seems to be blocking Moonlight. Streaming over the Internet may not work while connected to this network.</source>
-        <translation>Η τρέχουσα σύνδεση δικτύου του υπολογιστή σας φαίνεται να εμποδίζει το Moonlight. Η ροή μέσω του Internet ενδέχεται να μην λειτουργεί ενώ είστε συνδεδεμένοι σε αυτό το δίκτυο.</translation>
+        <location filename="../gui/PairingView.qml" line="178"/>
+        <source>On %1, open the pairing request notification and enter the PIN there.</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="339"/>
-        <source>The following network ports were blocked:</source>
-        <translation>Οι ακόλουθες θύρες δικτύου αποκλείστηκαν:</translation>
+        <location filename="../gui/PairingView.qml" line="239"/>
+        <source>Paired</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="331"/>
-        <source>The network test could not be performed because none of Moonlight&apos;s connection testing servers were reachable from this PC. Check your Internet connection or try again later.</source>
-        <translation>Η δοκιμή δικτύου δεν μπορούσε να πραγματοποιηθεί επειδή κανένας από τους διακομιστές δοκιμής σύνδεσης της Moonlight δεν ήταν προσβάσιμος από αυτόν τον υπολογιστή. Ελέγξτε τη σύνδεσή σας στο Internet ή δοκιμάστε ξανά αργότερα.</translation>
+        <location filename="../gui/PairingView.qml" line="239"/>
+        <source>Waiting</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="170"/>
-        <source>PC Status: %1</source>
-        <translation>Κατάσταση υπολογιστή: %1</translation>
+        <location filename="../gui/PairingView.qml" line="260"/>
+        <source>Retry</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="170"/>
+        <location filename="../gui/PairingView.qml" line="270"/>
+        <source>Cancel</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
+    <name>PcRow</name>
+    <message>
+        <location filename="../gui/PcRow.qml" line="45"/>
+        <source>Refreshing</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcRow.qml" line="46"/>
+        <source>Waking up…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcRow.qml" line="47"/>
+        <source>Offline</source>
+        <translation type="unfinished">Εκτός σύνδεσης</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcRow.qml" line="48"/>
+        <source>Not paired</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcRow.qml" line="71"/>
+        <source>Online</source>
+        <translation type="unfinished">Σε σύνδεση</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcRow.qml" line="73"/>
+        <source>used %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcRow.qml" line="235"/>
+        <source>Connect</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcRow.qml" line="243"/>
+        <source>Pair</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcRow.qml" line="250"/>
+        <source>Turn on %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcRow.qml" line="257"/>
+        <source>More options</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
+    <name>PcView</name>
+    <message>
+        <location filename="../gui/PcView.qml" line="32"/>
+        <source>%1 didn&apos;t respond</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="91"/>
+        <source>Can&apos;t connect to %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="92"/>
+        <source>The server software on %1 is not supported by this version of Porta.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="127"/>
+        <source>Applications on %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="284"/>
+        <source>Pair a computer</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="450"/>
+        <source>No computers yet</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="462"/>
+        <source>Add</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="476"/>
+        <source>Applications</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="481"/>
+        <source>Show hidden applications</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="486"/>
+        <source>Turn on</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="491"/>
+        <source>Pair again</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="491"/>
+        <source>Pair</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="496"/>
+        <location filename="../gui/PcView.qml" line="520"/>
+        <source>Rename</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="500"/>
+        <source>Details</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="509"/>
+        <location filename="../gui/PcView.qml" line="561"/>
+        <source>Remove</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="531"/>
+        <source>Name</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="537"/>
+        <location filename="../gui/PcView.qml" line="560"/>
+        <source>Cancel</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="540"/>
+        <source>Save</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="555"/>
+        <source>Remove %1?</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="587"/>
+        <source>Status</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="588"/>
         <source>Online</source>
         <translation>Σε σύνδεση</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="170"/>
+        <location filename="../gui/PcView.qml" line="589"/>
         <source>Offline</source>
         <translation>Εκτός σύνδεσης</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="175"/>
-        <source>View All Apps</source>
-        <translation>Προβολή όλων των εφαρμογών</translation>
-    </message>
-    <message>
-        <location filename="../gui/PcView.qml" line="297"/>
-        <source>Please enter %1 on your host PC. This dialog will close when pairing is completed.</source>
-        <translation>Παρακαλώ εισάγετε το %1 στον υπολογιστή φιλοξενίας. Το παράθυρο θα κλείσει όταν ολοκληρωθεί η σύζευξη.</translation>
-    </message>
-    <message>
-        <location filename="../gui/PcView.qml" line="298"/>
-        <source>If your host PC is running Sunshine, navigate to the Sunshine web UI to enter the PIN.</source>
-        <translation>Εάν ο υπολογιστής φιλοξενίας χρησιμοποιεί το Sunshine, πλοηγηθείτε στη διαδικτυακή διεπαφή χρήστη του Sunshine για να εισάγετε το PIN.</translation>
-    </message>
-    <message>
-        <location filename="../gui/PcView.qml" line="310"/>
-        <source>Are you sure you want to remove &apos;%1&apos;?</source>
-        <translation>Είστε σίγουρος ότι θέλετε να αφαιρέσετε το &apos;%1&apos; ;</translation>
-    </message>
-    <message>
-        <location filename="../gui/PcView.qml" line="324"/>
-        <source>Moonlight is testing your network connection to determine if any required ports are blocked.</source>
+        <location filename="../gui/PcView.qml" line="590"/>
+        <source>Local address</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="351"/>
-        <source>Enter the new name for this PC:</source>
-        <translation>Εισάγετε το νέο όνομα για αυτόν τον υπολογιστή:</translation>
+        <location filename="../gui/PcView.qml" line="591"/>
+        <source>Remote address</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="593"/>
+        <source>Paired</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="593"/>
+        <source>Yes</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="593"/>
+        <source>No</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="594"/>
+        <source>Server</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="630"/>
+        <location filename="../gui/PcView.qml" line="644"/>
+        <source>Close</source>
+        <translation type="unfinished"></translation>
     </message>
 </context>
 <context>
     <name>PendingPairingTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="604"/>
+        <location filename="../backend/computermanager.cpp" line="632"/>
         <source>The PIN from the PC didn&apos;t match. Please try again.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="608"/>
+        <location filename="../backend/computermanager.cpp" line="637"/>
         <source>You cannot pair while a previous session is still running on the host PC. Quit any running games or reboot the host PC, then try pairing again.</source>
         <translation type="unfinished">Δεν μπορείτε να πραγματοποιήσετε ζεύξη ενώ μια προηγούμενη συνεδρία εξακολουθεί να εκτελείται στον κεντρικό υπολογιστή. Τερματίστε τυχόν παιχνίδια που εκτελούνται ή επανεκκινήστε τον κεντρικό υπολογιστή και, στη συνέχεια, δοκιμάστε ξανά τη ζεύξη.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="611"/>
+        <location filename="../backend/computermanager.cpp" line="640"/>
         <source>Pairing failed. Please try again.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="615"/>
+        <location filename="../backend/computermanager.cpp" line="645"/>
         <source>Another pairing attempt is already in progress.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="625"/>
+        <location filename="../backend/computermanager.cpp" line="657"/>
         <source>GeForce Experience returned error: %1</source>
         <translation type="unfinished">Το GeForce Experience επέστρεψε σφάλμα: %1</translation>
     </message>
@@ -382,9 +658,183 @@
 <context>
     <name>PendingQuitTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="675"/>
+        <location filename="../backend/computermanager.cpp" line="708"/>
         <source>The running game wasn&apos;t started by this PC. You must quit the game on the host PC manually or use the device that originally started the game.</source>
         <translation>Το παιχνίδι που τρέχει δεν ξεκίνησε από αυτόν τον υπολογιστή. Πρέπει να κλείσετε το παιχνίδι στον κεντρικό υπολογιστή με μη αυτόματο τρόπο ή να χρησιμοποιήσετε τη συσκευή που ξεκίνησε αρχικά το παιχνίδι.</translation>
+    </message>
+</context>
+<context>
+    <name>PhoneManager</name>
+    <message>
+        <location filename="../backend/phonemanager.cpp" line="26"/>
+        <source>scrcpy failed: %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../backend/phonemanager.cpp" line="35"/>
+        <source>scrcpy ended with exit code %1. See its log for details.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../backend/phonemanager.cpp" line="120"/>
+        <source>A phone stream is already running.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../backend/phonemanager.cpp" line="123"/>
+        <source>This phone is unavailable. Refresh devices and authorize USB or wireless debugging on the phone.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../backend/phonemanager.cpp" line="126"/>
+        <source>scrcpy is not installed. Install scrcpy 3.3 or later to control Android devices.</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
+    <name>PortaTokens</name>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="72"/>
+        <source>not used yet</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="78"/>
+        <source>Now</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="81"/>
+        <source>%1 min ago</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="85"/>
+        <source>%1 h ago</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="88"/>
+        <source>yesterday</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="90"/>
+        <source>Jan</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="90"/>
+        <source>Feb</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="90"/>
+        <source>Mar</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="90"/>
+        <source>Apr</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="90"/>
+        <source>May</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="90"/>
+        <source>Jun</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="91"/>
+        <source>Jul</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="91"/>
+        <source>Aug</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="91"/>
+        <source>Sep</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="91"/>
+        <source>Oct</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="91"/>
+        <source>Nov</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="91"/>
+        <source>Dec</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="92"/>
+        <source>%1 %2</source>
+        <comment>day month</comment>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="104"/>
+        <source>%1 isn&apos;t responding</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="106"/>
+        <source>Porta isn&apos;t running on %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="108"/>
+        <source>%1 no longer recognizes this device</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="110"/>
+        <location filename="../gui/PortaTokens.qml" line="113"/>
+        <location filename="../gui/PortaTokens.qml" line="120"/>
+        <source>Couldn&apos;t open the connection</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="111"/>
+        <source>Blocked ports: %1.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="114"/>
+        <source>%1 took too long to respond.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="116"/>
+        <source>Connection to %1 was lost</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="118"/>
+        <source>Desktop isn&apos;t available on %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="126"/>
+        <source>Local network</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/PortaTokens.qml" line="128"/>
+        <source>Internet</source>
+        <translation type="unfinished"></translation>
     </message>
 </context>
 <context>
@@ -404,8 +854,8 @@
     <message>
         <location filename="../cli/quitstream.cpp" line="88"/>
         <location filename="../cli/startstream.cpp" line="89"/>
-        <source>Computer %1 has not been paired. Please open Moonlight to pair before streaming.</source>
-        <translation>Ο υπολογιστής %1 δεν έχει συζευχθεί. Ανοίξτε το Moonlight για σύζευξη πριν από τη ροή.</translation>
+        <source>Computer %1 has not been paired. Please open Porta to pair before streaming.</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
         <location filename="../cli/quitstream.cpp" line="102"/>
@@ -419,35 +869,50 @@
         <translation>Απέτυχε η εύρεση της εφαρμογής %1</translation>
     </message>
     <message>
+        <location filename="../backend/localroleguard.cpp" line="60"/>
+        <source>This computer already has an outgoing Porta stream, or its role lock cannot be acquired.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../backend/localroleguard.cpp" line="66"/>
+        <source>This computer is being controlled by another device. End the incoming stream before connecting to another device.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <location filename="../cli/listapps.cpp" line="108"/>
-        <source>Computer %1 has not been paired. Please open Moonlight to pair before retrieving games list.</source>
+        <source>Computer %1 has not been paired. Please open Porta to pair before retrieving games list.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/computermodel.cpp" line="57"/>
+        <source>%1 (Tailscale)</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
 <context>
     <name>QPlatformTheme</name>
     <message>
-        <location filename="../main.cpp" line="867"/>
+        <location filename="../main.cpp" line="914"/>
         <source>&amp;Yes</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="868"/>
+        <location filename="../main.cpp" line="915"/>
         <source>&amp;No</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="869"/>
+        <location filename="../main.cpp" line="916"/>
         <source>OK</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="870"/>
+        <location filename="../main.cpp" line="917"/>
         <source>Help</source>
         <translation type="unfinished">Βοήθεια</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="871"/>
+        <location filename="../main.cpp" line="918"/>
         <source>Cancel</source>
         <translation type="unfinished"></translation>
     </message>
@@ -455,211 +920,292 @@
 <context>
     <name>QuitSegue</name>
     <message>
-        <location filename="../gui/QuitSegue.qml" line="13"/>
-        <source>Quitting %1...</source>
-        <translation>Έξοδος %1...</translation>
+        <location filename="../gui/QuitSegue.qml" line="25"/>
+        <source>Couldn&apos;t close %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/QuitSegue.qml" line="26"/>
+        <source>Closing %1…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/QuitSegue.qml" line="28"/>
+        <source>Back</source>
+        <translation type="unfinished"></translation>
     </message>
 </context>
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="104"/>
+        <location filename="../streaming/session.cpp" line="158"/>
         <source>No video received from host.</source>
         <translation>Δεν ελήφθη βίντεο από τον κεντρικό υπολογιστή.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="105"/>
+        <location filename="../streaming/session.cpp" line="159"/>
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>Ελέγξτε το τείχος προστασίας και τους κανόνες προώθησης θυρών για τη θύρα (τις θύρες): %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="110"/>
+        <location filename="../streaming/session.cpp" line="164"/>
         <source>Your network connection isn&apos;t performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>Η σύνδεσή σας στο δίκτυο δεν αποδίδει καλά. Μειώστε το bitrate ή δοκιμάστε μια ταχύτερη σύνδεση.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="116"/>
+        <location filename="../streaming/session.cpp" line="170"/>
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>Κάτι πήγε στραβά στον κεντρικό υπολογιστή σας κατά την έναρξη της ροής.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="117"/>
+        <location filename="../streaming/session.cpp" line="171"/>
         <source>Make sure you don&apos;t have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>Βεβαιωθείτε ότι δεν έχετε ανοιχτό περιεχόμενο με προστασία DRM στον κεντρικό υπολογιστή σας. Μπορείτε επίσης να δοκιμάσετε να επανεκκινήσετε τον κεντρικό υπολογιστή σας.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="122"/>
+        <location filename="../streaming/session.cpp" line="176"/>
         <source>The host PC reported a fatal video encoding error.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="123"/>
+        <location filename="../streaming/session.cpp" line="177"/>
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC&apos;s display resolution.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="131"/>
+        <location filename="../streaming/session.cpp" line="185"/>
         <source>Connection terminated</source>
         <translation>Η σύνδεση τερματίστηκε</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="132"/>
+        <location filename="../streaming/session.cpp" line="186"/>
         <source>Error code: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="958"/>
-        <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
-        <translation>Η έκδοση του GeForce Experience στο %1 δεν υποστηρίζεται από αυτήν την έκδοση του Moonlight. Πρέπει να ενημερώσετε το Moonlight για ροή από το %1.</translation>
-    </message>
-    <message>
-        <location filename="../streaming/session.cpp" line="963"/>
+        <location filename="../streaming/session.cpp" line="1238"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>Η επιλογή σας για ενεργοποίηση της λειτουργίας ποντικιού απομακρυσμένης επιφάνειας εργασίας ενδέχεται να προκαλέσει προβλήματα στα παιχνίδια.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="967"/>
+        <location filename="../streaming/session.cpp" line="1242"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>Η επιλογή των ρυθμίσεών σας για αναγκαστική αποκωδικοποίηση λογισμικού μπορεί να προκαλέσει κακή απόδοση ροής.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1003"/>
+        <location filename="../streaming/session.cpp" line="1278"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1021"/>
+        <location filename="../streaming/session.cpp" line="1296"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>Χρήση αποκωδικοποίησης λογισμικού λόγω της επιλογής σας να επιβάλλετε HEVC χωρίς υποστήριξη GPU. Αυτό μπορεί να προκαλέσει κακή απόδοση ροής.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="973"/>
+        <location filename="../streaming/session.cpp" line="1248"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="991"/>
+        <location filename="../streaming/session.cpp" line="1266"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1068"/>
+        <location filename="../streaming/session.cpp" line="1343"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1060"/>
+        <location filename="../streaming/session.cpp" line="1335"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1083"/>
+        <location filename="../streaming/session.cpp" line="1358"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1064"/>
+        <location filename="../streaming/session.cpp" line="1339"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1116"/>
+        <location filename="../streaming/session.cpp" line="1391"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1209"/>
+        <location filename="../streaming/session.cpp" line="1462"/>
+        <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Porta help to resolve this.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1484"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1606"/>
+        <location filename="../streaming/session.cpp" line="1927"/>
+        <location filename="../streaming/session.cpp" line="1928"/>
         <source>Host returned error: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1040"/>
+        <location filename="../streaming/session.cpp" line="1315"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>Χρήση αποκωδικοποίησης λογισμικού λόγω της επιλογής σας να επιβάλλετε την έκδοση H.264 χωρίς υποστήριξη από την κάρτα γραφικών. Αυτό μπορεί να προκαλέσει κακή απόδοση ροής.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1050"/>
+        <location filename="../streaming/session.cpp" line="249"/>
+        <source>Slow connection</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="282"/>
+        <source>On</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="283"/>
+        <source>Starting</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="284"/>
+        <source>Unavailable</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="285"/>
+        <source>Host unsupported</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="286"/>
+        <source>Stopping</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="287"/>
+        <source>Off</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="290"/>
+        <source>Your microphone is muted on this computer</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="291"/>
+        <source>Mic: %1 · Camera: %2</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="383"/>
+        <source>Minimize</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="383"/>
+        <source>3 fingers down</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="384"/>
+        <source>Back to %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="384"/>
+        <source>3 fingers up</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="386"/>
+        <source>Disconnect</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1232"/>
+        <source>The version of GeForce Experience on %1 is not supported by this build of Porta. You must update Porta to stream from %1.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1325"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>Ο κεντρικός υπολογιστής σας και ο υπολογιστής-πελάτης δεν υποστηρίζουν τους ίδιους κωδικοποιητές βίντεο. Αυτό μπορεί να προκαλέσει κακή απόδοση ροής.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1053"/>
+        <location filename="../streaming/session.cpp" line="1328"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>Η κάρτα γραφικών του υπολογιστή πελάτη σας δεν υποστηρίζει την αποκωδικοποίηση H.264. Αυτό μπορεί να προκαλέσει κακή απόδοση ροής.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1089"/>
-        <location filename="../streaming/session.cpp" line="1107"/>
+        <location filename="../streaming/session.cpp" line="1364"/>
+        <location filename="../streaming/session.cpp" line="1382"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1101"/>
+        <location filename="../streaming/session.cpp" line="1376"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>Η κάρτα γραφικών αυτού του υπολογιστή δεν υποστηρίζει την αποκωδικοποίηση HEVC Main10 για ροή HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1123"/>
+        <location filename="../streaming/session.cpp" line="1398"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1131"/>
+        <location filename="../streaming/session.cpp" line="1406"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1146"/>
+        <location filename="../streaming/session.cpp" line="1421"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1152"/>
+        <location filename="../streaming/session.cpp" line="1427"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1161"/>
+        <location filename="../streaming/session.cpp" line="1436"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>Για ροή 4K απαιτείται GeForce Experience 3.0 ή νεότερη έκδοση.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1176"/>
+        <location filename="../streaming/session.cpp" line="1451"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>Η επιλεγμένη ρύθμιση ήχου surround δεν υποστηρίζεται από την τρέχουσα συσκευή ήχου.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1182"/>
+        <location filename="../streaming/session.cpp" line="1457"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>Απέτυχε το άνοιγμα συσκευής ήχου. Ο ήχος δεν θα είναι διαθέσιμος κατά τη διάρκεια αυτής της συνεδρίας.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1187"/>
-        <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
-        <translation>Ένα συνδεδεμένο gamepad δεν έχει χαρτογράφηση και δεν μπορεί να χρησιμοποιηθεί. Επισκεφτείτε τη βοήθεια του Moonlight για να το επιλύσετε.</translation>
-    </message>
-    <message>
-        <location filename="../streaming/session.cpp" line="1205"/>
+        <location filename="../streaming/session.cpp" line="1480"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>Η κάρτα γραφικών του κεντρικού υπολογιστή σας δεν υποστηρίζει αναλύσεις βίντεο ροής πάνω από 4K.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1223"/>
+        <location filename="../streaming/session.cpp" line="1498"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>Η επιλογή σας για επιβολή αποκωδικοποίησης υλικού δεν μπορεί να ικανοποιηθεί λόγω έλλειψης υποστήριξης αποκωδικοποίησης υλικού στη κάρτα γραφικών αυτού του υπολογιστή.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1226"/>
+        <location filename="../streaming/session.cpp" line="1501"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>Η επιλογή κωδικοποιητή και η αναγκαστική αποκωδικοποίηση υλικού δεν είναι συμβατές. Η κάρτα γραφικών αυτού του υπολογιστή δεν υποστηρίζει την αποκωδικοποίηση του κωδικοποιητή που έχετε επιλέξει.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2204"/>
+        <location filename="../streaming/session.cpp" line="2651"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>Αδυναμία αρχικοποίησης του αποκωδικοποιητή βίντεο. Ελέγξτε τις ρυθμίσεις ροής και δοκιμάστε ξανά.</translation>
     </message>
@@ -667,661 +1213,430 @@
 <context>
     <name>SettingsView</name>
     <message>
-        <location filename="../gui/SettingsView.qml" line="13"/>
+        <location filename="../gui/SettingsView.qml" line="15"/>
         <source>Settings</source>
         <translation>Ρυθμίσεις</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="116"/>
-        <source>Resolution and FPS</source>
-        <translation>Ανάλυση και FPS</translation>
+        <location filename="../gui/SettingsView.qml" line="105"/>
+        <source>Settings reset</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="124"/>
-        <source>Setting values too high for your PC or network connection may cause lag, stuttering, or errors.</source>
-        <translation>Η ρύθμιση τιμών πολύ υψηλών για τον υπολογιστή σας ή τη σύνδεση δικτύου μπορεί να προκαλέσει καθυστέρηση, stuttering ή σφάλματα.</translation>
+        <location filename="../gui/SettingsView.qml" line="105"/>
+        <source>Undo</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="106"/>
-        <source>Basic Settings</source>
-        <translation>Βασικές ρυθμίσεις</translation>
+        <location filename="../gui/SettingsView.qml" line="126"/>
+        <source>General</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="250"/>
-        <source>720p</source>
-        <translation>720p</translation>
+        <location filename="../gui/SettingsView.qml" line="129"/>
+        <source>When Porta opens</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="256"/>
-        <source>1080p</source>
-        <translation>1080p</translation>
+        <location filename="../gui/SettingsView.qml" line="139"/>
+        <source>Show my computers</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="262"/>
-        <source>1440p</source>
-        <translation>1440 p</translation>
+        <location filename="../gui/SettingsView.qml" line="141"/>
+        <source>Connect to %1</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="154"/>
+        <source>Picture</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="157"/>
+        <source>Resolution</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="163"/>
+        <source>Automatic (%1 × %2)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="197"/>
+        <source>Frames per second</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="202"/>
+        <source>Automatic (%1)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="243"/>
+        <location filename="../gui/SettingsView.qml" line="289"/>
+        <source>Quality</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="257"/>
+        <location filename="../gui/SettingsView.qml" line="258"/>
+        <source>%1 Mbps</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="257"/>
         <location filename="../gui/SettingsView.qml" line="268"/>
-        <source>4K</source>
-        <translation>4K</translation>
+        <source>Automatic</source>
+        <comment>quality</comment>
+        <translation type="unfinished">Αυτόματο</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="356"/>
+        <source>Codec</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="372"/>
+        <source>Sound</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="375"/>
-        <source>Custom resolutions are not officially supported by GeForce Experience, so it will not set your host display resolution. You will need to set it manually while in game.</source>
-        <translation>Οι προσαρμοσμένες αναλύσεις δεν υποστηρίζονται επίσημα από το GeForce Experience, επομένως δεν θα ορίσει την ανάλυση της οθόνης του κεντρικού υπολογιστή σας. Θα πρέπει να το ρυθμίσετε χειροκίνητα ενώ βρίσκεστε στο παιχνίδι.</translation>
+        <source>Play sound on</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="376"/>
-        <source>Resolutions that are not supported by your client or host PC may cause streaming errors.</source>
-        <translation>Οι αναλύσεις που δεν υποστηρίζονται από τον υπολογιστή-πελάτη ή τον κεντρικό υπολογιστή σας ενδέχεται να προκαλέσουν σφάλματα ροής.</translation>
+        <location filename="../gui/SettingsView.qml" line="381"/>
+        <source>This device</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="382"/>
-        <source>Enter a custom resolution:</source>
-        <translation>Εισάγετε μια προσαρμοσμένη ανάλυση:</translation>
+        <source>This device and the remote computer</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="390"/>
+        <location filename="../gui/SettingsView.qml" line="398"/>
+        <source>Microphone</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="391"/>
+        <source>During a stream: Ctrl+Alt+Shift+B</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="403"/>
+        <location filename="../gui/SettingsView.qml" line="411"/>
+        <source>Camera</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="404"/>
+        <source>During a stream: Ctrl+Alt+Shift+W</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="416"/>
+        <location filename="../gui/SettingsView.qml" line="425"/>
+        <source>Camera device</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="430"/>
+        <source>Mouse and keyboard</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="433"/>
+        <source>Mouse</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="438"/>
+        <source>Desktop</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="439"/>
+        <source>Games</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="447"/>
+        <source>System shortcuts</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="448"/>
+        <source>Alt+Tab, Super and similar</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="452"/>
+        <source>In full screen</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="453"/>
+        <source>Always</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="454"/>
+        <source>Never</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="462"/>
+        <location filename="../gui/SettingsView.qml" line="469"/>
+        <source>Three-finger gestures</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="463"/>
+        <source>Down minimizes, up returns</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="486"/>
+        <location filename="../gui/SettingsView.qml" line="524"/>
+        <source>Advanced</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="549"/>
+        <location filename="../gui/SettingsView.qml" line="553"/>
+        <source>Full screen</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="550"/>
+        <location filename="../gui/SettingsView.qml" line="555"/>
+        <source>Window</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="554"/>
+        <source>Borderless window</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="582"/>
+        <source>Decoder</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="586"/>
+        <source>Hardware</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="587"/>
+        <source>Software</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="604"/>
-        <source>%1 FPS</source>
-        <translation>%1 FPS</translation>
+        <location filename="../gui/SettingsView.qml" line="612"/>
+        <source>4:4:4 color</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="672"/>
-        <source>Video bitrate:</source>
-        <translation>Ρυθμός bit βίντεο:</translation>
+        <location filename="../gui/SettingsView.qml" line="617"/>
+        <source>Sound channels</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="680"/>
-        <source>Lower the bitrate on slower connections. Raise the bitrate to increase image quality.</source>
-        <translation>Μειώστε το bitrate σε πιο αργές συνδέσεις. Αυξήστε το bitrate για να αυξήσετε την ποιότητα της εικόνας.</translation>
+        <location filename="../gui/SettingsView.qml" line="630"/>
+        <location filename="../gui/SettingsView.qml" line="634"/>
+        <source>Mute when Porta isn&apos;t active</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="702"/>
-        <source>Video bitrate: %1 Mbps</source>
-        <translation>Ρυθμός bit βίντεο: %1 Mbps</translation>
+        <location filename="../gui/SettingsView.qml" line="639"/>
+        <location filename="../gui/SettingsView.qml" line="644"/>
+        <source>Show statistics</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="732"/>
+        <location filename="../gui/SettingsView.qml" line="640"/>
+        <source>Ctrl+Alt+Shift+S during the session</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="649"/>
+        <location filename="../gui/SettingsView.qml" line="653"/>
+        <source>Warn when the connection is slow</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="658"/>
+        <location filename="../gui/SettingsView.qml" line="662"/>
+        <source>Keep the screen on</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="667"/>
+        <location filename="../gui/SettingsView.qml" line="679"/>
+        <source>Find computers on the network</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="698"/>
+        <source>Restart Porta to apply the change</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="749"/>
+        <source>Restore recommended settings</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="758"/>
+        <source>Licenses</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="768"/>
+        <source>Porta %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="543"/>
         <source>Display mode</source>
         <translation>Λειτουργία προβολής</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="762"/>
-        <source>(Recommended)</source>
-        <translation>(Συνιστάται)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="743"/>
-        <location filename="../gui/SettingsView.qml" line="1218"/>
-        <source>Fullscreen</source>
-        <translation>Πλήρης οθόνη</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="812"/>
-        <source>Fullscreen generally provides the best performance, but borderless windowed may work better with features like macOS Spaces, Alt+Tab, screenshot tools, on-screen overlays, etc.</source>
-        <translation>Η πλήρης οθόνη παρέχει γενικά την καλύτερη απόδοση, αλλά τα παράθυρα χωρίς περίγραμμα μπορεί να λειτουργούν καλύτερα με λειτουργίες όπως macOS Spaces, Alt+Tab, εργαλεία στιγμιότυπου οθόνης, επικαλύψεις στην οθόνη κ.λπ.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="748"/>
-        <source>Borderless windowed</source>
-        <translation>Παράθυρο χωρίς περίγραμμα</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="182"/>
-        <source>Native</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="183"/>
-        <source>Native (Excluding Notch)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="718"/>
-        <source>Use Default (%1 Mbps)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="753"/>
-        <location filename="../gui/SettingsView.qml" line="1210"/>
-        <source>Windowed</source>
-        <translation>Σε Παράθυρο</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="819"/>
-        <source>V-Sync</source>
-        <translation>V-Sync</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="829"/>
-        <source>Disabling V-Sync allows sub-frame rendering latency, but it can display visible tearing</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="836"/>
+        <location filename="../gui/SettingsView.qml" line="573"/>
+        <location filename="../gui/SettingsView.qml" line="577"/>
         <source>Frame pacing</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="846"/>
-        <source>Frame pacing reduces micro-stutter by delaying frames that come in too early</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="856"/>
-        <source>Audio Settings</source>
-        <translation>Ρυθμίσεις ήχου</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="891"/>
+        <location filename="../gui/SettingsView.qml" line="620"/>
         <source>Stereo</source>
         <translation>Στέρεο</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="895"/>
-        <source>5.1 surround sound</source>
-        <translation>Ήχος surround 5.1</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="899"/>
-        <source>7.1 surround sound</source>
-        <translation>Ήχος surround 7.1</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="913"/>
-        <source>Mute host PC speakers while streaming</source>
-        <translation>Σίγαση ηχείων κεντρικού υπολογιστή κατά τη ροή</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="923"/>
-        <source>You must restart any game currently in progress for this setting to take effect</source>
-        <translation>Πρέπει να επανεκκινήσετε οποιοδήποτε παιχνίδι βρίσκεται σε εξέλιξη για να τεθεί σε ισχύ αυτή η ρύθμιση</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="929"/>
-        <source>Mute audio stream when Moonlight is not the active window</source>
-        <translation>Σίγαση ροής ήχου όταν το Moonlight δεν είναι το ενεργό παράθυρο</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="940"/>
-        <source>Mutes Moonlight&apos;s audio when you Alt+Tab out of the stream or click on a different window.</source>
-        <translation>Σιγεί τον ήχο του Moonlight όταν κάνετε Alt+Tab έξω από τη ροή ή κάνετε κλικ σε ένα διαφορετικό παράθυρο.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="989"/>
-        <source>UI Settings</source>
-        <translation>Ρυθμίσεις διεπαφής χρήστη</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="999"/>
+        <location filename="../gui/SettingsView.qml" line="684"/>
         <source>Language</source>
         <translation>Γλώσσα</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1025"/>
+        <location filename="../gui/SettingsView.qml" line="361"/>
+        <location filename="../gui/SettingsView.qml" line="585"/>
+        <location filename="../gui/SettingsView.qml" line="688"/>
         <source>Automatic</source>
         <translation>Αυτόματο</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1160"/>
-        <source>You must restart Moonlight for this change to take effect</source>
-        <translation>Πρέπει να επανεκκινήσετε το Moonlight για να τεθεί σε ισχύ αυτή η αλλαγή</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1177"/>
-        <source>GUI display mode</source>
-        <translation>Λειτουργία εμφάνισης GUI</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1214"/>
-        <source>Maximized</source>
-        <translation>Μεγιστοποιημένο</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1242"/>
-        <source>Show configuration warnings</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1298"/>
-        <source>Input Settings</source>
-        <translation>Ρυθμίσεις εισόδου</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1319"/>
-        <source>This enables seamless mouse control without capturing the client&apos;s mouse cursor. It is ideal for remote desktop usage but will not work in most games.</source>
-        <translation>Αυτό επιτρέπει τον απρόσκοπτο έλεγχο του ποντικιού χωρίς να συλλαμβάνεται ο δρομέας του ποντικιού του υπολογιστή-πελάτη. Είναι ιδανικό για χρήση απομακρυσμένης επιφάνειας εργασίας, αλλά δεν θα λειτουργήσει στα περισσότερα παιχνίδια.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1321"/>
-        <source>NOTE: Due to a bug in GeForce Experience, this option may not work properly if your host PC has multiple monitors.</source>
-        <translation>ΣΗΜΕΙΩΣΗ: Λόγω ενός σφάλματος στο GeForce Experience, αυτή η επιλογή ενδέχεται να μην λειτουργεί σωστά εάν ο κεντρικός υπολογιστής σας διαθέτει πολλαπλές οθόνες.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1621"/>
-        <source>AV1</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1636"/>
-        <source>Enable HDR</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1651"/>
-        <source>The stream will be HDR-capable, but some games may require an HDR monitor on your host PC to enable HDR mode.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1653"/>
-        <source>HDR streaming is not supported on this PC.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1659"/>
-        <source>Enable YUV 4:4:4</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1740"/>
-        <source>Show performance stats while streaming</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1750"/>
-        <source>Display real-time stream performance information while streaming.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1751"/>
-        <source>You can toggle it at any time while streaming using Ctrl+Alt+Shift+S or Select+L1+R1+X.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1752"/>
-        <source>The performance overlay is not supported on Steam Link or Raspberry Pi.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1340"/>
-        <source>NOTE: Certain keyboard shortcuts like Ctrl+Alt+Del on Windows cannot be intercepted by any application, including Moonlight.</source>
-        <translation>ΣΗΜΕΙΩΣΗ: Ορισμένες συντομεύσεις πληκτρολογίου, όπως Ctrl+Alt+Del στα Windows, δεν μπορούν να καταγραφούν από καμία εφαρμογή, συμπεριλαμβανομένου του Moonlight.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1403"/>
-        <source>Use touchscreen as a virtual trackpad</source>
-        <translation>Χρησιμοποιήστε την οθόνη αφής ως εικονικό trackpad</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1420"/>
-        <source>Swap left and right mouse buttons</source>
-        <translation>Εναλλαγή αριστερού και δεξιού κουμπιού ποντικιού</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1432"/>
-        <source>Reverse mouse scrolling direction</source>
-        <translation>Αντιστροφή κατεύθυνσης κύλισης του ποντικιού</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1446"/>
-        <source>Gamepad Settings</source>
-        <translation>Ρυθμίσεις Gamepad</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1456"/>
-        <source>Swap A/B and X/Y gamepad buttons</source>
-        <translation>Εναλλαγή κουμπιών A/B και X/Y του gamepad</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1466"/>
-        <source>This switches gamepads into a Nintendo-style button layout</source>
-        <translation>Αυτό μετατρέπει τα gamepads σε διάταξη κουμπιών τύπου Nintendo</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1472"/>
-        <source>Force gamepad #1 always connected</source>
-        <translation>Εξαναγκάστε το gamepad #1 να είναι πάντα συνδεδεμένο</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1482"/>
-        <source>Forces a single gamepad to always stay connected to the host, even if no gamepads are actually connected to this PC.</source>
-        <translation>Αναγκάζει ένα μόνο gamepad να παραμένει πάντα συνδεδεμένο στον κεντρικό υπολογιστή, ακόμη και αν δεν υπάρχουν πραγματικά συνδεδεμένα gamepads σε αυτόν τον υπολογιστή.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1320"/>
-        <source>You can toggle this while streaming using Ctrl+Alt+Shift+M.</source>
-        <translation>Μπορείτε να το αλλάξετε κατά τη ροή χρησιμοποιώντας Ctrl+Alt+Shift+M.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1490"/>
-        <source>Enable mouse control with gamepads by holding the &apos;Start&apos; button</source>
-        <translation>Ενεργοποιήστε τον έλεγχο του ποντικιού με gamepads κρατώντας πατημένο το κουμπί &apos;Start&apos;</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1501"/>
-        <source>Process gamepad input when Moonlight is in the background</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1512"/>
-        <source>Allows Moonlight to capture gamepad inputs even if it&apos;s not the current window in focus</source>
-        <translation>Επιτρέπει στο Moonlight να καταγράφει τις εισόδους του gamepad ακόμα κι αν δεν είναι το τρέχον εστιασμένο παράθυρο</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="949"/>
-        <source>Host Settings</source>
-        <translation>Ρυθμίσεις κεντρικού υπολογιστή</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1521"/>
-        <source>Advanced Settings</source>
-        <translation>Ρυθμίσεις για προχωρημένους</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="866"/>
-        <source>Audio configuration</source>
-        <translation>Ρύθμιση παραμέτρων ήχου</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1231"/>
-        <source>Show connection quality warnings</source>
-        <translation>Εμφάνιση προειδοποιήσεων ποιότητας σύνδεσης</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1254"/>
-        <source>Discord Rich Presence integration</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1264"/>
-        <source>Updates your Discord status to display the name of the game you&apos;re streaming.</source>
-        <translation>Ενημερώνει την κατάστασή σας στο Discord για να εμφανίζει το όνομα του παιχνιδιού που μεταδίδετε.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1483"/>
-        <source>Only enable this option when streaming a game that doesn&apos;t support gamepads being connected after startup.</source>
-        <translation>Ενεργοποιήστε αυτήν την επιλογή μόνο όταν κάνετε streaming σε ένα παιχνίδι που δεν υποστηρίζει τη σύνδεση των gamepads μετά την εκκίνηση.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1309"/>
-        <source>Optimize mouse for remote desktop instead of games</source>
-        <translation>Βελτιστοποιήστε το ποντίκι για απομακρυσμένη επιφάνεια εργασίας αντί για παιχνίδια</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="512"/>
-        <location filename="../gui/SettingsView.qml" line="622"/>
-        <source>Custom (%1 FPS)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="527"/>
-        <source>Enter a custom frame rate:</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="219"/>
-        <location filename="../gui/SettingsView.qml" line="228"/>
-        <location filename="../gui/SettingsView.qml" line="625"/>
-        <source>Custom</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="643"/>
-        <source>30 FPS</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="648"/>
-        <source>60 FPS</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1270"/>
-        <source>Keep the display awake while streaming</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1280"/>
-        <source>Prevents the screensaver from starting or the display from going to sleep while streaming.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1331"/>
-        <source>Capture system keyboard shortcuts</source>
-        <translation>Καταγραφή συντομεύσεων πληκτρολογίου συστήματος</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1339"/>
-        <source>This enables the capture of system-wide keyboard shortcuts like Alt+Tab that would normally be handled by the client OS while streaming.</source>
-        <translation>Αυτό επιτρέπει τη λήψη συντομεύσεων πληκτρολογίου σε όλο το σύστημα, όπως Alt+Tab, που κανονικά θα χειριζόταν το λειτουργικό σύστημα-πελάτης κατά τη ροή.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1369"/>
-        <source>in fullscreen</source>
-        <translation>σε πλήρη οθόνη</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1373"/>
-        <source>always</source>
-        <translation>πάντα</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1413"/>
-        <source>When checked, the touchscreen acts like a trackpad. When unchecked, the touchscreen will directly control the mouse pointer.</source>
-        <translation>Όταν είναι ενεργοποιημένη, η οθόνη αφής λειτουργεί σαν trackpad. Όταν δεν είναι επιλεγμένη, η οθόνη αφής ελέγχει απευθείας το δείκτη του ποντικιού.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="959"/>
-        <source>Optimize game settings for streaming</source>
-        <translation>Βελτιστοποίηση ρυθμίσεων παιχνιδιού για ροή</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="970"/>
-        <source>Quit app on host PC after ending stream</source>
-        <translation>Τερματισμός εφαρμογής στον κεντρικό υπολογιστή μετά το τέλος της ροής</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="980"/>
-        <source>This will close the app or game you are streaming when you end your stream. You will lose any unsaved progress!</source>
-        <translation>Αυτό θα κλείσει την εφαρμογή ή το παιχνίδι που κάνετε ροή όταν τερματίσετε τη ροή σας. Θα χάσετε οποιαδήποτε μη αποθηκευμένη πρόοδο!</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1531"/>
-        <source>Video decoder</source>
-        <translation>Αποκωδικοποιητής βίντεο</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1556"/>
-        <location filename="../gui/SettingsView.qml" line="1609"/>
-        <source>Automatic (Recommended)</source>
-        <translation>Αυτόματο (Συνιστάται)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1560"/>
-        <source>Force software decoding</source>
-        <translation>Επιβολή αποκωδικοποίησης λογισμικού</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1564"/>
-        <source>Force hardware decoding</source>
-        <translation>Επιβολή αποκωδικοποίησης υλικού</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1579"/>
-        <source>Video codec</source>
-        <translation>Κωδικοποιητής βίντεο</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1613"/>
-        <source>H.264</source>
-        <translation>H.264</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1617"/>
-        <source>HEVC (H.265)</source>
-        <translation>HEVC (H.265)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1681"/>
-        <source>Good for streaming desktop and text-heavy games, but not recommended for fast-paced games.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1683"/>
-        <source>YUV 4:4:4 is not supported on this PC.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1689"/>
-        <source>Unlock bitrate limit (Experimental)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1702"/>
-        <source>This unlocks extremely high video bitrates for use with Sunshine hosts. It should only be used when streaming over an Ethernet LAN connection.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1708"/>
-        <source>Automatically find PCs on the local network (Recommended)</source>
-        <translation>Αυτόματη εύρεση υπολογιστών στο τοπικό δίκτυο (Συνιστάται)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1729"/>
-        <source>Automatically detect blocked connections (Recommended)</source>
-        <translation>Αυτόματος εντοπισμός αποκλεισμένων συνδέσεων (Συνιστάται)</translation>
     </message>
 </context>
 <context>
     <name>StreamSegue</name>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="12"/>
-        <source>Resuming %1...</source>
-        <translation>Συνέχιση %1...</translation>
+        <location filename="../gui/StreamSegue.qml" line="56"/>
+        <source>Cancelling…</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="13"/>
-        <location filename="../gui/StreamSegue.qml" line="20"/>
+        <location filename="../gui/StreamSegue.qml" line="56"/>
+        <source>Connecting</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/StreamSegue.qml" line="59"/>
+        <source>Pair again</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/StreamSegue.qml" line="60"/>
+        <source>Turn on</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/StreamSegue.qml" line="61"/>
+        <source>Retry</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/StreamSegue.qml" line="63"/>
+        <source>Back</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/StreamSegue.qml" line="63"/>
+        <source>Cancel</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/StreamSegue.qml" line="156"/>
         <source>Starting %1...</source>
         <translation>Εκκίνηση %1...</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="26"/>
+        <location filename="../gui/StreamSegue.qml" line="161"/>
         <source>Starting %1 failed: Error %2</source>
         <translation>Η εκκίνηση %1 απέτυχε: Σφάλμα %2</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="29"/>
-        <source>Check your firewall and port forwarding rules for port(s): %1</source>
-        <translation>Ελέγξτε το τείχος προστασίας και τους κανόνες προώθησης θυρών για τη θύρα (τις θύρες): %1</translation>
+        <location filename="../gui/StreamSegue.qml" line="235"/>
+        <source>This network seems to be blocking Porta. Streaming over the Internet may not work while connected to it.</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="65"/>
-        <source>This PC&apos;s Internet connection is blocking Moonlight. Streaming over the Internet may not work while connected to this network.</source>
-        <translation>Η σύνδεση αυτού του υπολογιστή στο Διαδίκτυο εμποδίζει το Moonlight. Η ροή μέσω του Internet ενδέχεται να μην λειτουργεί ενώ είστε συνδεδεμένοι σε αυτό το δίκτυο.</translation>
+        <location filename="../gui/StreamSegue.qml" line="267"/>
+        <source>The app could not be started.</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
+    <name>StreamingPreferences</name>
+    <message>
+        <location filename="../settings/streamingpreferences.cpp" line="642"/>
+        <source>Automatic</source>
+        <translation type="unfinished">Αυτόματο</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="168"/>
-        <source>Tip:</source>
-        <translation>Συμβουλή:</translation>
+        <location filename="../settings/streamingpreferences.cpp" line="659"/>
+        <source>Unavailable: %1</source>
+        <translation type="unfinished"></translation>
     </message>
+</context>
+<context>
+    <name>SystemProperties</name>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="168"/>
-        <source>Press %1 to disconnect your session</source>
-        <translation>Πιέστε %1 για να αποσυνδέσετε τη συνεδρία σας</translation>
-    </message>
-    <message>
-        <location filename="../gui/StreamSegue.qml" line="169"/>
-        <source>Start+Select+L1+R1</source>
-        <translation>Start+Select+L1+R1</translation>
-    </message>
-    <message>
-        <location filename="../gui/StreamSegue.qml" line="169"/>
-        <source>Ctrl+Alt+Shift+Q</source>
-        <translation>Ctrl+Alt+Shift+Q</translation>
+        <location filename="../backend/systemproperties.cpp" line="297"/>
+        <source>Unable to read the local license notices.</source>
+        <translation type="unfinished"></translation>
     </message>
 </context>
 <context>
     <name>main</name>
     <message>
-        <location filename="../gui/main.qml" line="444"/>
+        <location filename="../gui/main.qml" line="381"/>
+        <source>Back</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/main.qml" line="402"/>
         <source>Settings</source>
         <translation>Ρυθμίσεις</translation>
     </message>
     <message>
-        <location filename="../gui/main.qml" line="291"/>
-        <source>Version %1</source>
-        <translation>Έκδοση %1</translation>
-    </message>
-    <message>
-        <location filename="../gui/main.qml" line="307"/>
-        <source>Join our community on Discord</source>
-        <translation>Γίνετε μέλος της κοινότητάς μας στο Discord</translation>
-    </message>
-    <message>
-        <location filename="../gui/main.qml" line="326"/>
-        <source>Add PC manually</source>
-        <translation>Προσθήκη υπολογιστή με μη αυτόματο τρόπο</translation>
-    </message>
-    <message>
-        <location filename="../gui/main.qml" line="366"/>
-        <source>Update available for Moonlight: Version %1</source>
-        <translation>Διαθέσιμη ενημέρωση για το Moonlight: Έκδοση %1</translation>
-    </message>
-    <message>
-        <location filename="../gui/main.qml" line="413"/>
-        <source>Gamepad Mapper</source>
+        <location filename="../gui/main.qml" line="426"/>
+        <source>No functioning hardware accelerated video decoder was detected by Porta. Your streaming performance may be severely degraded in this configuration.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/main.qml" line="459"/>
-        <source>Hardware acceleration doesn&apos;t work on XWayland. Continuing on XWayland may result in poor streaming performance. Try running with QT_QPA_PLATFORM=wayland or switch to X11.</source>
-        <translation>Η επιτάχυνση υλικού δεν λειτουργεί στο XWayland. Η συνέχιση σε XWayland μπορεί να οδηγήσει σε κακή απόδοση ροής. Δοκιμάστε να τρέξετε με QT_QPA_PLATFORM=wayland ή αλλάξτε σε X11.</translation>
+        <location filename="../gui/main.qml" line="433"/>
+        <source>This version of Porta isn&apos;t optimized for your PC. Install a Porta package for %1 for the best streaming performance.</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/main.qml" line="468"/>
-        <source>This version of Moonlight isn&apos;t optimized for your PC. Please download the &apos;%1&apos; version of Moonlight for the best streaming performance.</source>
-        <translation>Αυτή η έκδοση του Moonlight δεν είναι βελτιστοποιημένη για τον υπολογιστή σας. Παρακαλούμε κατεβάστε την έκδοση &apos;%1&apos; του Moonlight για την καλύτερη απόδοση ροής.</translation>
-    </message>
-    <message>
-        <location filename="../gui/main.qml" line="477"/>
-        <source>Moonlight detected gamepads without a mapping:</source>
-        <translation>Το Moonlight εντόπισε gamepads χωρίς χαρτογράφηση:</translation>
-    </message>
-    <message>
-        <location filename="../gui/main.qml" line="390"/>
-        <source>Help</source>
-        <translation>Βοήθεια</translation>
-    </message>
-    <message>
-        <location filename="../gui/main.qml" line="451"/>
-        <source>No functioning hardware accelerated video decoder was detected by Moonlight. Your streaming performance may be severely degraded in this configuration.</source>
-        <translation>Το Moonlight δεν εντόπισε κανένα λειτουργικό αποκωδικοποιητή βίντεο με επιτάχυνση υλικού. Η απόδοση της ροής σας μπορεί να υποβαθμιστεί σημαντικά σε αυτή τη διαμόρφωση.</translation>
-    </message>
-    <message>
-        <location filename="../gui/main.qml" line="453"/>
-        <source>Click the Help button for more information on solving this problem.</source>
-        <translation>Κάντε κλικ στο κουμπί Βοήθεια για περισσότερες πληροφορίες σχετικά με την επίλυση αυτού του προβλήματος.</translation>
-    </message>
-    <message>
-        <location filename="../gui/main.qml" line="461"/>
-        <source>Click the Help button for more information.</source>
-        <translation>Κάντε κλικ στο κουμπί Βοήθεια για περισσότερες πληροφορίες.</translation>
-    </message>
-    <message>
-        <location filename="../gui/main.qml" line="479"/>
-        <source>Click the Help button for information on how to map your gamepads.</source>
-        <translation>Κάντε κλικ στο κουμπί Βοήθεια για πληροφορίες σχετικά με τον τρόπο αντιστοίχισης των gamepads σας.</translation>
-    </message>
-    <message>
-        <location filename="../gui/main.qml" line="487"/>
-        <source>Are you sure you want to quit?</source>
-        <translation>Είστε βέβαιοι ότι θέλετε να εγκαταλείψετε;</translation>
-    </message>
-    <message>
-        <location filename="../gui/main.qml" line="517"/>
-        <source>Enter the IP address of your host PC:</source>
+        <location filename="../gui/main.qml" line="439"/>
+        <source>Porta detected gamepads without a mapping:</source>
         <translation type="unfinished"></translation>
     </message>
 </context>

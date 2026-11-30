@@ -29,6 +29,8 @@ Flickable {
 
     ScrollBar.vertical: ScrollBar {}
 
+    LicensesDialog { id: licensesDialog }
+
     function ensureFocusVisible() {
         var item = window.activeFocusItem
         if (!item) return
@@ -750,27 +752,22 @@ Flickable {
             }
         }
 
-        // Footer: GPL credit stays.
-        Text {
-            Layout.fillWidth: true
+        PortaButton {
+            Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: 24
+            text: qsTr("Licenses")
+            onClicked: licensesDialog.open()
+        }
+
+        PText {
+            Layout.fillWidth: true
             Layout.bottomMargin: 32
             horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.Wrap
-            textFormat: Text.StyledText
             color: Porta.surfaceTextVariant
-            linkColor: Porta.primary
-            font.family: Porta.fontFamily
-            font.pixelSize: 12
-            text: qsTr("Porta · Based on %1 %2 · GPL v3 license")
-                    .arg("<a href=\"https://moonlight-stream.org\" style=\"text-decoration:none\"><b>Moonlight</b></a>")
-                    .arg(SystemProperties.versionString)
-            onLinkActivated: (link) => Qt.openUrlExternally(link)
-
-            HoverHandler {
-                cursorShape: parent.hoveredLink ? Qt.PointingHandCursor : Qt.ArrowCursor
-            }
+            size: 12
+            text: qsTr("Porta %1").arg(SystemProperties.versionString)
         }
+
     }
 
     component SectionLabel: PText {

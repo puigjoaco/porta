@@ -113,6 +113,7 @@ public:
     QSslCertificate serverCert;
     QVector<NvApp> appList;
     bool isNvidiaServerSoftware;
+    bool isPortaHost = false;
     // Remember to update isEqualSerialized() when adding fields here!
 
     // Synchronization
