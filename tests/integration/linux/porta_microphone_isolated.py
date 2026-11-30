@@ -6,6 +6,8 @@ Requires a microphone-enabled test build. Private null sinks stand in for local
 inputs; check switching, restoration, explicit selection and disabled switching.
 """
 import os
+import json
+import re
 from pathlib import Path
 import signal
 import subprocess
@@ -80,43 +82,65 @@ def inner(destination):
                                             "--gtest_filter=Porta*:Microphone.*:Camera.*"])
         assert topology.wait(timeout=20) == 0, "Porta device topology/layout/capture test failed"
         assert pulse("get-default-sink") == "porta_fixture", "previous default sink was not restored"
-        for mode in ("normal", "disabled", "crash", "user-choice"):
-            pulse("set-default-source", "porta_fixture.monitor")
-            expected = pulse("get-default-source")
-            name = "SyntheticOpusWithSwitchingDisabled" if mode == "disabled" else "SyntheticOpusBecomesARecordableSine"
-            test = start("microphone-" + mode, [str(BUILD / "tests/test_sunshine"),
-                                                "--gtest_filter=PortaDefaults.*:MicrophoneIntegration." + name])
-            observed_virtual_source, switched = False, False
-            deadline = time.monotonic() + 15
-            while test.poll() is None:
-                current = pulse("get-default-source")
-                observed_virtual_source |= "sunshine_microphone" in pulse("list", "sources", "short")
-                switched |= current == "sunshine_microphone"
-                if mode == "disabled":
-                    assert current == expected, "disabled policy changed the default input"
-                if switched and mode in ("crash", "user-choice"):
-                    if mode == "user-choice":
-                        expected = "porta_user_choice.monitor"
-                        pulse("set-default-source", expected)
-                        time.sleep(.25)  # Let the guardian observe and release ownership.
-                        assert pulse("get-default-source") == expected
-                    test.kill()  # Only this task's host/test process; guardian must handle EOF.
-                    test.wait(timeout=5)
-                    break
-                assert time.monotonic() < deadline, "native microphone test timed out"
-                time.sleep(.02)
-            if mode in ("normal", "disabled"):
-                assert test.returncode == 0, "native recording/continuity/latency test failed"
-            else:
-                assert test.returncode == -signal.SIGKILL, "host was not killed during live audio"
-            assert observed_virtual_source, "no native phone source was observed"
-            assert switched == (mode != "disabled"), "unexpected default-source switching policy"
-            # The guardian is independent of the killed host and restores asynchronously.
-            deadline = time.monotonic() + 5
-            while pulse("get-default-source") != expected:
-                assert time.monotonic() < deadline, "previous default was not restored"
-                time.sleep(.02)
-            print("PASS: microphone " + mode + " default-source lifecycle", flush=True)
+        for version in (1, 2):
+            for mode in ("normal", "disabled", "crash", "user-choice"):
+                pulse("set-default-source", "porta_fixture.monitor")
+                expected = pulse("get-default-source")
+                name = "SyntheticOpusWithSwitchingDisabled" if mode == "disabled" else "SyntheticOpusBecomesARecordableSine"
+                if version == 2:
+                    name = name.replace("SyntheticOpus", "SyntheticOpusV2")
+                test = start(f"microphone-v{version}-" + mode, [str(BUILD / "tests/test_sunshine"),
+                                                    "--gtest_filter=PortaDefaults.*:MicrophoneIntegration." + name])
+                observed_virtual_source, switched = False, False
+                graph_snapshot = False
+                deadline = time.monotonic() + 15
+                while test.poll() is None:
+                    current = pulse("get-default-source")
+                    observed_virtual_source |= "sunshine_microphone" in pulse("list", "sources", "short")
+                    switched |= current == "sunshine_microphone"
+                    if mode == "normal" and observed_virtual_source and not graph_snapshot:
+                        graph_snapshot = True
+                        start(f"graph-v{version}", ["pw-top", "-b", "-n", "3"])
+                        dump = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=3)
+                        (destination / f"graph-v{version}.json").write_text(dump.stdout)
+                    if mode == "disabled":
+                        assert current == expected, "disabled policy changed the default input"
+                    if switched and mode in ("crash", "user-choice"):
+                        if mode == "user-choice":
+                            expected = "porta_user_choice.monitor"
+                            pulse("set-default-source", expected)
+                            time.sleep(.25)  # Let the guardian observe and release ownership.
+                            assert pulse("get-default-source") == expected
+                        test.kill()  # Only this task's host/test process; guardian must handle EOF.
+                        test.wait(timeout=5)
+                        break
+                    assert time.monotonic() < deadline, "native microphone test timed out"
+                    time.sleep(.02)
+                if mode in ("normal", "disabled"):
+                    assert test.returncode == 0, "native recording/continuity/latency test failed"
+                else:
+                    assert test.returncode == -signal.SIGKILL, "host was not killed during live audio"
+                assert observed_virtual_source, "no native phone source was observed"
+                assert switched == (mode != "disabled"), "unexpected default-source switching policy"
+                # The guardian is independent of the killed host and restores asynchronously.
+                deadline = time.monotonic() + 5
+                while pulse("get-default-source") != expected:
+                    assert time.monotonic() < deadline, "previous default was not restored"
+                    time.sleep(.02)
+                print(f"PASS: microphone v{version} " + mode + " default-source lifecycle", flush=True)
+        results = {}
+        for version in (1, 2):
+            values = []
+            for mode in ("normal", "disabled"):
+                log = (destination / f"microphone-v{version}-{mode}.log").read_text()
+                match = re.search(r"latency_ms=([0-9.]+)", log)
+                assert match, "missing packet-to-record measurement"
+                values.append(float(match.group(1)))
+            results[f"v{version}"] = {"latency_ms": values, "mean_latency_ms": sum(values) / len(values)}
+        assert max(results["v2"]["latency_ms"]) < 50, "v2 exceeds latency target"
+        assert results["v2"]["mean_latency_ms"] < results["v1"]["mean_latency_ms"], "v2 did not improve latency"
+        (destination / "latency.json").write_text(json.dumps(results, indent=2) + "\n")
+        print(json.dumps(results), flush=True)
         return 0
     finally:
         for process in reversed(children):

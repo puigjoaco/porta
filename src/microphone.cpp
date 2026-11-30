@@ -6,6 +6,8 @@
 
 #include "config.h"
 #include "logging.h"
+
+#include <condition_variable>
 #ifdef SUNSHINE_BUILD_MICROPHONE
   #include <array>
   #include <atomic>
@@ -137,14 +139,17 @@ namespace microphone {
     /** @brief A virtual source, clocked by PipeWire; process callbacks only drain bounded PCM. */
     class source_t {
     public:
-      /** @brief Start the output stream with fixed 48 kHz mono S16 format. */
-      source_t() {
+      /**
+       * @brief Start the output stream with fixed 48 kHz mono S16 format.
+       * @param samples Negotiated packet duration for the per-stream latency request.
+       */
+      explicit source_t(int samples) {
         pw_init(nullptr, nullptr);
         loop = pw_thread_loop_new("sunshine-microphone", nullptr);
         if (!loop) {
           return;
         }
-        auto props = pw_properties_new(PW_KEY_NODE_VIRTUAL, "true", PW_KEY_NODE_WANT_DRIVER, "true", PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_CLASS, "Audio/Source", PW_KEY_NODE_NAME, source_name, PW_KEY_NODE_DESCRIPTION, source_description, PW_KEY_AUDIO_RATE, "48000", PW_KEY_AUDIO_CHANNELS, "1", PW_KEY_NODE_LATENCY, "480/48000", PW_KEY_PRIORITY_SESSION, "0", nullptr);
+        auto props = pw_properties_new(PW_KEY_NODE_VIRTUAL, "true", PW_KEY_NODE_WANT_DRIVER, "true", PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_CLASS, "Audio/Source", PW_KEY_NODE_NAME, source_name, PW_KEY_NODE_DESCRIPTION, source_description, PW_KEY_AUDIO_RATE, "48000", PW_KEY_AUDIO_CHANNELS, "1", PW_KEY_NODE_LATENCY, samples == 240 ? "240/48000" : "480/48000", PW_KEY_PRIORITY_SESSION, "0", nullptr);
         stream = pw_stream_new_simple(pw_thread_loop_get_loop(loop), source_description, props, &events, this);
         if (!stream) {
           return;
@@ -185,6 +190,18 @@ namespace microphone {
         return running;
       }
 
+      /**
+       * @brief Request per-stream latency when a persistent source changes protocol.
+       * @param samples Negotiated packet size; never changes global graph settings.
+       */
+      void configure(int samples) {
+        pw_thread_loop_lock(loop);
+        auto props = pw_properties_new(PW_KEY_NODE_LATENCY, samples == 240 ? "240/48000" : "480/48000", nullptr);
+        pw_stream_update_properties(stream, &props->dict);
+        pw_properties_free(props);
+        pw_thread_loop_unlock(loop);
+      }
+
       /** @brief Clear queued speech immediately on mute or disconnect, preserving app links. */
       void silence() {
         std::lock_guard lock(mutex);
@@ -193,11 +210,12 @@ namespace microphone {
 
       /**
        * @brief Enqueue one decoded frame; drop oldest samples on a stalled graph.
-       * @param samples One mono frame of frame_samples signed 16-bit samples.
+       * @param samples One mono frame of signed 16-bit samples.
+       * @param count Negotiated samples per packet.
        */
-      void write(const int16_t *samples) {
+      void write(const int16_t *samples, size_t count) {
         std::lock_guard lock(mutex);
-        pcm.write(samples);
+        pcm.write(samples, count);
       }
 
     private:
@@ -223,6 +241,7 @@ namespace microphone {
           auto count = std::min<uint64_t>(requested, d.maxsize / sizeof(int16_t));
           auto out = static_cast<int16_t *>(d.data);
           std::lock_guard lock(self.mutex);
+          self.pcm.set_quantum(count);
           self.pcm.read(out, count);
           d.chunk->offset = 0;
           d.chunk->stride = sizeof(int16_t);
@@ -242,12 +261,13 @@ namespace microphone {
 
     /**
      * @brief Keep one silent node across mute/reconnect so recording apps retain their links.
+     * @param samples Negotiated samples per packet.
      * @return Shared virtual source, or null if its initialization failed.
      */
-    std::shared_ptr<source_t> persistent_source() {
+    std::shared_ptr<source_t> persistent_source(int samples) {
       static std::shared_ptr<source_t> source;
       if (!source) {
-        auto created = std::make_shared<source_t>();
+        auto created = std::make_shared<source_t>(samples);
         if (created->ok()) {
           source = std::move(created);
         }
@@ -316,6 +336,7 @@ namespace microphone {
       /** @brief Join before releasing the global source lease. */
       ~receiver_impl_t() override {
         worker.request_stop();
+        wake.notify_all();
         worker.join();
         claimed = false;
       }
@@ -327,11 +348,12 @@ namespace microphone {
       void push(frame_t frame) override {
         std::lock_guard lock(mutex);
         queue.push(std::move(frame), clock::now());
+        wake.notify_all();
       }
 
     private:
       /**
-       * @brief Clock decoding, PLC and source lifecycle at one frame per 20 ms.
+       * @brief Clock decoding and PLC by packet duration; wake immediately on STOP.
        * @param stop Token requesting worker shutdown before session teardown.
        */
       void run(std::stop_token stop) {
@@ -342,28 +364,40 @@ namespace microphone {
         }
         std::shared_ptr<source_t> source;
         std::unique_ptr<guardian_t> guardian;
-        auto next = clock::now();
-        auto retry = next;
+        auto retry = clock::now();
+        int previous_samples = 0;
+        uint64_t previous_generation = 0;
         bool was_active = false;
         while (!stop.stop_requested()) {
-          next += std::chrono::milliseconds(20);
           bool live;
+          int count;
+          uint64_t generation;
           std::optional<std::string> packet;
           {
             std::lock_guard lock(mutex);
             live = queue.live(clock::now());
+            count = queue.frame_size();
+            generation = queue.generation();
             if (live) {
               packet = queue.pop(clock::now());
+
             } else {
               queue.clear();
             }
           }
           if (live && !source && clock::now() >= retry) {
-            source = persistent_source();
+            source = persistent_source(count);
             if (!source) {
               retry = clock::now() + std::chrono::seconds(2);
             }
           }
+          if (live && source && (!was_active || count != previous_samples || generation != previous_generation)) {
+            source->silence();
+            source->configure(count);
+            opus_decoder_ctl(decoder, OPUS_RESET_STATE);
+          }
+          previous_samples = count;
+          previous_generation = generation;
           if (live && source && !guardian && config::audio.microphone_switch_default) {
             guardian = std::make_unique<guardian_t>();
             BOOST_LOG(info) << "Phone microphone source active";
@@ -376,17 +410,18 @@ namespace microphone {
           was_active = live;
           if (packet && source) {
             std::array<int16_t, frame_samples> pcm {};
-            int samples = opus_decode(decoder, packet->empty() ? nullptr : reinterpret_cast<const unsigned char *>(packet->data()), packet->size(), pcm.data(), pcm.size(), 0);
-            if (samples != frame_samples) {
+            int samples = opus_decode(decoder, packet->empty() ? nullptr : reinterpret_cast<const unsigned char *>(packet->data()), packet->size(), pcm.data(), count, 0);
+            if (samples != count) {
               pcm.fill(0);
             }
-            source->write(pcm.data());
+            source->write(pcm.data(), count);
           }
-          // Never catch up by emitting a burst after scheduler suspension.
-          if (next < clock::now()) {
-            next = clock::now();
+          std::unique_lock lock(mutex);
+          // The queue owns packet-duration deadlines; notifications also service STOP.
+          // A short idle poll bounds shutdown and lost-STOP timeout handling.
+          if (!stop.stop_requested()) {
+            wake.wait_until(lock, std::min(queue.deadline(), clock::now() + std::chrono::milliseconds(5)));
           }
-          std::this_thread::sleep_until(next);
         }
         if (source) {
           source->silence();
@@ -397,6 +432,7 @@ namespace microphone {
       }
 
       std::mutex mutex;  ///< Protects network-to-worker queue.
+      std::condition_variable wake;  ///< Packet and STOP notification.
       jitter_t queue;  ///< Bounded encrypted audio payload queue.
       std::jthread worker;  ///< Joined before session teardown.
     };

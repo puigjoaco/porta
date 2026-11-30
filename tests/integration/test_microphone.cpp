@@ -26,9 +26,10 @@ extern char **environ;
 
 /**
  * @brief Record synthetic audio with either default-source policy in an opt-in session.
+ * @param version Negotiated wire protocol (1 or 2).
  * @param switch_default Whether the receiver should start the default-source guardian.
  */
-static void synthetic_opus_becomes_a_recordable_sine(bool switch_default) {
+static void synthetic_opus_becomes_a_recordable_sine(bool switch_default, int version = 1) {
   if (!std::getenv("SUNSHINE_TEST_MICROPHONE_INTEGRATION")) {
     GTEST_SKIP() << "Requires a local PipeWire/Pulse session; temporarily changes the default source";
   }
@@ -38,9 +39,12 @@ static void synthetic_opus_becomes_a_recordable_sine(bool switch_default) {
   });
   config::audio.microphone_switch_default = switch_default;
   int error;
-  auto encoder = opus_encoder_create(48000, 1, OPUS_APPLICATION_VOIP, &error);
+  const int samples_per_frame = version == 2 ? 240 : 960;
+  const int factor = 960 / samples_per_frame;
+  const int duration_ms = samples_per_frame / 48;
+  auto encoder = opus_encoder_create(48000, 1, version == 2 ? OPUS_APPLICATION_RESTRICTED_LOWDELAY : OPUS_APPLICATION_VOIP, &error);
   ASSERT_NE(encoder, nullptr);
-  opus_encoder_ctl(encoder, OPUS_SET_BITRATE(40000));
+  opus_encoder_ctl(encoder, OPUS_SET_BITRATE(version == 2 ? 48000 : 40000));
   auto receiver = microphone::create();
   ASSERT_NE(receiver, nullptr);
   std::array<int16_t, 960> samples {};
@@ -51,24 +55,26 @@ static void synthetic_opus_becomes_a_recordable_sine(bool switch_default) {
   constexpr double frequency = 733;
   // Feed for 400 ms before attaching pw-record so discovery and default-source setup settle.
   auto feed = [&](int seq) {
-    for (int i = 0; i < 960; ++i) {
-      samples[i] = (seq >= 20 && seq < 50) ? 0 : 12000 * std::sin(2 * std::numbers::pi * frequency * (seq * 960 + i) / 48000.0);
+    for (int i = 0; i < samples_per_frame; ++i) {
+      samples[i] = (seq >= 20 * factor && seq < 50 * factor) ? 0 : 12000 * std::sin(2 * std::numbers::pi * frequency * (seq * samples_per_frame + i) / 48000.0);
     }
-    int size = opus_encode(encoder, samples.data(), 960, encoded.data(), encoded.size());
+    int size = opus_encode(encoder, samples.data(), samples_per_frame, encoded.data(), encoded.size());
     EXPECT_GT(size, 0);
-    receiver->push({true, uint32_t(seq), uint64_t(seq) * 960, std::string(reinterpret_cast<char *>(encoded.data()), size_t(size))});
+    receiver->push({true, uint32_t(seq), uint64_t(seq) * samples_per_frame, std::string(reinterpret_cast<char *>(encoded.data()), size_t(size)), samples_per_frame});
   };
-  for (int seq = 0; seq < 20; ++seq) {
+  for (int seq = 0; seq < 20 * factor; ++seq) {
     feed(seq);
-    std::this_thread::sleep_until(begin + std::chrono::milliseconds(20 * (seq + 1)));
+    std::this_thread::sleep_until(begin + std::chrono::milliseconds(duration_ms * (seq + 1)));
   }
   int output[2];
   ASSERT_EQ(pipe2(output, O_CLOEXEC), 0);
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
   posix_spawn_file_actions_adddup2(&actions, output[1], STDOUT_FILENO);
-  char program[] = "pw-record", target[] = "--target=sunshine_microphone", rate[] = "--rate=48000", channels[] = "--channels=1", format[] = "--format=s16", raw[] = "--raw", dest[] = "-";
-  char *args[] = {program, target, rate, channels, format, raw, dest, nullptr};
+  // Disable pw-record stdout buffering: 4096 bytes add up to 42.7 ms that
+  // a real recording callback never sees. Apply identically to both versions.
+  char program[] = "stdbuf", unbuffered[] = "-o0", recorder_program[] = "pw-record", target[] = "--target=sunshine_microphone", rate[] = "--rate=48000", channels[] = "--channels=1", format[] = "--format=s16", raw[] = "--raw", dest[] = "-";
+  char *args[] = {program, unbuffered, recorder_program, target, rate, channels, format, raw, dest, nullptr};
   pid_t recorder = -1;
   int spawned = posix_spawnp(&recorder, program, &actions, nullptr, args, environ);
   posix_spawn_file_actions_destroy(&actions);
@@ -97,22 +103,22 @@ static void synthetic_opus_becomes_a_recordable_sine(bool switch_default) {
   });
   microphone::clock::time_point tone_sent;
   if (spawned == 0) {
-    for (int seq = 20; seq < 120; ++seq) {
-      if (seq == 80) {
+    for (int seq = 20 * factor; seq < 120 * factor; ++seq) {
+      if (seq == 80 * factor) {
         receiver.reset();
       }
-      if (seq == 90) {
+      if (seq == 90 * factor) {
         receiver = microphone::create();
       }
-      if (seq >= 80 && seq < 90) {
-        std::this_thread::sleep_until(begin + std::chrono::milliseconds(20 * (seq + 1)));
+      if (seq >= 80 * factor && seq < 90 * factor) {
+        std::this_thread::sleep_until(begin + std::chrono::milliseconds(duration_ms * (seq + 1)));
         continue;
       }
-      if (seq == 50) {
+      if (seq == 50 * factor) {
         tone_sent = microphone::clock::now();
       }
       feed(seq);
-      std::this_thread::sleep_until(begin + std::chrono::milliseconds(20 * (seq + 1)));
+      std::this_thread::sleep_until(begin + std::chrono::milliseconds(duration_ms * (seq + 1)));
     }
     kill(recorder, SIGINT);
     waitpid(recorder, nullptr, 0);
@@ -135,9 +141,9 @@ static void synthetic_opus_becomes_a_recordable_sine(bool switch_default) {
   std::cout << "Microphone capture samples=" << recorded.size() << " RMS=" << rms << " 733Hz_power_fraction=" << tone_fraction << std::endl;
   ASSERT_GT(detected.load(), 0);
   auto latency = std::chrono::duration<double, std::milli>(microphone::clock::duration(detected.load()) - tone_sent.time_since_epoch()).count();
-  std::cout << "Microphone synthetic packet-to-pw-record latency_ms=" << latency << std::endl;
+  std::cout << "Microphone v" << version << " synthetic packet-to-pw-record latency_ms=" << latency << std::endl;
   EXPECT_GT(latency, 0);
-  EXPECT_LT(latency, 130);  // Leaves 20 ms for phone capture on LAN.
+  EXPECT_LT(latency, version == 2 ? 50 : 130);  // Leaves 20 ms for phone capture on LAN.
   EXPECT_GT(rms, 1000);
   EXPECT_GT(tone_fraction, 0.8);
 }
@@ -148,5 +154,13 @@ TEST(MicrophoneIntegration, SyntheticOpusBecomesARecordableSine) {
 
 TEST(MicrophoneIntegration, SyntheticOpusWithSwitchingDisabled) {
   synthetic_opus_becomes_a_recordable_sine(false);
+}
+
+TEST(MicrophoneIntegration, SyntheticOpusV2BecomesARecordableSine) {
+  synthetic_opus_becomes_a_recordable_sine(true, 2);
+}
+
+TEST(MicrophoneIntegration, SyntheticOpusV2WithSwitchingDisabled) {
+  synthetic_opus_becomes_a_recordable_sine(false, 2);
 }
 #endif

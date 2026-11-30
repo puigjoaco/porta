@@ -1,9 +1,11 @@
 # Phone microphone extension
 
-Linux builds with PipeWire capture support advertise `a=x-ss-microphone.version:1`
-in RTSP DESCRIBE. Clients must negotiate that exact version and control-v2
-AES-GCM before sending audio. Hosts and clients without this attribute continue
-the existing protocol. The feature uses the existing encrypted ENet control
+Linux builds with PipeWire capture support advertise both
+`a=x-ss-microphone.version:1` and `a=x-ss-microphone.version:2` in RTSP DESCRIBE.
+New clients choose the highest supported exact attribute; legacy clients still
+find version 1. New clients fall back to version 1 with old hosts. Without either
+attribute, microphone forwarding is unavailable. Control-v2 AES-GCM is required
+for both versions before sending audio. The feature uses the existing encrypted ENet control
 socket and adds no listening port.
 
 Control type `0x5505`, channel `0x06`, carries unreliable, unsequenced messages.
@@ -12,20 +14,36 @@ The encrypted payload is a 16-byte header followed by one raw Opus packet
 
 | Offset | Size | Value |
 | --- | --- | --- |
-| 0 | 1 | Version, 1 |
+| 0 | 1 | Version, 1 or 2 |
 | 1 | 1 | 1 = audio, 0 = stop/mute |
-| 2 | 2 | Samples per frame, 960 |
+| 2 | 2 | Samples per frame: v1 = 960; v2 = 240 |
 | 4 | 4 | Packet sequence, modulo 2^32 |
 | 8 | 8 | Capture timestamp, 48 kHz sample clock |
-| 16 | 0–1024 | Mono 48 kHz Opus, exactly 20 ms; empty only for stop |
+| 16 | 0–1024 | Mono 48 kHz Opus, v1 = 20 ms, v2 = 5 ms; empty only for stop |
 
 The sender increments the sequence for both audio and stop. The host rejects
 old/duplicate frames and reordered stops, and compares capture timestamp deltas
-without requiring synchronized clocks. A 40–80 ms adaptive reorder buffer uses
-Opus PLC for missing frames and bounds pending audio to eight packets. The PCM
-ring holds at most 40 ms and evicts a complete 20 ms frame on overrun to leave
-headroom for graph quanta, rather than repeatedly clipping small sample ranges.
-A 500 ms input timeout covers lost stop packets and client crashes. Decoding and PipeWire/Pulse work run outside the ENet thread.
+without requiring synchronized clocks. Counters continue across capture restarts
+within a streaming session; STOP consumes a sequence number. A duration change
+requires STOP first. A receiver reset marker survives an immediate STOP/restart
+pair so the worker clears old PCM even when both arrive before its next wake. A 500 ms input timeout covers lost STOP and client crashes.
+
+v1 retains a 40–80 ms adaptive target. v2 starts at 10 ms, grows by 5 ms once per missing
+packet up to 80 ms, then conceals real loss instead of waiting repeatedly, and removes one frame of delay after five seconds
+of stable delivery. Duplicates and stale replays do not inflate the target.
+Playout deadlines use the packet duration and retain cadence across ordinary
+scheduler lateness; stalls re-anchor instead of producing catch-up bursts.
+Missing frames use Opus PLC, and the queue trims excessive delay to handle sender
+clock drift. The PCM ring normally holds at most 40 ms for v1 and 15 ms for v2. Three short frames
+absorb a late/on-time decode pair across fractional graph quanta without clipping;
+overrun still evicts complete frames. If hardware imposes larger graph quanta,
+v2 allows the observed quantum plus two frames, capped at 40 ms, so a declined
+latency request does not create permanent truncation. Stop clears queued speech.
+Decoding and PipeWire/Pulse work run outside the ENet thread.
+
+The virtual source requests per-stream `node.latency=240/48000` for v2 (5 ms),
+or the existing `480/48000` for v1. This is a request; the driver and other streams
+can impose a larger quantum. No global graph quantum or session settings change.
 
 The native `PW_DIRECTION_OUTPUT` source has `media.class=Audio/Source`, stable
 name `sunshine_microphone`, and description **Sunshine Microphone**. One session
@@ -79,23 +97,30 @@ after upgrading, Porta removes only the exact old seeded
 explicit choices are retained.
 
 The Android sender uses `VOICE_RECOGNITION`, requests platform AEC/NS where
-available, and uses MediaCodec Opus at 40 kbps VBR. Recognition was selected
+available, and uses the bundled libopus encoder. Both clients use VOIP at 40 kbps
+for v1 and RESTRICTED_LOWDELAY at 48 kbps for v2. Five-millisecond frames require
+CELT/restricted-low-delay; VOIP would silently permit a longer coding mode. Recognition was selected
 after device probes initialized both sources and effects successfully but
 communication returned silence. For negotiated microphone sessions, the client
 disables ENet's RTT-based
 unreliable packet deceleration. At its minimum, that throttle can silently discard
 31 of 32 frames locally even when `enet_peer_send()` succeeds, leaving 640 ms
 between 20 ms voice packets. Audio stays unreliable and unsequenced; no queued
-speech is retransmitted. AudioRecord starts before codec initialization so hardware
-warm-up overlaps encoder setup on unmute.
+speech is retransmitted. AudioRecord starts before encoder initialization so hardware
+warm-up overlaps encoder setup on unmute. Android retains its Android 10+
+capture support gate; it no longer depends on a vendor MediaCodec Opus encoder.
+Encoder creation or encoding failures leave desktop streaming running.
 
-Encoder availability is checked before capture;
-an unavailable Android 10+ Opus encoder produces a clear message.
+At 200 packets/s, v2's 16-byte microphone header adds 25.6 kbps, and control-v2
+AES-GCM framing adds another 44.8 kbps before ENet/UDP/IP. The 48 kbps setting is
+the codec budget, not total network bandwidth. The desktop test reports measured
+codec/envelope rates and encode/decode CPU, and compares synthetic aligned SNR;
+real speech, AEC/NS behavior, phone CPU and network loss still need a live check.
 
 Focused tests:
 
 ```sh
-cmake --build cmake-build-kwin --target test_sunshine
+heavy cmake --build cmake-build-kwin --target test_sunshine
 cmake-build-kwin/tests/test_sunshine --gtest_filter='Microphone.*'
 heavy python3 tests/integration/linux/porta_microphone_isolated.py ARTIFACT_DIR
 ```
@@ -106,10 +131,17 @@ on every channel, and default-sink restoration. It then runs the microphone
 checks below. It starts private PipeWire/Pulse and D-Bus servers and enables
 `SUNSHINE_TEST_MICROPHONE_INTEGRATION` only inside that environment. It
 feeds synthetic Opus, records the native source with `pw-record`, checks a 733 Hz
-tone (which exposes whole-frame skips), measures packet-to-record latency, and
+tone (which exposes whole-frame skips), reports v1/v2 `latency_ms` in
+`latency.json` (v2 must stay under 50 ms and improve on v1), snapshots private
+PipeWire quantum and per-stream properties, and
 checks recording continuity across a receiver reconnect. It also checks default
 switching and restoration on disconnect and host SIGKILL, explicit user selection,
-and disabled switching. It requires `pw-record`, `pactl`, PipeWire, WirePlumber
+and disabled switching. It requires `pw-record`, `stdbuf`, `pw-top`, `pw-dump`, `pactl`, PipeWire, WirePlumber
 and `dbus-run-session` in PATH and never records a physical microphone or changes
 the real desktop's defaults. Running the C++ integration tests directly with the
 opt-in variable would change the selected session's default input.
+
+The recorder uses `stdbuf -o0` in both versions. Otherwise pw-record's stdout
+batches 4096 bytes (42.7 ms) before the test can observe the captured samples.
+Reported latency excludes that unrelated file-output batching; compare v1 and v2
+from the same harness run. Historical buffered results are not directly comparable.
