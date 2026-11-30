@@ -26,6 +26,7 @@ public:
     Q_PROPERTY(bool hasDiscordIntegration MEMBER hasDiscordIntegration CONSTANT)
     Q_PROPERTY(bool usesMaterial3Theme MEMBER usesMaterial3Theme CONSTANT)
     Q_PROPERTY(QString versionString MEMBER versionString CONSTANT)
+    Q_PROPERTY(QString licenseNotices READ licenseNotices CONSTANT)
     // Porta: KDE "Animation speed" set to instant (AnimationDurationFactor=0).
     Q_PROPERTY(bool reducedMotion MEMBER reducedMotion CONSTANT)
     // Porta: PORTA_COLOR_SCHEME=light|dark overrides the system scheme (testing).
@@ -42,6 +43,8 @@ public:
     Q_INVOKABLE QRect getNativeResolution(int displayIndex);
     Q_INVOKABLE QRect getSafeAreaResolution(int displayIndex);
     Q_INVOKABLE int getRefreshRate(int displayIndex);
+
+    QString licenseNotices() const;
 
     Q_INVOKABLE void startAsyncLoad();
     Q_INVOKABLE void waitForAsyncLoad();

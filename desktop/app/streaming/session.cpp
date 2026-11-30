@@ -242,7 +242,7 @@ void Session::clConnectionStatusUpdate(int connectionStatus)
 
 void Session::renderSlowConnectionChip()
 {
-    if (m_CaptureChipUntil != 0) { renderCaptureChip(); return; }
+    if (m_CaptureChipUntil != 0 || m_MicrophoneState == CaptureMuted) { renderCaptureChip(); return; }
     m_OverlayManager.updateOverlayImage(Overlay::OverlayNotice,
                                         PortaOverlay::renderSlowConnectionChip(m_OverlayPixelWidth,
                                                                                m_OverlayScalePermille / 1000.0,
@@ -272,7 +272,7 @@ void Session::captureStateChanged(bool camera, int state)
 
 void Session::renderCaptureChip()
 {
-    if (m_CaptureChipUntil == 0) {
+    if (m_CaptureChipUntil == 0 && m_MicrophoneState != CaptureMuted) {
         if (m_SlowConnectionChipVisible) renderSlowConnectionChip();
         else m_OverlayManager.updateOverlayImage(Overlay::OverlayNotice, QImage());
         return;
@@ -287,7 +287,8 @@ void Session::renderCaptureChip()
         default: return tr("Off");
         }
     };
-    const QString text = tr("Mic: %1 · Camera: %2").arg(stateText(m_MicrophoneState), stateText(m_CameraState));
+    const QString text = m_MicrophoneState == CaptureMuted ? tr("Your microphone is muted on this computer") :
+        tr("Mic: %1 · Camera: %2").arg(stateText(m_MicrophoneState), stateText(m_CameraState));
     m_OverlayManager.updateOverlayImage(Overlay::OverlayNotice,
         PortaOverlay::renderSlowConnectionChip(m_OverlayPixelWidth, m_OverlayScalePermille / 1000.0, text));
 }
@@ -342,7 +343,7 @@ void Session::updateOverlayGeometry()
     m_OverlayPixelWidth = pixelWidth;
     m_OverlayScalePermille = qRound(1000.0 * pixelWidth / logicalWidth);
 
-    if (m_CaptureChipUntil != 0) renderCaptureChip();
+    if (m_CaptureChipUntil != 0 || m_MicrophoneState == CaptureMuted) renderCaptureChip();
 
     // Re-render visible overlays for the new width.
     if (m_GestureHintState >= GHS_FADING_IN && m_GestureHintState <= GHS_FADING_OUT) {
@@ -2038,7 +2039,9 @@ bool Session::startConnectionAsync()
     }
 
 #ifdef Q_OS_LINUX
+    m_Microphone.setProtocolVersion(LiGetMicrophoneProtocolVersion());
     m_Microphone.stateChanged = [](bool active) { postCaptureState(false, active ? CaptureActive : CaptureUnavailable); };
+    m_Microphone.muteChanged = [](bool muted) { postCaptureState(false, muted ? CaptureMuted : CaptureActive); };
     connect(&m_Microphone, &QThread::finished, &m_Microphone, [] { postCaptureState(false, CaptureOff); }, Qt::DirectConnection);
     if (!m_InterruptRequested && m_Preferences->microphone) {
         if (LiSupportsMicrophone()) {
@@ -2406,7 +2409,7 @@ void Session::exec()
             case SDL_CODE_PORTA_CAPTURE_STATE: {
                 const bool camera = uintptr_t(event.user.data1) != 0;
                 const int state = int(uintptr_t(event.user.data2));
-                if (state == CaptureActive && !(camera ? m_CameraEnabled : m_MicrophoneEnabled)) break;
+                if ((state == CaptureActive || state == CaptureMuted) && !(camera ? m_CameraEnabled : m_MicrophoneEnabled)) break;
                 // A finished notification must not hide the preceding failure.
                 if (state != CaptureOff || (camera ? m_CameraState : m_MicrophoneState) != CaptureUnavailable)
                     captureStateChanged(camera, state);

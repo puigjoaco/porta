@@ -256,8 +256,12 @@ HEADERS += \
     backend/systemproperties.h
 
 linux {
-    SOURCES += streaming/input/desktopgestures.cpp streaming/audio/microphone.cpp
-    HEADERS += streaming/audio/microphone.h streaming/audio/microphoneencoder.h
+    SOURCES += streaming/input/desktopgestures.cpp streaming/audio/microphone.cpp streaming/audio/microphonemute.cpp
+    HEADERS += streaming/audio/microphone.h streaming/audio/microphoneencoder.h streaming/audio/microphonemute.h
+    packagesExist(libpulse) {
+        PKGCONFIG += libpulse
+        DEFINES += HAVE_PULSE_MICROPHONE
+    }
     HEADERS += streaming/input/desktopgestures.h streaming/input/swiperecognizer.h
     ffmpeg {
         SOURCES += streaming/video/camera.cpp streaming/video/cameraencoder.cpp
@@ -581,9 +585,9 @@ unix:!macx: {
 }
 win32 {
     RC_ICONS = moonlight.ico
-    QMAKE_TARGET_COMPANY = Moonlight Game Streaming Project
-    QMAKE_TARGET_DESCRIPTION = Moonlight Game Streaming Client
-    QMAKE_TARGET_PRODUCT = Moonlight
+    QMAKE_TARGET_COMPANY = Porta
+    QMAKE_TARGET_DESCRIPTION = Porta streaming client
+    QMAKE_TARGET_PRODUCT = Porta
 
     CONFIG -= embed_manifest_exe
     QMAKE_LFLAGS += /MANIFEST:embed /MANIFESTINPUT:$${PWD}/Moonlight.exe.manifest

@@ -191,9 +191,7 @@ QVariant ComputerModel::data(const QModelIndex& index, int role) const
                                                : (manualIsLocal ? NvAddress() : computer->manualAddress));
         details["mac"] = computer->macAddress.isEmpty() ? QString() : QString(computer->macAddress.toHex(':')).toUpper();
         details["paired"] = computer->pairState == NvComputer::PS_PAIRED;
-        details["server"] = computer->isNvidiaServerSoftware
-                ? QStringLiteral("GeForce Experience %1").arg(computer->gfeVersion)
-                : QStringLiteral("Sunshine");
+        details["server"] = computer->isPortaHost ? QStringLiteral("Porta") : tr("Compatible host");
         return details;
     }
     case DetailsRole: {

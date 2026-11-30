@@ -10,10 +10,12 @@ class MicrophoneCapture : public QThread
 public:
     explicit MicrophoneCapture(MicrophoneEncoder::Sender send);
     ~MicrophoneCapture() override;
+    void setProtocolVersion(unsigned version) { Q_ASSERT(!isRunning()); m_ProtocolVersion = version; }
     void requestStop() { m_Stopping.store(true); }
     void stop();
     void begin() { Q_ASSERT(!isRunning()); m_Stopping = false; start(); }
     std::function<void(bool)> stateChanged;
+    std::function<void(bool)> muteChanged; // OS source mute; never changes it
 
 protected:
     void run() override;
@@ -22,6 +24,7 @@ private:
     MicrophoneEncoder::Sender m_Send;
     std::atomic<bool> m_Stopping{false};
     // Worker-only; runs never overlap, so restarts continue the session's sequence.
+    unsigned m_ProtocolVersion = 1;
     uint32_t m_Sequence = 0;
     uint64_t m_Timestamp = 0;
 };

@@ -1,5 +1,6 @@
 #include "systemproperties.h"
 #include <QSettings>
+#include <QFile>
 #include <QStandardPaths>
 #include "utils.h"
 
@@ -286,4 +287,14 @@ void SystemProperties::refreshDisplays()
     }
 
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
+}
+
+QString SystemProperties::licenseNotices() const
+{
+    QFile notices(QStringLiteral(":/res/licenses/NOTICES.txt"));
+    if (!notices.open(QIODevice::ReadOnly)) {
+        qWarning() << "Unable to read the local license notices";
+        return tr("Unable to read the local license notices.");
+    }
+    return QString::fromUtf8(notices.readAll());
 }

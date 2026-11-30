@@ -13,7 +13,7 @@ PortaDialog {
     property string imageSrc
 
     property string helpText
-    property string helpUrl : "https://github.com/moonlight-stream/moonlight-docs/wiki/Troubleshooting"
+    property string helpUrl: ""
     property string helpTextSeparator : " "
 
     onOpened: {
@@ -40,7 +40,7 @@ PortaDialog {
             id: dialogLabel
             Layout.fillWidth: true
             Layout.maximumHeight: 400
-            text: dialogText + ((helpText && (standardButtons & Dialog.Help)) ? (helpTextSeparator + helpText) : "")
+            text: dialogText + ((helpUrl !== "" && helpText && (standardButtons & Dialog.Help)) ? (helpTextSeparator + helpText) : "")
             color: Porta.surfaceTextVariant
             wrapMode: Text.Wrap
             elide: Text.ElideRight
@@ -50,7 +50,7 @@ PortaDialog {
 
     footer: DialogButtonBox {
         id: dialogButtonBox
-        standardButtons: dialog.standardButtons
+        standardButtons: helpUrl !== "" ? dialog.standardButtons : (dialog.standardButtons & ~Dialog.Help)
         alignment: Qt.AlignRight
         spacing: 8
         leftPadding: 24

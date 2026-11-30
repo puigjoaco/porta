@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <functional>
 
-// Protocol v1 accepts exactly one 20 ms, 48 kHz mono Opus frame per packet.
+// Protocol v1 uses 20 ms VOIP; negotiated v2 uses 5 ms restricted-low-delay Opus.
 // This class also assembles arbitrary capture reads without padding partial frames.
 class MicrophoneEncoder
 {
@@ -17,12 +17,12 @@ public:
     using Sender = std::function<int(const unsigned char*, int, uint32_t, uint64_t)>;
 
     // Restarts within a session continue the host's replay window.
-    explicit MicrophoneEncoder(uint32_t sequence = 0, uint64_t timestamp = 0)
-        : m_Sequence(sequence), m_Timestamp(timestamp)
+    explicit MicrophoneEncoder(uint32_t sequence = 0, uint64_t timestamp = 0, unsigned version = 1)
+        : m_Sequence(sequence), m_Timestamp(timestamp), m_FrameSamples(version == 2 ? 240 : 960)
     {
         int error;
-        m_Encoder = opus_encoder_create(SampleRate, 1, OPUS_APPLICATION_VOIP, &error);
-        if (m_Encoder && opus_encoder_ctl(m_Encoder, OPUS_SET_BITRATE(40000)) != OPUS_OK) {
+        m_Encoder = opus_encoder_create(SampleRate, 1, version == 2 ? OPUS_APPLICATION_RESTRICTED_LOWDELAY : OPUS_APPLICATION_VOIP, &error);
+        if (m_Encoder && opus_encoder_ctl(m_Encoder, OPUS_SET_BITRATE(version == 2 ? 48000 : 40000)) != OPUS_OK) {
             opus_encoder_destroy(m_Encoder);
             m_Encoder = nullptr;
         }
@@ -37,18 +37,18 @@ public:
     {
         if (!isValid() || count < 0 || (count && !samples)) return false;
         while (count > 0) {
-            int copied = std::min(count, FrameSamples - m_Filled);
+            int copied = std::min(count, m_FrameSamples - m_Filled);
             std::copy_n(samples, copied, m_Frame.data() + m_Filled);
             samples += copied;
             count -= copied;
             m_Filled += copied;
-            if (m_Filled == FrameSamples) {
+            if (m_Filled == m_FrameSamples) {
                 std::array<unsigned char, MaxPacket> packet;
-                int length = opus_encode(m_Encoder, m_Frame.data(), FrameSamples,
+                int length = opus_encode(m_Encoder, m_Frame.data(), m_FrameSamples,
                                          packet.data(), packet.size());
                 if (length <= 0 || send(packet.data(), length, m_Sequence, m_Timestamp) != 0) return false;
                 ++m_Sequence;
-                m_Timestamp += FrameSamples;
+                m_Timestamp += m_FrameSamples;
                 m_Filled = 0;
             }
         }
@@ -74,4 +74,5 @@ private:
     int m_Filled = 0;
     uint32_t m_Sequence;
     uint64_t m_Timestamp;
+    const int m_FrameSamples;
 };

@@ -164,7 +164,7 @@ GlobalCommandLineParser::ParseResult GlobalCommandLineParser::parse(const QStrin
         "  phone           List or control Android devices\n"
         "  role            Query local streaming roles\n"
         "\n"
-        "See 'moonlight <action> --help' for help of specific action."
+        "See 'porta <action> --help' for help of specific action."
     );
     parser.addPositionalArgument("action", "Action to execute", "<action>");
     parser.parse(args);

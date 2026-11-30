@@ -1,9 +1,10 @@
 [Desktop Entry]
-Name=Moonlight
-Comment=Stream games and other applications from another PC running Sunshine or GeForce Experience
-Exec=moonlight
-Icon=moonlight
+Name=Porta
+Comment=Remote desktop client
+Comment[es]=Cliente de escritorio remoto
+Exec=porta
+Icon=app.porta
 Terminal=false
 Type=Application
-Categories=Qt;Game;Network;RemoteAccess;
-Keywords=nvidia;gamestream;stream;sunshine;remote play;
+Categories=Network;RemoteAccess;
+StartupWMClass=app.porta
