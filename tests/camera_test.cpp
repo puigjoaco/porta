@@ -173,6 +173,19 @@ int main(int argc, char** argv)
     }
     assert(decodedCount == 18);
 
+    // The real Samsung relay PTS trails CLOCK_MONOTONIC by about 4.8 seconds.
+    // Other portal sources start at zero; neither is an old queued frame.
+    for (int64_t origin : {int64_t(0), int64_t(5200000000), int64_t(20000000000)}) {
+        CameraFrameClock clock;
+        assert(clock.timestamp(10000000, origin, false) == 10000000);
+        assert(clock.timestamp(10033333, origin + 33333000, false) == 10033333);
+        // Source spacing still exposes a frame delayed in a queue by 200 ms.
+        assert(clock.timestamp(10266666, origin + 66666000, false) == 10066666);
+        assert(clock.timestamp(10300000, 0, true) == 10300000);
+        assert(clock.timestamp(10333333, 33333000, false) == 10333333);
+        assert(clock.timestamp(10366666, -1, false) == 10366666);
+    }
+
     assert(cameraNodeEligible("Video/Source", "libcamera-ipu7", "Built-in Front Camera", "Camera"));
     assert(!cameraNodeEligible("Video/Source", "v4l2", "Intel IPU7 ISYS Capture 0", "Camera"));
     assert(!cameraNodeEligible("Video/Source", "screen", "Desktop", "Screen"));
@@ -214,5 +227,5 @@ int main(int argc, char** argv)
     cancelled.stop(); cancelled.start(); cancelled.wait();
     av_frame_free(&input); av_frame_free(&decoded); av_packet_free(&packet);
     avcodec_free_context(&jpeg); avcodec_free_context(&decoder);
-    std::cout << "Camera v1 packetization, selection, mapped YUV/RGB bounds and color conversion -> H264 -> decode passed\n";
+    std::cout << "Camera packetization, selection, source clock mapping, mapped YUV/RGB bounds and color conversion -> H264 -> decode passed\n";
 }

@@ -68,3 +68,28 @@ inline bool cameraRawFrame(int width, int height, AVPixelFormat format,
     }
     return true;
 }
+
+// Source PTS is a presentation clock, not necessarily CLOCK_MONOTONIC. Anchor
+// its first value locally so a fixed offset does not make every frame stale.
+class CameraFrameClock
+{
+public:
+    uint64_t timestamp(uint64_t receivedUs, int64_t sourceNs, bool discontinuity)
+    {
+        if (sourceNs < 0) return receivedUs;
+        uint64_t sourceUs = static_cast<uint64_t>(sourceNs) / 1000;
+        if (!m_Initialized || discontinuity) {
+            m_SourceOrigin = sourceUs;
+            m_LocalOrigin = receivedUs;
+            m_Initialized = true;
+        }
+        if (sourceUs < m_SourceOrigin) return 0;
+        uint64_t mapped = m_LocalOrigin + sourceUs - m_SourceOrigin;
+        // A source clock jump must not put transport timestamps in the future.
+        return mapped > receivedUs ? receivedUs : mapped;
+    }
+
+private:
+    bool m_Initialized = false;
+    uint64_t m_SourceOrigin = 0, m_LocalOrigin = 0;
+};

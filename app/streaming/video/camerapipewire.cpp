@@ -2,6 +2,7 @@
 #include "cameraencoder.h"
 #include "cameraportal.h"
 #include <unistd.h>
+#include <SDL.h>
 #include <QJsonDocument>
 #include <QFile>
 #include <QFileInfo>
@@ -63,6 +64,7 @@ struct Capture
     int done = -1;
     uint32_t selected = PW_ID_ANY;
     uint64_t lastSent = 0, lastFrame = 0;
+    CameraFrameClock frameClock;
 
     Capture(CameraEncoder& encoder, const std::atomic<bool>& stopping, const CameraPacketizer::Sender& send,
             const QString& device, const std::function<void(int, int)>& active) :
@@ -82,6 +84,15 @@ struct Capture
         }
     }
 
+    CameraPipeWireResult fail(const char* reason)
+    {
+        if (!failed && !stopping.load()) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Camera unavailable: %s; continuing stream", reason);
+        }
+        failed = true;
+        return stopping.load() ? CameraPipeWireResult::Stopped : CameraPipeWireResult::Failed;
+    }
+
     static void coreDone(void* data, uint32_t id, int seq)
     {
         if (id == PW_ID_CORE) static_cast<Capture*>(data)->done = seq;
@@ -89,7 +100,7 @@ struct Capture
 
     static void coreError(void* data, uint32_t, int, int, const char*)
     {
-        static_cast<Capture*>(data)->failed = true;
+        static_cast<Capture*>(data)->fail("PipeWire connection failed or access was revoked");
     }
 
     static int property(void* data, uint32_t subject, const char* key, const char*, const char* value)
@@ -142,7 +153,7 @@ struct Capture
         auto& self = *static_cast<Capture*>(data);
         self.nodes.erase(std::remove_if(self.nodes.begin(), self.nodes.end(),
                                        [id](const CameraNode& node) { return node.id == id; }), self.nodes.end());
-        if (id == self.selected) self.failed = true;
+        if (id == self.selected) self.fail("camera device was removed");
     }
 
     bool sync()
@@ -150,15 +161,17 @@ struct Capture
         int seq = pw_core_sync(core, PW_ID_CORE, 0);
         uint64_t deadline = clockUs() + 1500000;
         while (!failed && !stopping.load() && done != seq && clockUs() < deadline) {
-            if (pw_loop_iterate(pw_main_loop_get_loop(loop), 50) < 0) failed = true;
+            if (pw_loop_iterate(pw_main_loop_get_loop(loop), 50) < 0) fail("PipeWire event processing failed");
         }
+        if (!failed && !stopping.load() && done != seq) fail("PipeWire enumeration timed out");
         return !failed && !stopping.load() && done == seq;
     }
 
     static void stateChanged(void* data, pw_stream_state, pw_stream_state state, const char*)
     {
         auto& self = *static_cast<Capture*>(data);
-        if (state == PW_STREAM_STATE_ERROR || (state == PW_STREAM_STATE_UNCONNECTED && self.connected)) self.failed = true;
+        if (state == PW_STREAM_STATE_ERROR) self.fail("PipeWire format negotiation or capture failed");
+        else if (state == PW_STREAM_STATE_UNCONNECTED && self.connected) self.fail("camera stream disconnected");
         if (state == PW_STREAM_STATE_STREAMING) self.connected = true;
     }
 
@@ -172,7 +185,7 @@ struct Capture
             subtype != SPA_MEDIA_SUBTYPE_raw || spa_format_video_raw_parse(param, &self.format) < 0 ||
             pixelFormat(self.format.format) == AV_PIX_FMT_NONE || self.format.size.width < 160 ||
             self.format.size.height < 120 || self.format.size.width > 1920 || self.format.size.height > 1080) {
-            self.failed = true; return;
+            self.fail("unsupported negotiated video format or dimensions"); return;
         }
         self.forceKey = true;
         uint8_t storage[512];
@@ -186,7 +199,7 @@ struct Capture
                 SPA_PARAM_META_size, SPA_POD_Int(sizeof(spa_meta_header))))
         };
         // CPU-mapped memory only: swscale cannot read opaque DMA buffers.
-        if (pw_stream_update_params(self.stream, params, 2) < 0) self.failed = true;
+        if (pw_stream_update_params(self.stream, params, 2) < 0) self.fail("PipeWire buffer negotiation failed");
     }
 
     static void process(void* data)
@@ -208,35 +221,41 @@ struct Capture
     void consume(const spa_buffer* buffer)
     {
         uint64_t now = clockUs();
-        lastFrame = now;
         auto* header = static_cast<spa_meta_header*>(spa_buffer_find_meta_data(buffer, SPA_META_Header, sizeof(spa_meta_header)));
-        uint64_t captured = header && header->pts >= 0 ? static_cast<uint64_t>(header->pts) / 1000 : now;
-        if (captured > now + 1000000) captured = now;
+        // Portal sources and relays may timestamp in a different clock domain.
+        // Preserve source spacing, but measure frame age against our local origin.
+        uint64_t captured = frameClock.timestamp(now, header ? header->pts : -1,
+            header && (header->flags & SPA_META_HEADER_FLAG_DISCONT));
         if ((header && (header->flags & (SPA_META_HEADER_FLAG_CORRUPTED | SPA_META_HEADER_FLAG_GAP))) ||
             (captured < now && now - captured > 100000)) { forceKey = true; return; }
         if (header && (header->flags & SPA_META_HEADER_FLAG_DISCONT)) forceKey = true;
         if (lastSent && (captured <= lastSent || captured - lastSent < 25000)) return;
-        if (buffer->n_datas == 0 || buffer->n_datas > 3) { failed = true; return; }
+        if (buffer->n_datas == 0 || buffer->n_datas > 3) { fail("invalid camera buffer plane count"); return; }
         CameraPlane planes[3];
         for (uint32_t p = 0; p < buffer->n_datas; ++p) {
             const auto& plane = buffer->datas[p];
-            if (!plane.data || !plane.chunk || !plane.maxsize) { failed = true; return; }
+            if (!plane.data || !plane.chunk || !plane.maxsize) { fail("camera buffer is not CPU mapped"); return; }
             if (plane.chunk->flags & (SPA_CHUNK_FLAG_CORRUPTED | SPA_CHUNK_FLAG_EMPTY)) { forceKey = true; return; }
             uint32_t offset = plane.chunk->offset % plane.maxsize;
-            if (plane.chunk->size > plane.maxsize - offset) { failed = true; return; }
+            if (plane.chunk->size > plane.maxsize - offset) { fail("invalid camera buffer size"); return; }
             planes[p] = {static_cast<const unsigned char*>(plane.data) + offset, plane.chunk->size, plane.chunk->stride};
         }
         CameraRawFrame frame;
         if (!cameraRawFrame(format.size.width, format.size.height, pixelFormat(format.format), planes, buffer->n_datas, frame)) {
-            failed = true; return;
+            fail("invalid camera frame stride or size"); return;
         }
         frame.colorRange = format.color_range == SPA_VIDEO_COLOR_RANGE_0_255 ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
         frame.colorSpace = format.color_matrix == SPA_VIDEO_COLOR_MATRIX_BT709 ? AVCOL_SPC_BT709 :
                            format.color_matrix == SPA_VIDEO_COLOR_MATRIX_BT2020 ? AVCOL_SPC_BT2020_NCL :
                            format.color_matrix == SPA_VIDEO_COLOR_MATRIX_SMPTE240M ? AVCOL_SPC_SMPTE240M : AVCOL_SPC_SMPTE170M;
-        failed = !encoder.encodeRaw(frame, captured, forceKey, [this](const unsigned char* packet, int length) {
-            return stopping.load() ? -1 : send(packet, length);
-        });
+        bool sendFailed = false;
+        if (!encoder.encodeRaw(frame, captured, forceKey, [this, &sendFailed](const unsigned char* packet, int length) {
+            if (stopping.load()) return -1;
+            int result = send(packet, length);
+            sendFailed = result != 0;
+            return result;
+        })) fail(sendFailed ? "camera transport send failed" : "camera frame conversion or encoding failed");
+        if (!failed) lastFrame = now;
         if (!failed && !reportedActive) {
             reportedActive = true;
             if (active) active(format.size.width, format.size.height);
@@ -251,22 +270,22 @@ struct Capture
         static std::once_flag init;
         std::call_once(init, [] { pw_init(nullptr, nullptr); });
         loop = pw_main_loop_new(nullptr);
-        if (!loop) return CameraPipeWireResult::Failed;
+        if (!loop) return fail("PipeWire loop initialization failed");
         pw_loop_enter(pw_main_loop_get_loop(loop));
         context = pw_context_new(pw_main_loop_get_loop(loop), nullptr, 0);
-        if (!context) return CameraPipeWireResult::Failed;
+        if (!context) return fail("PipeWire context initialization failed");
         CameraPortal portal;
         int fd = portal.open(stopping);
         if (fd < 0) return stopping.load() ? CameraPipeWireResult::Stopped : CameraPipeWireResult::Failed;
         // PipeWire takes ownership, including on connection failure.
         core = pw_context_connect_fd(context, fd, nullptr, 0);
-        if (!core) return CameraPipeWireResult::Failed;
+        if (!core) return fail("portal PipeWire connection failed");
         static const pw_core_events coreEvents = [] {
             pw_core_events e{}; e.version = PW_VERSION_CORE_EVENTS; e.done = coreDone; e.error = coreError; return e;
         }();
         pw_core_add_listener(core, &coreListener, &coreEvents, this);
         registry = pw_core_get_registry(core, PW_VERSION_REGISTRY, 0);
-        if (!registry) return CameraPipeWireResult::Failed;
+        if (!registry) return fail("PipeWire registry initialization failed");
         static const pw_registry_events registryEvents = [] {
             pw_registry_events e{}; e.version = PW_VERSION_REGISTRY_EVENTS;
             e.global = global; e.global_remove = globalRemove; return e;
@@ -274,14 +293,26 @@ struct Capture
         pw_registry_add_listener(registry, &registryListener, &registryEvents, this);
         // The second round trip includes the default metadata bound during enumeration.
         if (!sync() || !sync()) return stopping.load() ? CameraPipeWireResult::Stopped : CameraPipeWireResult::Failed;
+        // A core sync orders the server's registry events, not WirePlumber's
+        // asynchronous portal permission update. Camera globals may arrive later.
         int best = cameraSelectNode(nodes, defaultName, device);
-        if (best < 0) return CameraPipeWireResult::NoCamera;
+        uint64_t deadline = clockUs() + 5000000;
+        while (best < 0 && !failed && !stopping.load() && clockUs() < deadline) {
+            if (pw_loop_iterate(pw_main_loop_get_loop(loop), 50) < 0) fail("PipeWire event processing failed");
+            best = cameraSelectNode(nodes, defaultName, device);
+        }
+        if (stopping.load()) return CameraPipeWireResult::Stopped;
+        if (failed) return CameraPipeWireResult::Failed;
+        if (best < 0) {
+            fail("no matching camera became available through the portal before timeout");
+            return CameraPipeWireResult::NoCamera;
+        }
         const auto node = nodes[best];
         selected = node.id;
         stream = pw_stream_new(core, "Porta camera", pw_properties_new(
             PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_ROLE, "Camera",
             PW_KEY_TARGET_OBJECT, node.target.toUtf8().constData(), PW_KEY_NODE_DONT_RECONNECT, "true", nullptr));
-        if (!stream) return CameraPipeWireResult::Failed;
+        if (!stream) return fail("PipeWire stream initialization failed");
         static const pw_stream_events streamEvents = [] {
             pw_stream_events e{}; e.version = PW_VERSION_STREAM_EVENTS;
             e.state_changed = stateChanged; e.param_changed = paramChanged; e.process = process; return e;
@@ -303,11 +334,12 @@ struct Capture
         if (stopping.load()) return CameraPipeWireResult::Stopped;
         if (pw_stream_connect(stream, PW_DIRECTION_INPUT, PW_ID_ANY,
             static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS), params, 1) < 0)
-            return CameraPipeWireResult::Failed;
+            return fail("PipeWire stream connection failed");
         lastFrame = clockUs();
         // No RT_PROCESS flag: callbacks and the encoder run on this camera worker.
         while (!failed && !stopping.load()) {
-            if (pw_loop_iterate(pw_main_loop_get_loop(loop), 50) < 0 || clockUs() - lastFrame > 5000000) failed = true;
+            if (pw_loop_iterate(pw_main_loop_get_loop(loop), 50) < 0) fail("PipeWire event processing failed");
+            else if (clockUs() - lastFrame > 5000000) fail("timed out waiting for usable camera frames");
         }
         return stopping.load() ? CameraPipeWireResult::Stopped : CameraPipeWireResult::Failed;
     }

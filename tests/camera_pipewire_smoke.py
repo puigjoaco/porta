@@ -49,10 +49,14 @@ wireplumber.profiles = {
                    XDG_DATA_HOME=str(root / "data"),
                    XDG_CACHE_HOME=str(root / "cache"), PORTA_CAMERA_PRIVATE_ROOT=str(root))
 
-        def command(*args):
+        def command(*args, warning=None):
             result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=15)
             if result.returncode:
                 raise RuntimeError(f"{args[0]} failed ({result.returncode}): {result.stdout}{result.stderr}")
+            if warning is not None:
+                assert "Camera unavailable: " + warning in result.stderr, result.stderr
+            with (scratch / "capture.log").open("a") as log:
+                log.write(result.stdout + result.stderr)
             return result.stdout
 
         # Portal services activated by our private bus also use the private data
@@ -92,7 +96,7 @@ context.objects = [
   node.param.Props = { live = true patternType = 1 }
  } }
 ]
-""" if with_camera else "context.objects = []\n"
+""" if with_camera else "context.spa-libs = { videotestsrc = videotestsrc/libspa-videotestsrc }\ncontext.objects = []\n"
         (root / "config/pipewire/pipewire.conf.d/source.conf").write_text(source)
         processes, logs = [], []
 
@@ -124,16 +128,20 @@ context.objects = [
             command("/usr/bin/python3", mock, "--mode", "allow")
             if with_camera:
                 print(command(binary), end="", flush=True)
-                print(command(binary, "--fail-send"), end="", flush=True)
+                print(command(binary, "--fail-send", warning="camera transport send failed"), end="", flush=True)
                 print(command(binary, "--capture-retry"), end="", flush=True)
                 for mode, argument in [("deny", "--deny"), ("dismiss", "--deny"), ("remote-error", "--deny"), ("cancel", "--cancel-portal"), ("revoke", "--revoke")]:
                     command("/usr/bin/python3", mock, "--mode", mode)
-                    print(command(binary, argument), end="", flush=True)
+                    warning = {"deny": "portal permission was denied or dismissed",
+                               "dismiss": "portal permission request was cancelled or failed",
+                               "remote-error": "portal PipeWire remote could not be opened",
+                               "revoke": "PipeWire connection failed or access was revoked"}.get(mode)
+                    print(command(binary, argument, warning=warning), end="", flush=True)
                     stats = json.loads(command("/usr/bin/python3", mock, "--stats"))
                     assert stats["opened"] == (1 if mode == "revoke" else 0), stats
                     if mode == "cancel": assert stats["closed"] == 1, stats
                 command("/usr/bin/python3", mock, "--mode", "allow")
-                print(command(binary, "--device-missing"), end="", flush=True)
+                print(command(binary, "--device-missing", warning="no matching camera became available through the portal before timeout"), end="", flush=True)
                 nodes = json.loads(command("pw-dump"))
                 assert not any(node.get("info", {}).get("props", {}).get("media.class") == "Stream/Input/Video"
                                for node in nodes), "Capture stream leaked after stop"
@@ -156,7 +164,22 @@ context.objects = [
                     capture_log.seek(0)
                     print(capture_log.read(), end="", flush=True)
             else:
-                print(command(binary, "--empty"), end="", flush=True)
+                print(command(binary, "--empty", warning="no matching camera became available through the portal before timeout"), end="", flush=True)
+                print(command(binary, "--cancel-enumeration"), end="", flush=True)
+                # Portal permissions can expose the camera after the client's
+                # core syncs completed. Publish a node only after it is waiting.
+                with (scratch / "delayed-camera.log").open("w+") as capture_log:
+                    capture = subprocess.Popen([binary], env=env, stdout=capture_log, stderr=subprocess.STDOUT)
+                    processes.append(capture)
+                    time.sleep(1)
+                    assert capture.poll() is None, "Capture gave up before asynchronous camera visibility"
+                    command("pw-cli", "create-node", "spa-node-factory", '{ factory.name = videotestsrc node.name = samsung_camera_test node.description = "Samsung Intel Camera" media.class = Video/Source media.role = Camera node.driver = true object.linger = true node.param.Props = { live = true patternType = 1 } }')
+                    status = capture.wait(timeout=10)
+                    capture_log.seek(0)
+                    output = capture_log.read()
+                    assert status == 0, output
+                    print(output, end="", flush=True)
+                    print("Private portal: delayed camera visibility after core enumeration passed", flush=True)
         finally:
             for process in reversed(processes):
                 if process.poll() is None:
