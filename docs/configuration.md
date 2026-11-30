@@ -926,10 +926,16 @@ supported on the current platform.
 ### microphone_switch_default
 
 Automatically select the phone microphone as the system's default input while
-streaming. Default `enabled` in Sunshine, `disabled` in Porta builds. The Porta
-system service enforces `disabled` so a local Porta client keeps its physical
-microphone. Select **Sunshine Microphone** explicitly in applications that need
-the remote phone source. This does not change phone audio processing or latency.
+streaming live microphone audio. Default `enabled` in both Sunshine and Porta.
+The independent guardian restores the previous default when the microphone
+session ends, including after a host crash, and respects an explicit source
+selection during the stream. Muting leaves the selected remote source silent.
+Set `microphone_switch_default = disabled` (in Porta,
+`~/.config/porta/host/host.conf`) to keep the local default and select **Sunshine
+Microphone** explicitly in applications. The Porta service does not override
+this setting. Its one-time upgrade removes the exact disabled line seeded by
+older Porta builds; later explicit choices are preserved. This does not change
+phone audio processing or latency.
 
 ### adapter_name
 

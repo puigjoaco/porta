@@ -811,11 +811,7 @@ namespace config {
     {},  // virtual_sink
     true,  // stream audio
     true,  // install_steam_drivers
-#ifdef SUNSHINE_BUILD_PORTA
-    false,  // microphone_switch_default: preserve the local client's microphone
-#else
     true,  // microphone_switch_default
-#endif
   };
 
   /**

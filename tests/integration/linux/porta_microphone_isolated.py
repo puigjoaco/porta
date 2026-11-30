@@ -2,8 +2,8 @@
 """Verify phone microphone recording without changing the desktop's audio graph.
 
 Usage: heavy python3 tests/integration/linux/porta_microphone_isolated.py ARTIFACT_DIR
-Requires a Porta-enabled test build. A private null sink stands in for the local
-input; its selected source must remain default while the phone source is active.
+Requires a microphone-enabled test build. Private null sinks stand in for local
+inputs; check switching, restoration, explicit selection and disabled switching.
 """
 import os
 from pathlib import Path
@@ -37,7 +37,7 @@ def outer(destination):
                                     "--inner", str(destination)], cwd=root, env=env, start_new_session=True)
         print(f"PORTA_AUDIO_SESSION pid={process.pid} cwd={root}", flush=True)
         try:
-            return process.wait(timeout=40)
+            return process.wait(timeout=60)
         finally:
             try:
                 os.killpg(process.pid, signal.SIGTERM)
@@ -46,7 +46,7 @@ def outer(destination):
 
 
 def inner(destination):
-    """Run native synthetic audio and assert no default-source switch throughout."""
+    """Exercise the real guardian against private PipeWire/Pulse servers only."""
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
     assert runtime.parent.name.startswith("porta-audio-")
     children, logs = [], []
@@ -74,20 +74,44 @@ def inner(destination):
             assert time.monotonic() < deadline, "private Pulse startup timed out"
             time.sleep(.05)
         pulse("load-module", "module-null-sink", "sink_name=porta_fixture")
-        pulse("set-default-source", "porta_fixture.monitor")
-        expected = pulse("get-default-source")
-        test = start("microphone", [str(BUILD / "tests/test_sunshine"),
-                                    "--gtest_filter=PortaDefaults.*:MicrophoneIntegration.*"])
-        observed_virtual_source = False
-        while test.poll() is None:
-            assert pulse("get-default-source") == expected, "phone source replaced the local default input"
-            observed_virtual_source |= "sunshine_microphone" in pulse("list", "sources", "short")
-            assert time.monotonic() < deadline + 15, "native microphone test timed out"
-            time.sleep(.02)
-        assert test.returncode == 0, "native recording/continuity/latency test failed"
-        assert observed_virtual_source, "no native phone source was observed"
-        assert pulse("get-default-source") == expected
-        print("PASS: phone source recordable; local default unchanged through streaming and disconnect", flush=True)
+        pulse("load-module", "module-null-sink", "sink_name=porta_user_choice")
+        for mode in ("normal", "disabled", "crash", "user-choice"):
+            pulse("set-default-source", "porta_fixture.monitor")
+            expected = pulse("get-default-source")
+            name = "SyntheticOpusWithSwitchingDisabled" if mode == "disabled" else "SyntheticOpusBecomesARecordableSine"
+            test = start("microphone-" + mode, [str(BUILD / "tests/test_sunshine"),
+                                                "--gtest_filter=PortaDefaults.*:MicrophoneIntegration." + name])
+            observed_virtual_source, switched = False, False
+            deadline = time.monotonic() + 15
+            while test.poll() is None:
+                current = pulse("get-default-source")
+                observed_virtual_source |= "sunshine_microphone" in pulse("list", "sources", "short")
+                switched |= current == "sunshine_microphone"
+                if mode == "disabled":
+                    assert current == expected, "disabled policy changed the default input"
+                if switched and mode in ("crash", "user-choice"):
+                    if mode == "user-choice":
+                        expected = "porta_user_choice.monitor"
+                        pulse("set-default-source", expected)
+                        time.sleep(.25)  # Let the guardian observe and release ownership.
+                        assert pulse("get-default-source") == expected
+                    test.kill()  # Only this task's host/test process; guardian must handle EOF.
+                    test.wait(timeout=5)
+                    break
+                assert time.monotonic() < deadline, "native microphone test timed out"
+                time.sleep(.02)
+            if mode in ("normal", "disabled"):
+                assert test.returncode == 0, "native recording/continuity/latency test failed"
+            else:
+                assert test.returncode == -signal.SIGKILL, "host was not killed during live audio"
+            assert observed_virtual_source, "no native phone source was observed"
+            assert switched == (mode != "disabled"), "unexpected default-source switching policy"
+            # The guardian is independent of the killed host and restores asynchronously.
+            deadline = time.monotonic() + 5
+            while pulse("get-default-source") != expected:
+                assert time.monotonic() < deadline, "previous default was not restored"
+                time.sleep(.02)
+            print("PASS: microphone " + mode + " default-source lifecycle", flush=True)
         return 0
     finally:
         for process in reversed(children):

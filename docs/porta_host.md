@@ -225,10 +225,11 @@ for authentication.
 
 ## Defaults and limits
 
-The Porta build defaults to `origin_web_ui_allowed=pc`, no Sunshine tray and no
-automatic phone-microphone default-source switch. The service also applies these
-three as CLI overrides so copied legacy configuration cannot silently expose the
-web UI, create a second tray, or loop a local client's input. The pc-only web UI
+The Porta build defaults to `origin_web_ui_allowed=pc`, no Sunshine tray and
+automatic remote-microphone default-source switching, matching Sunshine. The
+service applies only the web UI and tray policies as CLI overrides so copied
+legacy configuration cannot silently expose the web UI or create a second tray.
+The pc-only web UI
 actually binds loopback; LAN/Tailscale streaming keeps its existing wildcard or
 explicit bind address, ports, encryption and client authentication. Tailscale's
 CGNAT prefix remains LAN for streaming policy only.
@@ -242,10 +243,29 @@ adapter settings take precedence. The existing validation/fallback remains;
 capture/convert/encode/input algorithms and host latency instrumentation are
 unchanged. Actual Optimus hardware still needs a deployment validation.
 
-The remote phone microphone stays recordable by explicit source selection, with
-low PipeWire session priority; Porta does not force it as the default. Client-side
-manual selection of that virtual source can still create a loop, and disabling
-automatic switching does not provide acoustic echo cancellation.
+The existing microphone guardian selects `sunshine_microphone` after live audio
+arrives, remembers the previous default, and restores it when the microphone
+session ends or the host crashes. A user's source selection during the stream
+takes precedence. The system template runs as the selected user; the launcher
+provides that user's `HOME`, `XDG_RUNTIME_DIR=/run/user/<uid>`,
+`PULSE_SERVER=unix:/run/user/<uid>/pulse/native` and `PIPEWIRE_REMOTE=pipewire-0`.
+The guardian inherits these addresses, including before Plasma discovery, and
+uses the user's Pulse server without needing a graphical session.
+
+Set `microphone_switch_default = disabled` in `~/.config/porta/host/host.conf` to
+opt out. On first launch after upgrade, `porta-host-launch` removes only the exact
+LF-terminated `microphone_switch_default = disabled` line seeded by old builds,
+which previously enforced it regardless of user edits. The atomic config update
+is synced before `.microphone-default-v1.json` records completion; later launches
+preserve even that exact disabled line if the user adds it back. Other spellings,
+comments and settings are retained. The client's LocalRoleGuard and the host's
+outgoing-lock checks prevent simultaneous hosting and outgoing connections,
+removing the former software feedback path. This is not acoustic echo cancellation.
+
+Porta packages install only `src_assets/linux/porta/apps.json` (Desktop only) as
+`/usr/share/porta/host/apps.json`; upstream builds retain their own app list. Fresh
+host configs are seeded from that installed asset by the host's config loader,
+not by the Python launcher. Existing or adopted user `apps.json` files are kept.
 
 Only one user can own the default host ports at a time. The per-user template and
 caller-only toggle do not solve simultaneous multi-user hosting; port conflicts
@@ -273,6 +293,7 @@ SUNSHINE_TEST_ARTIFACTS_DIR=ARTIFACT_DIR SUNSHINE_TEST_RECOVERY_WAYLAND_ALIAS=1 
   heavy python3 tests/integration/linux/kwin_recovery_nested.py
 SUNSHINE_TEST_DURATION=45 heavy python3 tests/integration/linux/kwin_latency_nested.py ARTIFACT_DIR 60
 heavy python3 tests/integration/linux/porta_microphone_isolated.py ARTIFACT_DIR
+python3 tests/integration/linux/porta_install_staging.py cmake-build-kwin ARTIFACT_DIR
 ```
 
 Set a private `XDG_CONFIG_HOME`/`XDG_STATE_HOME` when running C++ tests directly.
