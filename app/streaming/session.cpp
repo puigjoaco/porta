@@ -57,6 +57,7 @@ static_assert(DesktopGestures::kGestureAppliedEventCode == SDL_CODE_PORTA_GESTUR
 #include <QtEndian>
 #include <QCoreApplication>
 #include <QTimer>
+#include <QPointer>
 #include <QThreadPool>
 #include <QSvgRenderer>
 #include <QPainter>
@@ -886,16 +887,51 @@ Session::~Session()
     SDL_DestroyMutex(m_DecoderLock);
 }
 
+void Session::initializeAsync(QQuickWindow* qtWindow)
+{
+    if (m_InitializationCancelled) m_InitializationCancelled->store(true);
+    auto cancelled = std::make_shared<std::atomic_bool>(false);
+    m_InitializationCancelled = cancelled;
+    struct Admission {
+        std::unique_ptr<OutgoingRoleLease> lease;
+        QString error;
+    };
+    auto admission = std::make_shared<Admission>();
+    const QPointer<QQuickWindow> window(qtWindow);
+    const bool hadWindow = qtWindow != nullptr;
+    // The worker owns only plain admission state, never Session or a GUI object.
+    auto thread = QThread::create([admission, cancelled] {
+        if (!cancelled->load()) admission->lease = OutgoingRoleLease::acquire(&admission->error);
+        if (cancelled->load()) admission->lease.reset();
+    });
+    connect(thread, &QThread::finished, this, [this, admission, cancelled, window, hadWindow] {
+        if (cancelled->load() || m_InterruptRequested || (hadWindow && !window)) {
+            admission->lease.reset();
+            emit initializationFinished(false);
+            return;
+        }
+        if (!admission->lease) {
+            emit displayLaunchError(admission->error);
+            emit initializationFinished(false);
+            return;
+        }
+        m_OutgoingRole = std::move(admission->lease);
+        emit initializationFinished(initialize(window));
+    });
+    connect(thread, &QThread::finished, thread, &QThread::deleteLater);
+    thread->start();
+}
+
 bool Session::initialize(QQuickWindow* qtWindow)
 {
     m_QtWindow = qtWindow;
     QString roleError;
-    auto role = OutgoingRoleLease::acquire(&roleError);
-    if (!role) {
+    if (!m_OutgoingRole) m_OutgoingRole = OutgoingRoleLease::acquire(&roleError);
+    if (!m_OutgoingRole) {
         emit displayLaunchError(roleError);
         return false;
     }
-    m_Preferences->refreshAutomaticSettings();
+    m_Preferences->refreshAutomaticSettings(qtWindow ? qtWindow->screen() : nullptr);
 
 #ifdef Q_OS_DARWIN
     if (qEnvironmentVariableIntValue("I_WANT_BUGGY_FULLSCREEN") == 0) {
@@ -943,6 +979,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "SDL_InitSubSystem(SDL_INIT_VIDEO) failed: %s",
                      SDL_GetError());
+        discard();
         return false;
     }
 
@@ -1230,7 +1267,6 @@ bool Session::initialize(QQuickWindow* qtWindow)
         return false;
     }
 
-    m_OutgoingRole = std::move(role);
     return true;
 }
 
@@ -1547,6 +1583,12 @@ private:
     void run() override
     {
 #ifdef Q_OS_LINUX
+        // KWin calls can take seconds. Join away from the GUI and before another
+        // session starts, so old gestures cannot act on its streaming window.
+        if (m_Session->m_DesktopGestures) {
+            m_Session->m_DesktopGestures->requestInterruption();
+            m_Session->m_DesktopGestures->wait();
+        }
         // Join capture before any connection/audio teardown or a new session.
         m_Session->m_Microphone.stop();
 #ifdef HAVE_FFMPEG
@@ -2123,6 +2165,7 @@ void Session::setShouldExit(bool quitHostApp)
 
 void Session::discard()
 {
+    if (m_InitializationCancelled) m_InitializationCancelled->store(true);
     // Active connections keep their role until DeferredSessionCleanupTask has
     // finished. Cancelled initialization can release immediately.
     if (s_ActiveSession != this) m_OutgoingRole.reset();
@@ -2179,6 +2222,7 @@ void Session::interrupt()
     // Porta: remembered across LiStartConnection(), which resets the
     // moonlight-common-c interrupt flag when it begins.
     m_InterruptRequested = true;
+    if (m_InitializationCancelled) m_InitializationCancelled->store(true);
 
     emit interruptRequested();
 
@@ -2387,12 +2431,12 @@ void Session::exec()
     // Hijack this thread to be the SDL main thread. We have to do this
     // because we want to suspend all Qt processing until the stream is over.
 #ifdef Q_OS_LINUX
-    DesktopGestures desktopGestures;
+    m_DesktopGestures = std::make_unique<DesktopGestures>();
     if (m_Preferences->desktopGestures) {
-        desktopGestures.start();
+        m_DesktopGestures->start();
     }
     auto gesturesAvailable = [&]() {
-        return m_Preferences->desktopGestures && desktopGestures.available();
+        return m_Preferences->desktopGestures && m_DesktopGestures->available();
     };
 #else
     auto gesturesAvailable = []() { return false; };
@@ -2801,8 +2845,7 @@ DispatchDeferredCleanup:
         m_GestureHintTimer = 0;
     }
 #ifdef Q_OS_LINUX
-    desktopGestures.requestInterruption();
-    desktopGestures.wait();
+    if (m_DesktopGestures) m_DesktopGestures->requestInterruption();
 #endif
     // Switch back to synchronous logging mode
     StreamUtils::exitAsyncLoggingMode();

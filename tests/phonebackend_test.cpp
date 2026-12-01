@@ -13,6 +13,9 @@
 #include <QTimer>
 #include <cassert>
 #include <iostream>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 
 static void executable(const QString& path, const QByteArray& content = "#!/bin/sh\nexit 0\n")
 {
@@ -133,7 +136,11 @@ int main(int argc, char** argv)
     lease.reset();
     assert(!OutgoingRoleLease::active());
     executable(bin + "/porta-hostctl", "#!/bin/sh\nprintf '%s\\n' '{\"busy\":true}'\n");
+    const int incoming = ::open((temporary.path() + "/porta-incoming.lock").toLocal8Bit(), O_RDWR | O_CLOEXEC);
+    assert(incoming >= 0 && ::flock(incoming, LOCK_EX | LOCK_NB) == 0);
     assert(!OutgoingRoleLease::acquire(&error) && error.contains("being controlled"));
+    assert(::flock(incoming, LOCK_UN) == 0);
+    ::close(incoming);
     assert(!OutgoingRoleLease::active());
     executable(bin + "/porta-hostctl", "#!/bin/sh\nprintf '%s\\n' 'invalid json'\n");
     lease = OutgoingRoleLease::acquire(&error);

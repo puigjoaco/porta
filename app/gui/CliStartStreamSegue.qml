@@ -15,13 +15,11 @@ Item {
     }
 
     function onSessionCreated(appName, session) {
-        var component = Qt.createComponent("StreamSegue.qml")
-        var segue = component.createObject(stackView, {
+        stackView.push("qrc:/gui/StreamSegue.qml", {
             "appName": appName,
             "session": session,
             "quitAfter": true
         })
-        stackView.push(segue)
     }
 
     function onLaunchFailed(message) {
@@ -89,9 +87,8 @@ Item {
         property string appName : ""
 
         function quitApp() {
-            var component = Qt.createComponent("QuitSegue.qml")
             var params = {"appName": appName, "quitRunningAppFn": function() { launcher.quitRunningApp() }}
-            stackView.push(component.createObject(stackView, params))
+            stackView.push("qrc:/gui/QuitSegue.qml", params)
         }
 
         onAccepted: quitApp()

@@ -62,12 +62,11 @@ FocusScope {
             quitDialog.open()
             return
         }
-        stackView.push(createStreamSegue(index, name, runningId === appid))
+        stackView.push("qrc:/gui/StreamSegue.qml", createStreamSegue(index, name, runningId === appid))
     }
 
     function createStreamSegue(index, name, isResume, currentComputerIndex) {
-        var component = Qt.createComponent("StreamSegue.qml")
-        return component.createObject(stackView, {
+        return {
             "appName": name,
             "session": appModel.createSessionForApp(index),
             "isResume": isResume,
@@ -75,15 +74,14 @@ FocusScope {
             "computerIndex": currentComputerIndex === undefined ? computerIndex : currentComputerIndex,
             "computerModel": homeModel(),
             "retryFactory": function(computerRow) { return appView.createStreamSegue(index, name, false, computerRow) }
-        })
+        }
     }
 
     function closeRunning() {
-        var component = Qt.createComponent("QuitSegue.qml")
-        stackView.push(component.createObject(stackView, {
+        stackView.push("qrc:/gui/QuitSegue.qml", {
             "appName": appModel.getRunningAppName(), "computerName": computerName,
             "quitRunningAppFn": function() { appModel.quitRunningApp() }
-        }))
+        })
     }
 
     ListView {
@@ -104,6 +102,7 @@ FocusScope {
             required property int index
             required property string name
             required property bool hidden
+            required property bool directLaunch
             required property bool running
             required property string boxart
             required property int appid
@@ -137,6 +136,7 @@ FocusScope {
                     appMenu.appId = wrapper.appid
                     appMenu.appRunning = wrapper.running
                     appMenu.appHidden = wrapper.hidden
+                    appMenu.appDirectLaunch = wrapper.directLaunch
                     appMenu.popup(anchor, anchor.width - appMenu.width, anchor.height + 4)
                 }
 
@@ -281,11 +281,13 @@ FocusScope {
 
     NavigableMenu {
         id: appMenu
+        objectName: "appMenu"
         property int appIndex: -1
         property string appName
         property int appId: 0
         property bool appRunning: false
         property bool appHidden: false
+        property bool appDirectLaunch: false
         initiator: list.currentItem
 
         NavigableMenuItem {
@@ -293,9 +295,10 @@ FocusScope {
             onTriggered: appView.launch(appMenu.appIndex, appMenu.appName, appMenu.appId)
         }
         NavigableMenuItem {
-            text: qsTr("Unhide")
-            visible: appMenu.appHidden
-            onTriggered: appModel.setAppHidden(appMenu.appIndex, false)
+            objectName: "toggleAppHidden"
+            text: appMenu.appHidden ? qsTr("Unhide") : qsTr("Hide")
+            enabled: appMenu.appHidden || (!appMenu.appRunning && !appMenu.appDirectLaunch)
+            onTriggered: appModel.setAppHidden(appMenu.appIndex, !appMenu.appHidden)
         }
         NavigableMenuItem {
             text: qsTr("Close on %1").arg(appView.computerName)
@@ -344,10 +347,9 @@ FocusScope {
             PortaButton { kind: "destructive"; text: qsTr("Close and connect"); onClicked: quitDialog.accept() }
         ]
         onAccepted: {
-            var component = Qt.createComponent("QuitSegue.qml")
             var index = nextIndex
             var name = nextName
-            stackView.push(component.createObject(stackView, {
+            stackView.push("qrc:/gui/QuitSegue.qml", {
                 "appName": runningName, "computerName": appView.computerName,
                 "quitRunningAppFn": function() { appModel.quitRunningApp() },
                 "nextSession": appModel.createSessionForApp(index), "nextAppName": name,
@@ -356,7 +358,7 @@ FocusScope {
                     "computerModel": appView.homeModel(),
                     "retryFactory": function() { return appView.createStreamSegue(index, name, false) }
                 }
-            }))
+            })
         }
     }
 }

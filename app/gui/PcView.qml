@@ -54,31 +54,29 @@ FocusScope {
 
     function openDesktop(index, name) {
         startupHandled = true
-        var component = Qt.createComponent("DesktopSegue.qml")
-        var segue = component.createObject(stackView, {
-            "computerIndex": index, "computerName": name, "computerModel": computerModel
-        })
+        var data = dataAt(index)
+        if (!data) return
         window.portalOrigin = surface.openingRect(window.contentItem)
-        stackView.push(segue, StackView.Immediate)
+        stackView.push("qrc:/gui/DesktopSegue.qml", {
+            computerIndex: index, computerUuid: data.uuid, computerName: name, computerModel: computerModel
+        }, StackView.Immediate)
     }
 
     function openPairing(index, name, uuid) {
         startupHandled = true
-        var component = Qt.createComponent("PairingView.qml")
-        var page = component.createObject(stackView, {
+        stackView.push("qrc:/gui/PairingView.qml", {
             "computerIndex": index, "computerName": name, "computerUuid": uuid, "computerModel": computerModel
         })
-        stackView.push(page)
     }
 
     function openFailure(index, name, wakeable) {
         startupHandled = true
-        var component = Qt.createComponent("DesktopSegue.qml")
-        var segue = component.createObject(stackView, {
-            "computerIndex": index, "computerName": name, "computerModel": computerModel,
-            "initialFailure": "noResponse"
+        var data = dataAt(index)
+        if (!data) return
+        stackView.push("qrc:/gui/DesktopSegue.qml", {
+            computerIndex: index, computerUuid: data.uuid, computerName: name, computerModel: computerModel,
+            initialFailure: "noResponse"
         })
-        stackView.push(segue)
     }
 
     function primaryAction(index, data) {
@@ -112,7 +110,6 @@ FocusScope {
 
     function openMenu(index, data, anchor, atPointer) {
         startupHandled = true
-        pcMenu.pcIndex = index
         pcMenu.pcData = data
         if (atPointer) {
             pcMenu.popup()
@@ -123,25 +120,26 @@ FocusScope {
     }
 
     function openApplications(showHidden) {
-        var component = Qt.createComponent("AppView.qml")
-        stackView.push(component.createObject(stackView, {
-            "computerIndex": pcMenu.pcIndex,
+        if (pcMenu.currentComputerIndex() < 0) return
+        stackView.push("qrc:/gui/AppView.qml", {
+            "computerIndex": pcMenu.currentComputerIndex(),
             "objectName": qsTr("Applications on %1").arg(pcMenu.pcData.name),
             "computerName": pcMenu.pcData.name,
             "showHiddenGames": showHidden
-        }))
+        })
     }
 
     function openRename(index, name) {
         startupHandled = true
-        renameDialog.pcIndex = index
+        var data = dataAt(index)
+        if (!data) return
+        renameDialog.pcUuid = data.uuid
         renameDialog.originalName = name
         renameDialog.open()
     }
 
     function openRemove(index, name, uuid) {
         startupHandled = true
-        removeDialog.pcIndex = index
         removeDialog.pcName = name
         removeDialog.pcUuid = uuid
         removeDialog.open()
@@ -339,11 +337,42 @@ FocusScope {
         }
     }
 
+    function testNetwork() {
+        if (networkDialog.testing) return
+        networkDialog.testing = true
+        networkDialog.resultText = qsTr("Porta is testing whether this network blocks required ports…")
+        networkDialog.open()
+        computerModel.testConnectionForComputer(computerModel.indexOfUuid(pcMenu.pcData.uuid))
+    }
+    Connections {
+        target: pcView.computerModel
+        function onConnectionTestCompleted(result, blockedPorts) {
+            networkDialog.testing = false
+            networkDialog.resultText = result === -1
+                ? qsTr("The network test server could not be reached. Check your Internet connection and try again.")
+                : result === 0 ? qsTr("This network does not appear to be blocking Porta. If you still cannot connect, check the remote computer's firewall.")
+                : qsTr("This network appears to be blocking Porta. Blocked ports:") + "\n" + blockedPorts
+        }
+    }
+    PortaDialog {
+        id: networkDialog
+        objectName: "networkTestDialog"
+        property bool testing: false
+        property string resultText
+        titleText: qsTr("Test Network")
+        ColumnLayout {
+            width: networkDialog.availableWidth
+            PortaSpinner { Layout.alignment: Qt.AlignHCenter; visible: networkDialog.testing; size: 24 }
+            PText { objectName: "networkTestResult"; Layout.fillWidth: true; text: networkDialog.resultText; wrapMode: Text.Wrap }
+        }
+        actions: [PortaButton { text: qsTr("Close"); kind: "text"; onClicked: networkDialog.close() }]
+    }
+
     // ---- Menu and dialogs -------------------------------------------------
 
     NavigableMenu {
         id: pcMenu
-        property int pcIndex: -1
+        function currentComputerIndex() { return pcView.computerModel.indexOfUuid(pcData.uuid || "") }
         property var pcData: ({})
         initiator: surface
 
@@ -360,21 +389,21 @@ FocusScope {
         NavigableMenuItem {
             text: qsTr("Turn on")
             visible: !pcMenu.pcData.online && !!pcMenu.pcData.wakeable
-            onTriggered: computerModel.wakeComputer(pcMenu.pcIndex)
+            onTriggered: { var index = pcMenu.currentComputerIndex(); if (index >= 0) computerModel.wakeComputer(index) }
         }
         NavigableMenuItem {
             text: pcMenu.pcData.paired ? qsTr("Pair again") : qsTr("Pair")
             visible: !!pcMenu.pcData.online
-            onTriggered: pcView.openPairing(pcMenu.pcIndex, pcMenu.pcData.name, pcMenu.pcData.uuid)
+            onTriggered: pcView.openPairing(pcMenu.currentComputerIndex(), pcMenu.pcData.name, pcMenu.pcData.uuid)
         }
         NavigableMenuItem {
             text: qsTr("Enter a code")
             visible: !!pcMenu.pcData.online && !pcMenu.pcData.paired
-            onTriggered: stackView.push("qrc:/gui/PairingView.qml", {computerIndex:pcMenu.pcIndex,computerName:pcMenu.pcData.name,computerUuid:pcMenu.pcData.uuid,computerModel:pcView.computerModel,enterCode:true})
+            onTriggered: stackView.push("qrc:/gui/PairingView.qml", {computerIndex:pcMenu.currentComputerIndex(),computerName:pcMenu.pcData.name,computerUuid:pcMenu.pcData.uuid,computerModel:pcView.computerModel,enterCode:true})
         }
         NavigableMenuItem {
             text: qsTr("Rename")
-            onTriggered: pcView.openRename(pcMenu.pcIndex, pcMenu.pcData.name)
+            onTriggered: pcView.openRename(pcMenu.currentComputerIndex(), pcMenu.pcData.name)
         }
         NavigableMenuItem {
             text: qsTr("Details")
@@ -384,18 +413,23 @@ FocusScope {
                 detailsDialog.open()
             }
         }
+        NavigableMenuItem {
+            objectName: "testNetwork"
+            text: qsTr("Test Network")
+            onTriggered: pcView.testNetwork()
+        }
         PortaMenuSeparator {}
         NavigableMenuItem {
             text: qsTr("Remove")
             destructive: true
-            onTriggered: pcView.openRemove(pcMenu.pcIndex, pcMenu.pcData.name, pcMenu.pcData.uuid)
+            onTriggered: pcView.openRemove(pcMenu.currentComputerIndex(), pcMenu.pcData.name, pcMenu.pcData.uuid)
         }
     }
 
 
     PortaDialog {
         id: renameDialog
-        property int pcIndex: -1
+        property string pcUuid
         property string originalName
         titleText: qsTr("Rename")
 
@@ -423,12 +457,11 @@ FocusScope {
             }
         ]
 
-        onAccepted: computerModel.renameComputer(pcIndex, nameField.text.trim())
+        onAccepted: { var index = computerModel.indexOfUuid(pcUuid); if (index >= 0) computerModel.renameComputer(index, nameField.text.trim()) }
     }
 
     PortaDialog {
         id: removeDialog
-        property int pcIndex: -1
         property string pcName
         property string pcUuid
         dialogWidth: 360
@@ -446,7 +479,8 @@ FocusScope {
                 StreamingPreferences.startupHost = ""
                 StreamingPreferences.save()
             }
-            computerModel.deleteComputer(pcIndex)
+            var index = computerModel.indexOfUuid(pcUuid)
+            if (index >= 0) computerModel.deleteComputer(index)
         }
     }
 

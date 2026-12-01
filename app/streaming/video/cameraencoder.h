@@ -25,12 +25,15 @@ public:
     void setSequence(uint32_t sequence) { m_Packetizer.setSequence(sequence); }
 
 private:
+    bool sendFrame(const unsigned char* data, int size, bool key, uint64_t timestamp,
+                   const CameraPacketizer::Sender& send);
     AVCodecContext* m_Encoder = nullptr;
     AVCodecContext* m_Decoder = nullptr;
     AVFrame* m_Frame = nullptr;
     AVFrame* m_Decoded = nullptr;
     SwsContext* m_Scale = nullptr;
     CameraPacketizer m_Packetizer;
+    bool m_NeedsIdr = true;
     int64_t m_FrameNumber = 0;
     uint64_t m_LastTimestamp = 0;
 };

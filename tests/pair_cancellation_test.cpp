@@ -81,6 +81,24 @@ int main(int argc,char**argv) {
         assert(elapsed.elapsed()<2000);assert(registeredSalt.isEmpty());
     }
     assert(registrations==2&&conflicts==0&&cancellations==2);
+    // A timeout/transport abort without a cancellation token must also cancel
+    // the exact salt, so the next getservercert is admitted immediately.
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        elapsed.restart();
+        {
+            NvPairingManager pairing(&computer);
+            QObject::connect(&pairing.m_Http, &NvHTTP::requestStarted, &app, [](QNetworkReply* reply) {
+                if (QUrlQuery(reply->url()).queryItemValue("phrase") == "getservercert")
+                    QTimer::singleShot(100, reply, &QNetworkReply::abort);
+            });
+            QSslCertificate cert;
+            try { pairing.pair("7.1.0.0", "1234", cert); }
+            catch (const QtNetworkReplyException&) {}
+        }
+        assert(elapsed.elapsed() < 2000);
+        assert(registeredSalt.isEmpty());
+    }
+    assert(registrations == 4 && conflicts == 0 && cancellations == 4);
     // Exercise the UI-facing owner: retry is requested before cancellation HTTP
     // cleanup finishes, rather than constructing a second manager afterwards.
     delayedCleanup=true;computer.uuid="cancel-retry";computer.appVersion="7.1.0.0";
@@ -92,15 +110,15 @@ int main(int argc,char**argv) {
         while(!condition()&&deadline.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents, 10); QThread::msleep(5); };
         assert(condition());
     };
-    manager.pairHost(&computer,"1234");until([&]{return registrations==3;});
+    manager.pairHost(&computer,"1234");until([&]{return registrations==5;});
     manager.cancelPairing(computer.uuid);
     manager.pairHost(&computer,"1234"); // Same event-loop turn as Cancel.
     assert(staleResults==0);
-    until([&]{return registrations==4;});
-    assert(conflicts==0&&cancellations==3&&staleResults==0);
+    until([&]{return registrations==6;});
+    assert(conflicts==0&&cancellations==5&&staleResults==0);
     manager.cancelPairing(computer.uuid);
     until([&]{return manager.m_PairCancellation.isEmpty();});
     QThreadPool::globalInstance()->waitForDone();
-    assert(cancellations==4&&registeredSalt.isEmpty()&&staleResults==0);
+    assert(cancellations==6&&registeredSalt.isEmpty()&&staleResults==0);
     std::cout<<"Pair request cancellation and synchronous completion return promptly\n";
 }

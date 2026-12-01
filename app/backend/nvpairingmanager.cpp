@@ -40,7 +40,7 @@ NvPairingManager::NvPairingManager(NvComputer* computer, std::shared_ptr<std::at
 
 NvPairingManager::~NvPairingManager()
 {
-    if (m_Cancelled && m_Cancelled->load() && !m_PairingSalt.isEmpty()) {
+    if (!m_PairingSalt.isEmpty()) {
         // Cancel just this attempt. Do not unpair a previously linked client.
         m_Http.setCancellation({});
         try {
@@ -409,5 +409,6 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
     }
 
     serverCert = std::move(unverifiedServerCert);
+    m_PairingSalt.clear(); // A completed attempt no longer owns pending host state.
     return PairState::PAIRED;
 }

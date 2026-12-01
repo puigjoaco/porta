@@ -403,10 +403,10 @@ void ComputerManager::startPolling()
 void ComputerManager::startPollingComputer(NvComputer* computer)
 {
     {
-        // uniqueAddresses() takes computer->lock itself; QReadWriteLock is not recursive.
-        QStringList addresses;
-        for (const auto& address : computer->uniqueAddresses()) addresses.append(address.address());
-        if (isLocalComputer(addresses)) return;
+        // Only the endpoint that answered identifies this host. Advertised and
+        // saved LAN addresses can coincide with interfaces on unrelated networks.
+        QReadLocker computerLock(&computer->lock);
+        if (isLocalComputer({computer->activeAddress.address()})) return;
     }
     if (m_PollingRef == 0) {
         return;
@@ -512,9 +512,8 @@ QVector<NvComputer*> ComputerManager::getComputers()
     // Return a sorted host list
     auto hosts = QVector<NvComputer*>::fromList(m_KnownHosts.values());
     hosts.erase(std::remove_if(hosts.begin(), hosts.end(), [](const NvComputer* host) {
-        QStringList addresses;
-        for (const auto& address : host->uniqueAddresses()) addresses.append(address.address());
-        return isLocalComputer(addresses);
+        QReadLocker computerLock(&host->lock);
+        return isLocalComputer({host->activeAddress.address()});
     }), hosts.end());
     std::stable_sort(hosts.begin(), hosts.end(), [](const NvComputer* host1, const NvComputer* host2) {
         return host1->name.toLower() < host2->name.toLower();
@@ -920,8 +919,13 @@ private:
     {
         // Use the placeholder UID for the initial poll, then we'll switch to the real one if it's not GFE
         QStringList resolved;
-        const auto info = QHostInfo::fromName(m_Address.address());
-        for (const auto& address : info.addresses()) resolved.append(address.toString());
+        const QHostAddress literal(m_Address.address());
+        if (!literal.isNull()) {
+            resolved.append(literal.toString());
+        } else {
+            const auto info = QHostInfo::fromName(m_Address.address());
+            for (const auto& address : info.addresses()) resolved.append(address.toString());
+        }
         if (isLocalComputer(resolved)) {
             if (!m_Mdns) {
                 emit manualAddResult(m_Address.address(), QString(), ComputerManager::AR_INVALID, false, m_RequestId);

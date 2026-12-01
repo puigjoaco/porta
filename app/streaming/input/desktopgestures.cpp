@@ -123,7 +123,7 @@ void DesktopGestures::run()
                     const auto action = device.swipe.sync();
                     if (action != ThreeFingerSwipe::Action::None) {
                         const bool minimize = action == ThreeFingerSwipe::Action::Minimize;
-                        if (toggleWindow(minimize, scripting, scriptName)) {
+                        if (toggleWindow(minimize, scripting, scriptName) && !isInterruptionRequested()) {
                             // Let the session hide its gesture hint and note the round trip.
                             SDL_Event applied = {};
                             applied.type = SDL_USEREVENT;

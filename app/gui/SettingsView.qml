@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtCore
+import QtQuick.Window
 import StreamingPreferences 1.0
 import PortaTheme 1.0
 
@@ -14,8 +15,27 @@ FocusScope {
     Settings { id: appearanceSettings; category:"appearance"; property string theme:"system" }
     Component.onCompleted: Porta.appearance=appearanceSettings.theme
     function save() { StreamingPreferences.save() }
+    function revealFocus(flick, item) {
+        var ancestor = item
+        while (ancestor && ancestor !== flick.contentItem) ancestor = ancestor.parent
+        if (!ancestor) return
+        var rect = item.mapToItem(flick.contentItem, 0, 0)
+        if (rect.y < flick.contentY) flick.contentY = Math.max(0, rect.y - 8)
+        else if (rect.y + item.height > flick.contentY + flick.height)
+            flick.contentY = Math.min(Math.max(0, flick.contentHeight - flick.height), rect.y + item.height - flick.height + 8)
+    }
+    function ensureFocusVisible() {
+        var item = settingsPage.Window.window ? settingsPage.Window.window.activeFocusItem : null
+        if (!item) return
+        revealFocus(rightScroll, item)
+        revealFocus(page, item)
+    }
+    Connections {
+        target: settingsPage.Window.window
+        function onActiveFocusItemChanged() { settingsPage.ensureFocusVisible() }
+    }
     Flickable {
-        id: page; anchors.fill:parent; clip:true
+        id: page; objectName: "settingsOuterScroll"; anchors.fill:parent; clip:true
         contentWidth:width; contentHeight: settingsPage.narrow ? selfPanel.height+rightPanel.height+28 : height
         boundsBehavior:Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar {}
@@ -40,6 +60,7 @@ FocusScope {
             height:settingsPage.narrow?column.implicitHeight+40:page.height-16
             radius:24; color:Porta.hero; border.width:1; border.color:Porta.edge
             Flickable {
+                id: rightScroll; objectName: "settingsInnerScroll"
                 anchors.fill:parent; clip:true; contentWidth:width; contentHeight:column.implicitHeight+60
                 boundsBehavior:Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar {}
@@ -107,7 +128,7 @@ FocusScope {
                         contentItem:RowLayout { PText {Layout.fillWidth:true;text:qsTr("Advanced");size:14.5;weight:570} PText {text:"›";color:Porta.ink3;size:20} }
                         background:Rectangle {radius:18;color:advanced.hovered?Porta.tile3:Porta.tile2;border.width:advanced.visualFocus?2:0;border.color:Porta.focus}
                     }
-                    PortaButton { Layout.alignment:Qt.AlignHCenter; text:qsTr("Licenses"); kind:"text"; onClicked:licenses.open() }
+                    PortaButton { objectName:"settingsLicenses"; Layout.alignment:Qt.AlignHCenter; text:qsTr("Licenses"); kind:"text"; onClicked:licenses.open() }
                 }
             }
         }

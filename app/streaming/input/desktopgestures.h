@@ -4,8 +4,8 @@
 
 #include <atomic>
 
-// Lives on the stack inside Session::exec(). No input device is opened before
-// streaming, and destruction stops and joins the reader before session cleanup.
+// Session owns this worker. Deferred cleanup stops and joins it away from the
+// GUI thread before another session can open a streaming window.
 class DesktopGestures : public QThread
 {
 public:

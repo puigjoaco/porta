@@ -12,13 +12,19 @@ FocusScope {
     readonly property bool narrow: width <= 720
     readonly property var filtered: devices.filter(function(d) { return normalized(d.name).indexOf(normalized(search.text)) >= 0 })
     readonly property var selected: {
-        for (var i=0;i<devices.length;i++) if (devices[i].key === selectedKey) return devices[i]
-        return devices.length ? devices[0] : null
+        for (var i=0;i<filtered.length;i++) if (filtered[i].key === selectedKey) return filtered[i]
+        return null
+    }
+    onFilteredChanged: {
+        if (!filtered.some(function(d) { return d.key === home.selectedKey })) {
+            selectedKey = filtered.length ? filtered[0].key : ""
+        }
     }
     readonly property bool scrolled: page.contentY > 0
     property real selectionOffset:0
     onSelectedKeyChanged: if(!Porta.reducedMotion) selectionEnter.restart()
     NumberAnimation { id:selectionEnter;target:home;property:"selectionOffset";from:1;to:0;duration:450;easing.type:Easing.BezierSpline;easing.bezierCurve:[0.2,0.8,0.2,1,1,1] }
+    // User selection only; discovery/filter reconciliation must not cancel startup.
     signal selectedDevice(string key)
     signal action(var device)
     signal addRequested()
@@ -70,6 +76,7 @@ FocusScope {
                         font.family: Porta.fontFamily; font.pixelSize: 15
                         color: Porta.ink; placeholderTextColor: Porta.ink3
                         selectByMouse: true
+                        onTextEdited: home.selectedDevice(home.selectedKey)
                         Accessible.name: placeholderText
                         background: Rectangle { radius: 12; color: Porta.tile2; border.width: search.activeFocus ? 1.5 : 0; border.color: Porta.focus }
                         PIcon { x: 14; anchors.verticalCenter: parent.verticalCenter; glyph: "search"; size: 16; color: Porta.ink3 }

@@ -85,7 +85,7 @@ Item {
             var component=Qt.createComponent("../../app/gui/PairingView.qml")
             compare(component.status,Component.Ready,component.errorString())
             var page=component.createObject(window,{computerName:"Peer",computerUuid:"peer",computerIndex:0,computerModel:pairingModel})
-            stackView.push(page,StackView.Immediate);compare(page.waiting,true)
+            stackView.push(page,StackView.Immediate);tryCompare(page,"waiting",true)
             var cancelled=pairingModel.cancellations
             stackView.pop(null,StackView.Immediate);compare(page.abandoned,true);compare(page.connected,false)
             compare(pairingModel.cancellations,cancelled+1)
