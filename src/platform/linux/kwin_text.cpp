@@ -9,9 +9,19 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <deque>
+#include <functional>
+#include <future>
+#include <iostream>
+#include <sstream>
+
+#ifdef SUNSHINE_BUILD_KWIN
+  #include "src/logging.h"
+#endif
 #include <gio/gio.h>
 #include <linux/input-event-codes.h>
 #include <memory>
@@ -27,6 +37,41 @@
 
 namespace kwin {
   namespace {
+    /** @brief Even session-bus authentication has a deadline on the private executor. */
+    GDBusConnection *session_bus() {
+      struct request {
+        bool done = false;
+        GDBusConnection *connection = nullptr;
+      } result;
+
+      auto *context = g_main_context_new();
+      g_main_context_push_thread_default(context);
+      auto *cancel = g_cancellable_new();
+      auto *timeout = g_timeout_source_new(2000);
+      g_source_set_callback(timeout, [](void *data) -> gboolean {
+        g_cancellable_cancel(static_cast<GCancellable *>(data));
+        return G_SOURCE_REMOVE;
+      },
+                            cancel,
+                            nullptr);
+      g_source_attach(timeout, context);
+      g_bus_get(G_BUS_TYPE_SESSION, cancel, [](GObject *, GAsyncResult *reply, void *data) {
+        auto &value = *static_cast<request *>(data);
+        value.connection = g_bus_get_finish(reply, nullptr);
+        value.done = true;
+      },
+                &result);
+      while (!result.done) {
+        g_main_context_iteration(context, true);
+      }
+      g_source_destroy(timeout);
+      g_source_unref(timeout);
+      g_object_unref(cancel);
+      g_main_context_pop_thread_default(context);
+      g_main_context_unref(context);
+      return result.connection;
+    }
+
     /** @brief Snapshot the layout group through KWin's session D-Bus API. */
     std::optional<std::uint32_t> current_layout(GDBusConnection *bus) {
       if (!bus) {
@@ -88,12 +133,18 @@ namespace kwin {
     /** @brief Find the real Caps Lock position in the active layout; never guess a physical key. */
     std::optional<unsigned> caps_position(const std::string &text, unsigned layout) {
       std::unique_ptr<xkb_context, decltype(&xkb_context_unref)> context {xkb_context_new(XKB_CONTEXT_NO_FLAGS), xkb_context_unref};
-      if (!context || text.empty()) return std::nullopt;
+      if (!context || text.empty()) {
+        return std::nullopt;
+      }
       std::unique_ptr<xkb_keymap, decltype(&xkb_keymap_unref)> map {xkb_keymap_new_from_string(context.get(), text.c_str(), XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS), xkb_keymap_unref};
-      if (!map) return std::nullopt;
+      if (!map) {
+        return std::nullopt;
+      }
       for (auto key = xkb_keymap_min_keycode(map.get()); key <= xkb_keymap_max_keycode(map.get()); ++key) {
         const xkb_keysym_t *symbols = nullptr;
-        if (key >= 8 && xkb_keymap_key_get_syms_by_level(map.get(), key, layout, 0, &symbols) == 1 && symbols[0] == XKB_KEY_Caps_Lock) return key - 8;
+        if (key >= 8 && xkb_keymap_key_get_syms_by_level(map.get(), key, layout, 0, &symbols) == 1 && symbols[0] == XKB_KEY_Caps_Lock) {
+          return key - 8;
+        }
       }
       return std::nullopt;
     }
@@ -108,11 +159,16 @@ namespace kwin {
         bound.keyboard = wl_seat_get_keyboard(bound.seat);
         static constexpr wl_keyboard_listener listener {
           keyboard_map,
-          [](void *, wl_keyboard *, std::uint32_t, wl_surface *, wl_array *) {},
-          [](void *, wl_keyboard *, std::uint32_t, wl_surface *) {},
-          [](void *, wl_keyboard *, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {},
-          [](void *, wl_keyboard *, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {},
-          [](void *, wl_keyboard *, std::int32_t, std::int32_t) {}
+          [](void *, wl_keyboard *, std::uint32_t, wl_surface *, wl_array *) {
+          },
+          [](void *, wl_keyboard *, std::uint32_t, wl_surface *) {
+          },
+          [](void *, wl_keyboard *, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {
+          },
+          [](void *, wl_keyboard *, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {
+          },
+          [](void *, wl_keyboard *, std::int32_t, std::int32_t) {
+          }
         };
         wl_keyboard_add_listener(bound.keyboard, &listener, &bound);
       } else if (std::strcmp(interface, "org_kde_kwin_keystate") == 0) {
@@ -128,68 +184,6 @@ namespace kwin {
     /** @brief Mark a bounded display synchronization complete. */
     void synced(void *data, wl_callback *, std::uint32_t) {
       *static_cast<bool *>(data) = true;
-    }
-
-    /**
-     * @brief Complete a display sync without an unbounded wait if the compositor stalls.
-     * @param display Persistent connection shared by all keyboard and text events.
-     * @param stalled Set when the deadline passed on a healthy socket (compositor busy, e.g. a modeset).
-     * @return True when all preceding requests have been processed.
-     */
-    bool roundtrip(wl_display *display, bool *stalled = nullptr) {
-      bool done = false;
-      auto *callback = wl_display_sync(display);
-      if (!callback) {
-        return false;
-      }
-      static constexpr wl_callback_listener listener {synced};
-      wl_callback_add_listener(callback, &listener, &done);
-      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-      bool success = true;
-      while (!done) {
-        if (wl_display_dispatch_pending(display) < 0) {
-          success = false;
-          break;
-        }
-        if (done) {
-          break;
-        }
-        if (wl_display_prepare_read(display) != 0) {
-          continue;
-        }
-        const int flushed = wl_display_flush(display);
-        if (flushed < 0 && errno != EAGAIN) {
-          wl_display_cancel_read(display);
-          success = false;
-          break;
-        }
-        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
-        pollfd fd {wl_display_get_fd(display), short(POLLIN | (flushed < 0 ? POLLOUT : 0)), 0};
-        const int ready = remaining > 0 ? poll(&fd, 1, static_cast<int>(remaining)) : 0;
-        if (ready <= 0 || (fd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
-          wl_display_cancel_read(display);
-          if (ready < 0 && errno == EINTR) continue;
-          if (ready == 0 && stalled) *stalled = true;
-          success = false;
-          break;
-        }
-        if (!(fd.revents & POLLIN)) {
-          wl_display_cancel_read(display);
-          continue; // Writable again: flush the remainder before waiting for the barrier.
-        }
-        if (wl_display_read_events(display) < 0) {
-          success = false;
-          break;
-        }
-      }
-      wl_callback_destroy(callback);
-      return success;
-    }
-
-    /** @brief Refresh the compositor state after an input-device write. */
-    bool refresh(wl_display *display, bindings &bound) {
-      org_kde_kwin_keystate_fetchStates(bound.keys);
-      return roundtrip(display);
     }
 
     /** @brief Only Sunshine-owned modifiers are suspended around exact text injection. */
@@ -284,7 +278,9 @@ namespace kwin {
     };
 
     for (const auto &[vk, code] : special_keys) {
-      if (vk == key_code) return code;
+      if (vk == key_code) {
+        return code;
+      }
     }
 
     if (key_code >= 0x30 && key_code <= 0x39) {
@@ -381,304 +377,852 @@ namespace kwin {
     return -1;
   }
 
-
-  /** @brief One selected Wayland device and its owned input state for the stream. */
+  /** @brief A stream-owned executor: only its thread ever touches Wayland or D-Bus. */
   struct keyboard::impl {
-    std::mutex mutex; ///< Serializes requests and their acknowledgments.
-    wl_display *display = nullptr; ///< Private connection shared by keyboard and pointer requests.
-    bindings bound; ///< Protocol objects and observed Caps Lock state.
-    std::set<unsigned> held; ///< Evdev keys currently owned by this device.
-    std::set<unsigned> buttons; ///< Evdev pointer buttons currently owned by this device.
-    bool attempted = false; ///< Forbids reconnection or backend promotion within a stream.
+    using clock = std::chrono::steady_clock;
+    enum class kind {
+      start,
+      key,
+      motion,
+      button,
+      scroll,
+      text,
+      release,
+      drain
+    };
 
-    int wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);  ///< Wake the asynchronous reader/flusher.
-    bool needs_flush = false;  ///< Requests buffered under socket backpressure; protected by mutex.
-    std::jthread io;  ///< Pumps events without holding the input mutex while polling.
+    struct event {
+      kind type;
+      double x = 0, y = 0;
+      bool flag = false;
+      std::string text;
+      std::function<void()> plain_scroll;
+      std::shared_ptr<std::promise<text_result>> completion;
+      clock::time_point queued = clock::now();
+    };
 
-    /** @brief Wake socket I/O after startup, backpressure or shutdown. */
-    void wake() {
-      uint64_t value = 1;
-      if (wake_fd >= 0) {
-        ssize_t result;
-        do {
-          result = write(wake_fd, &value, sizeof(value));
-        } while (result < 0 && errno == EINTR);
+    std::mutex mutex;  ///< Protects only the mailbox, never held across I/O.
+    std::deque<event> queue;
+    std::atomic<bool> fallback {false};
+    bool suspended = false;
+    std::atomic<bool> overflow {false};
+    std::atomic<std::uint64_t> rejected {0};
+    bool closing = false;
+    bool discard_on_close = false;  ///< Explicit stream end cancels work; ordinary destruction drains accepted work.
+    int wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    std::function<void(unsigned, bool)> release_fallback;
+    std::jthread io;
+
+    // Everything below belongs exclusively to io.
+    wl_display *display = nullptr;
+    bindings bound;
+    std::set<unsigned> held, buttons, release_keys, release_buttons;
+    // A queued release is still our responsibility until its epoch acknowledges it.
+    std::set<unsigned> possible_keys, possible_buttons;
+    bool attempted = false, selected = false, recovering = false;
+    unsigned epoch = 0, retries = 0;
+    clock::time_point retry_at {}, pressure_since {}, last_report = clock::now(), last_failure {};
+    bool needs_flush = false, pressure_warned = false, active = false, abnormal = false;
+    std::uint64_t relative = 0, absolute = 0, queued_count = 0, dropped = 0;
+    std::uint64_t flush_ok = 0, flush_again = 0, flush_fail = 0, barrier_count = 0, barrier_timeouts = 0;
+    long barrier_max_ms = 0, pressure_max_ms = 0;
+    wl_callback *barrier = nullptr;
+    bool barrier_done = false;
+    clock::time_point barrier_started {};
+    std::function<void()> after_barrier;
+    std::shared_ptr<std::promise<text_result>> barrier_completion;
+    bool batch_failed = false;
+
+    static void log(bool warn, const std::string &message) {
+#ifdef SUNSHINE_BUILD_KWIN
+      if (warn) {
+        BOOST_LOG(warning) << message;
+      } else {
+        BOOST_LOG(debug) << message;
       }
+#else
+      std::clog << (warn ? "Warning: " : "Debug: ") << message << '\n';
+#endif
     }
 
-    /** @brief Start private connection I/O; ordinary input never waits for this thread. */
-    impl() {
+    void wake() {
+      std::uint64_t value = 1;
       if (wake_fd < 0) {
         return;
       }
-      io = std::jthread([this](std::stop_token stop) {
-        while (!stop.stop_requested()) {
-          std::unique_lock lock {mutex};
-          pollfd fds[] {{display ? wl_display_get_fd(display) : -1, short(POLLIN | (needs_flush ? POLLOUT : 0)), 0}, {wake_fd, POLLIN, 0}};
-          lock.unlock();
-          const int ready = poll(fds, 2, -1);
-          lock.lock();
-          if (stop.stop_requested()) {
-            break;
-          }
-          if (ready < 0 && errno == EINTR) {
-            continue;
-          }
-          if (fds[1].revents & POLLIN) {
-            uint64_t value;
-            ssize_t result;
-            do {
-              result = read(wake_fd, &value, sizeof(value));
-            } while (result < 0 && errno == EINTR);
-          }
-          if (!display || fds[0].fd != wl_display_get_fd(display)) {
-            continue;
-          }
-          bool healthy = ready >= 0 && !(fds[0].revents & (POLLERR | POLLHUP | POLLNVAL));
-          if (healthy && (fds[0].revents & POLLIN)) {
-            // A synchronous text barrier may have drained readability while we
-            // waited for mutex. Recheck after prepare_read to avoid blocking.
-            while (wl_display_prepare_read(display) != 0) {
-              if (wl_display_dispatch_pending(display) < 0) {
-                healthy = false;
-                break;
-              }
-            }
-            if (healthy) {
-              pollfd readable {fds[0].fd, POLLIN, 0};
-              if (poll(&readable, 1, 0) > 0 && (readable.revents & POLLIN)) {
-                healthy = wl_display_read_events(display) >= 0;
-              } else {
-                wl_display_cancel_read(display);
-              }
-              if (healthy) {
-                healthy = wl_display_dispatch_pending(display) >= 0;
-              }
-            }
-          }
-          if (healthy && needs_flush) {
-            const int result = wl_display_flush(display);
-            needs_flush = result < 0 && errno == EAGAIN;
-            healthy = result >= 0 || needs_flush;
-          }
-          if (!healthy) {
-            reset();
-          }
+      ssize_t result;
+      do {
+        result = write(wake_fd, &value, sizeof(value));
+      } while (result < 0 && errno == EINTR);
+    }
+
+    text_result submit(event value) {
+      std::lock_guard lock {mutex};
+      if (closing || wake_fd < 0 || fallback.load()) {
+        return text_result::failed;
+      }
+      if (suspended || queue.size() >= 65536) {
+        if (value.completion) {
+          value.completion->set_value(text_result::failed);
         }
-      });
-    }
-
-    /** @brief Stop I/O before balancing held input and destroying protocol objects. */
-    ~impl() {
-      io.request_stop();
+        if (!suspended) {
+          overflow = true;
+        }
+        ++rejected;
+        wake();
+        return text_result::sent;
+      }
+      queue.push_back(std::move(value));
       wake();
-      if (io.joinable()) {
-        io.join();
+      return text_result::sent;
+    }
+
+    text_result wait(kind type) {
+      auto completion = std::make_shared<std::promise<text_result>>();
+      auto result = completion->get_future();
+      event value {type};
+      value.completion = completion;
+      if (submit(std::move(value)) != text_result::sent) {
+        return text_result::failed;
       }
-      reset();
-      if (wake_fd >= 0) {
-        close(wake_fd);
+      return result.get();
+    }
+
+    /** @brief Capture the first failure before disposing the display, then rate-limit repeats. */
+    void failure(const char *operation, int error_number = errno, short revents = 0) {
+      abnormal = batch_failed = true;
+      const auto now = clock::now();
+      if (last_failure != clock::time_point {} && now - last_failure < std::chrono::seconds(5)) {
+        return;
+      }
+      last_failure = now;
+      const wl_interface *interface = nullptr;
+      std::uint32_t object = 0;
+      const int display_error = display ? wl_display_get_error(display) : 0;
+      const auto protocol_error = display && display_error == EPROTO ? wl_display_get_protocol_error(display, &interface, &object) : 0;
+      std::ostringstream message;
+      message << "KWin input failure operation=" << operation << " errno=" << error_number
+              << " display_error=" << display_error << " protocol_error=" << protocol_error
+              << " interface=" << (interface ? interface->name : "none") << " object=" << object
+              << " revents=" << revents << " state=" << (recovering ? "recovering" : "connected")
+              << " epoch=" << epoch << " held_keys=" << held.size() << " held_buttons=" << buttons.size();
+      log(true, message.str());
+    }
+
+    void pressure(bool blocked) {
+      const auto now = clock::now();
+      if (blocked && pressure_since == clock::time_point {}) {
+        pressure_since = now;
+      }
+      if (pressure_since != clock::time_point {} && now - pressure_since >= std::chrono::seconds(1) && !pressure_warned) {
+        log(true, "KWin input backpressure >1s epoch=" + std::to_string(epoch));
+        pressure_warned = abnormal = true;
+      }
+      if (pressure_since != clock::time_point {}) {
+        pressure_max_ms = std::max(pressure_max_ms, static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(now - pressure_since).count()));
+      }
+      if (!blocked) {
+        pressure_since = {};
+        pressure_warned = false;
       }
     }
 
-    /** @brief Balance owned input without moving it to another source. */
-    void release() {
-      if (display && bound.input) {
-        for (auto key : held) org_kde_kwin_fake_input_keyboard_key(bound.input, key, WL_KEYBOARD_KEY_STATE_RELEASED);
-        for (auto button : buttons) org_kde_kwin_fake_input_button(bound.input, button, WL_POINTER_BUTTON_STATE_RELEASED);
-        roundtrip(display);
+    bool flush() {
+      const int result = wl_display_flush(display);
+      if (result >= 0) {
+        ++flush_ok;
+        needs_flush = false;
+        pressure(false);
+        return true;
+      }
+      if (errno == EAGAIN) {
+        ++flush_again;
+        needs_flush = true;
+        pressure(true);
+        return true;
+      }
+      ++flush_fail;
+      failure("flush");
+      return false;
+    }
+
+    void report() {
+      const auto now = clock::now();
+      pressure(needs_flush);
+      if (now - last_report < std::chrono::seconds(5) || !active) {
+        return;
+      }
+      std::size_t depth;
+      long oldest = 0;
+      {
+        std::lock_guard lock {mutex};
+        depth = queue.size();
+        if (depth) {
+          oldest = std::chrono::duration_cast<std::chrono::milliseconds>(now - queue.front().queued).count();
+        }
+      }
+      std::ostringstream message;
+      message << "KWin input stats relative=" << relative << " absolute=" << absolute << " submitted=" << queued_count
+              << " dropped=" << (dropped + rejected.exchange(0)) << " queue=" << depth << " oldest_ms=" << oldest
+              << " flush_ok=" << flush_ok << " flush_eagain=" << flush_again << " flush_fail=" << flush_fail
+              << " backpressure_ms=" << (needs_flush ? std::chrono::duration_cast<std::chrono::milliseconds>(now - pressure_since).count() : 0)
+              << " backpressure_max_ms=" << pressure_max_ms
+              << " barriers=" << barrier_count << " barrier_max_ms=" << barrier_max_ms << " barrier_timeouts=" << barrier_timeouts
+              << " epoch=" << epoch << " state=" << (fallback.load() ? "fallback" : recovering ? "recovering" :
+                                                                                                 "connected")
+              << " held_keys=" << held.size() << " held_buttons=" << buttons.size();
+      log(abnormal || needs_flush || recovering || oldest > 1000, message.str());
+      last_report = now;
+      abnormal = false;
+      active = depth || needs_flush || barrier || recovering || !held.empty() || !buttons.empty();
+      relative = absolute = queued_count = dropped = flush_ok = flush_again = flush_fail = barrier_count = barrier_timeouts = 0;
+      barrier_max_ms = pressure_max_ms = 0;
+    }
+
+    /** @brief Cancel ambiguous work. No event from a failed epoch is ever retried. */
+    void discard() {
+      std::deque<event> abandoned;
+      {
+        std::lock_guard lock {mutex};
+        abandoned.swap(queue);
+      }
+      for (auto &value : abandoned) {
+        if (value.completion) {
+          value.completion->set_value(text_result::failed);
+        }
+        ++dropped;
+      }
+    }
+
+    /** @brief Cancel a fence without executing its deferred non-release action. */
+    void cancel_barrier() {
+      if (barrier) {
+        wl_callback_destroy(barrier);
+      }
+      barrier = nullptr;
+      after_barrier = {};
+      if (barrier_completion) {
+        barrier_completion->set_value(text_result::failed);
+      }
+      barrier_completion.reset();
+    }
+
+    void disconnect() {
+      cancel_barrier();
+      if (bound.input) {
+        org_kde_kwin_fake_input_destroy(bound.input);
+      }
+      if (bound.keys) {
+        org_kde_kwin_keystate_destroy(bound.keys);
+      }
+      if (bound.keyboard) {
+        wl_keyboard_destroy(bound.keyboard);
+      }
+      if (bound.seat) {
+        wl_seat_destroy(bound.seat);
+      }
+      if (display) {
+        wl_display_disconnect(display);
+      }
+      display = nullptr;
+      bound = {};
+      needs_flush = false;
+      pressure(false);
+    }
+
+    void stroke(unsigned key, bool down) {
+      org_kde_kwin_fake_input_keyboard_key(bound.input, key, down ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED);
+    }
+
+    void releases() {
+      for (auto key : held) {
+        stroke(key, false);
+      }
+      for (auto button : buttons) {
+        org_kde_kwin_fake_input_button(bound.input, button, WL_POINTER_BUTTON_STATE_RELEASED);
       }
       held.clear();
       buttons.clear();
     }
-    /** @brief Release the old source before disposing it, including during a source failure. */
-    void reset() {
-      release();
-      if (bound.input) org_kde_kwin_fake_input_destroy(bound.input);
-      if (bound.keys) org_kde_kwin_keystate_destroy(bound.keys);
-      if (bound.keyboard) wl_keyboard_destroy(bound.keyboard);
-      if (bound.seat) wl_seat_destroy(bound.seat);
-      if (display) wl_display_disconnect(display);
-      display = nullptr;
-      needs_flush = false;
-      bound = {};
-      wake();
+
+    void recover() {
+      // Try to balance the old device if the transport can still accept writes.
+      // Keep the release set as well: the compositor may have consumed only a prefix.
+      release_keys.insert(possible_keys.begin(), possible_keys.end());
+      release_buttons.insert(possible_buttons.begin(), possible_buttons.end());
+      if (display && bound.input && !wl_display_get_error(display)) {
+        releases();
+        wl_display_flush(display);
+      }
+      held.clear();
+      buttons.clear();
+      possible_keys.clear();
+      possible_buttons.clear();
+      disconnect();
+      {
+        std::lock_guard lock {mutex};
+        suspended = true;
+      }
+      discard();
+      recovering = selected;
+      retry_at = clock::now() + std::chrono::milliseconds(250);
+      abnormal = batch_failed = true;
     }
 
-    /**
-     * @brief Discover or acknowledge this same connection; never replay a possibly submitted event.
-     * @return Sent on acknowledgment, unavailable on initial discovery failure, otherwise failed.
-     */
+    /** @brief Hand unacknowledged releases to the existing fallback device, never replay presses. */
+    void fallback_releases() {
+      if (!release_keys.empty() || !release_buttons.empty()) {
+        log(true, "KWin input balancing unacknowledged releases through fallback keys=" + std::to_string(release_keys.size()) + " buttons=" + std::to_string(release_buttons.size()));
+        if (release_fallback) {
+          for (auto key : release_keys) {
+            release_fallback(key, false);
+          }
+          for (auto button : release_buttons) {
+            release_fallback(button, true);
+          }
+          release_keys.clear();
+          release_buttons.clear();
+        }
+      }
+    }
+
+    /** @brief Bounded startup/text barrier on io, never under the producer's mutex. */
+    bool sync() {
+      bool done = false;
+      auto *callback = wl_display_sync(display);
+      if (!callback) {
+        failure("sync-create");
+        return false;
+      }
+      static constexpr wl_callback_listener listener {synced};
+      wl_callback_add_listener(callback, &listener, &done);
+      const auto started = clock::now();
+      bool success = true;
+      ++barrier_count;
+      while (!done) {
+        if (clock::now() - started >= std::chrono::seconds(2)) {
+          ++barrier_timeouts;
+          failure("sync-timeout", ETIMEDOUT);
+          success = false;
+          break;
+        }
+        if (wl_display_dispatch_pending(display) < 0) {
+          failure("dispatch");
+          success = false;
+          break;
+        }
+        if (done) {
+          break;
+        }
+        if (wl_display_prepare_read(display) != 0) {
+          continue;
+        }
+        if (!flush()) {
+          wl_display_cancel_read(display);
+          success = false;
+          break;
+        }
+        pollfd fd {wl_display_get_fd(display), short(POLLIN | (needs_flush ? POLLOUT : 0)), 0};
+        const int ready = poll(&fd, 1, 100);
+        if (ready < 0 || (fd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+          wl_display_cancel_read(display);
+          if (ready < 0 && errno == EINTR) {
+            continue;
+          }
+          failure("sync-poll", ready < 0 ? errno : 0, fd.revents);
+          success = false;
+          break;
+        }
+        if (fd.revents & POLLIN) {
+          if (wl_display_read_events(display) < 0) {
+            failure("sync-read");
+            success = false;
+            break;
+          }
+        } else {
+          wl_display_cancel_read(display);
+        }
+        report();
+      }
+      barrier_max_ms = std::max(barrier_max_ms, static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - started).count()));
+      wl_callback_destroy(callback);
+      if (success) {
+        possible_keys = held;
+        possible_buttons = buttons;
+      }
+      return success;
+    }
+
     text_result connect() {
-      if (display) return settle();
-      if (attempted) return text_result::failed; // Pinned for the stream, even after compositor loss.
+      if (display) {
+        return text_result::sent;
+      }
+      if (attempted && !selected) {
+        return text_result::failed;
+      }
       attempted = true;
-      if (wake_fd < 0) {
+      display = wl_display_connect(nullptr);
+      if (!display) {
+        failure("connect");
         return text_result::unavailable;
       }
-      display = wl_display_connect(nullptr);
-      if (!display) return text_result::unavailable;
+      ++epoch;
       auto *registry = wl_display_get_registry(display);
       static constexpr wl_registry_listener listener {global, removed};
       wl_registry_add_listener(registry, &listener, &bound);
-      bool found = roundtrip(display);
+      const bool found = sync();
       wl_registry_destroy(registry);
       if (!found || !bound.input || !bound.keys) {
-        reset();
+        if (found) {
+          failure("interfaces", ENOTSUP);
+        }
+        disconnect();
         return text_result::unavailable;
       }
-      org_kde_kwin_fake_input_authenticate(bound.input, "Porta", "Remote keyboard and text");
-      const auto result = settle();
+      org_kde_kwin_fake_input_authenticate(bound.input, "Porta", "Remote keyboard, pointer and text");
+      if (!sync()) {
+        disconnect();
+        return text_result::failed;
+      }
+      // Only release transitions cross epochs; never replay presses or ambiguous input.
+      for (auto key : release_keys) {
+        stroke(key, false);
+      }
+      for (auto button : release_buttons) {
+        org_kde_kwin_fake_input_button(bound.input, button, WL_POINTER_BUTTON_STATE_RELEASED);
+      }
+      if ((!release_keys.empty() || !release_buttons.empty()) && !sync()) {
+        disconnect();
+        return text_result::failed;
+      }
+      release_keys.clear();
+      release_buttons.clear();
+      selected = true;
+      recovering = false;
+      retries = 0;
+      batch_failed = false;
+      {
+        std::lock_guard lock {mutex};
+        suspended = false;
+      }
+      return text_result::sent;
+    }
+
+    /** @brief Asynchronous fence keeps uinput axes between the correct fake-input modifiers. */
+    bool fence(std::function<void()> action = {}, std::shared_ptr<std::promise<text_result>> completion = {}) {
+      barrier_done = false;
+      barrier_started = clock::now();
+      barrier = wl_display_sync(display);
+      if (!barrier) {
+        failure("barrier-create");
+        if (completion) {
+          completion->set_value(text_result::failed);
+        }
+        return false;
+      }
+      static constexpr wl_callback_listener listener {synced};
+      wl_callback_add_listener(barrier, &listener, &barrier_done);
+      after_barrier = std::move(action);
+      barrier_completion = std::move(completion);
+      ++barrier_count;
+      return flush();
+    }
+
+    bool barrier_progress() {
+      if (!barrier) {
+        return true;
+      }
+      if (!barrier_done) {
+        if (clock::now() - barrier_started < std::chrono::seconds(2)) {
+          return true;
+        }
+        ++barrier_timeouts;
+        failure("barrier-timeout", ETIMEDOUT);
+        return false;
+      }
+      barrier_max_ms = std::max(barrier_max_ms, static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - barrier_started).count()));
+      wl_callback_destroy(barrier);
+      barrier = nullptr;
+      possible_keys = held;
+      possible_buttons = buttons;
+      auto action = std::move(after_barrier);
+      after_barrier = {};
+      auto completion = std::move(barrier_completion);
+      barrier_completion.reset();
+      if (completion) {
+        completion->set_value(batch_failed ? text_result::failed : text_result::sent);
+      }
+      batch_failed = false;
+      if (action) {
+        action();
+      }
+      return true;
+    }
+
+    bool inject_text(const std::string &text) {
+      const auto keysyms = text_keysyms(text);
+      if (!keysyms || !sync()) {
+        return false;
+      }
+      std::unique_ptr<GDBusConnection, decltype(&g_object_unref)> bus {session_bus(), g_object_unref};
+      const auto layout = current_layout(bus.get());
+      if (!layout) {
+        log(true, "KWin text skipped: session D-Bus/layout service unavailable or timed out");
+        batch_failed = true;
+        return true;  // The Wayland source and later ordered input remain usable.
+      }
+      org_kde_kwin_keystate_fetchStates(bound.keys);
+      if (!sync()) {
+        return false;
+      }
+      const auto caps_key = caps_position(bound.keymap, *layout);
+      const bool caps = bound.states[0] == 2 && caps_key.has_value();
+      for (auto key : held) {
+        if (modifier(key)) {
+          stroke(key, false);
+        }
+      }
+      auto toggle_caps = [&] {
+        stroke(*caps_key, true);
+        stroke(*caps_key, false);
+      };
+      if (caps) {
+        toggle_caps();
+      }
+      for (const auto keysym : *keysyms) {
+        org_kde_kwin_fake_input_keyboard_keysym(bound.input, keysym, WL_KEYBOARD_KEY_STATE_PRESSED);
+        org_kde_kwin_fake_input_keyboard_keysym(bound.input, keysym, WL_KEYBOARD_KEY_STATE_RELEASED);
+      }
+      const bool sent = sync();
+      // Do not send further text after a failure; only balance temporarily changed state.
+      if (caps) {
+        toggle_caps();
+      }
+      const bool caps_restored = sync();
+      const bool layout_restored = restore_layout(bus.get(), *layout);
+      for (auto key : held) {
+        stroke(key, true);
+      }
+      const bool keys_restored = sync();
+      if (!layout_restored) {
+        log(true, "KWin text failed: D-Bus layout restore unavailable or timed out");
+        batch_failed = true;
+      }
+      return sent && caps_restored && keys_restored;
+    }
+
+    bool execute(event &value) {
+      active = true;
+      ++queued_count;
+      switch (value.type) {
+        case kind::key:
+          {
+            const auto key = static_cast<unsigned>(value.x);
+            stroke(key, value.flag);
+            if (value.flag) {
+              held.insert(key);
+              possible_keys.insert(key);
+            } else {
+              held.erase(key);
+            }
+            break;
+          }
+        case kind::motion:
+          if (value.flag) {
+            ++absolute;
+            org_kde_kwin_fake_input_pointer_motion_absolute(bound.input, wl_fixed_from_double(value.x), wl_fixed_from_double(value.y));
+          } else {
+            ++relative;
+            org_kde_kwin_fake_input_pointer_motion(bound.input, wl_fixed_from_double(value.x), wl_fixed_from_double(value.y));
+          }
+          break;
+        case kind::button:
+          {
+            const auto button = static_cast<unsigned>(value.x);
+            org_kde_kwin_fake_input_button(bound.input, button, value.flag ? WL_POINTER_BUTTON_STATE_PRESSED : WL_POINTER_BUTTON_STATE_RELEASED);
+            if (value.flag) {
+              buttons.insert(button);
+              possible_buttons.insert(button);
+            } else {
+              buttons.erase(button);
+            }
+            break;
+          }
+        case kind::scroll:
+          if (std::none_of(held.begin(), held.end(), modifier) && value.plain_scroll) {
+            return fence(std::move(value.plain_scroll));
+          }
+          // KWin must first acknowledge the modifier, then the axis, before
+          // processing a later modifier release (including cross-device uinput).
+          return fence([this, distance = value.x, horizontal = value.flag] {
+            org_kde_kwin_fake_input_axis(bound.input, horizontal ? WL_POINTER_AXIS_HORIZONTAL_SCROLL : WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_double((horizontal ? distance : -distance) / 12.0));
+            if (!fence()) {
+              recover();
+            }
+          });
+        case kind::text:
+          return inject_text(value.text);
+        case kind::release:
+          releases();
+          return fence();
+        case kind::drain:
+          return fence({}, std::move(value.completion));
+        case kind::start:
+          return true;
+      }
+      return flush();
+    }
+
+    explicit impl(std::function<void(unsigned, bool)> release_fallback):
+        release_fallback {std::move(release_fallback)} {
+      if (wake_fd < 0) {
+        failure("eventfd");
+        fallback = true;
+        return;
+      }
+      io = std::jthread([this] {
+        run();
+      });
+    }
+
+    void run() {
+      while (true) {
+        {
+          std::lock_guard lock {mutex};
+          if (closing && (discard_on_close || recovering || (queue.empty() && !barrier))) {
+            break;
+          }
+        }
+        report();
+        if (overflow.exchange(false)) {
+          failure("queue-overflow", ENOBUFS);
+          recover();
+        }
+        if (recovering && clock::now() >= retry_at) {
+          if (connect() != text_result::sent) {
+            if (++retries >= 3) {
+              log(true, "KWin input recovery exhausted after 3 attempts; using uinput for NEW events only; ambiguous queued input discarded");
+              recovering = false;
+              fallback = true;
+              discard();
+            } else {
+              retry_at = clock::now() + std::chrono::seconds(1);
+            }
+          } else {
+            log(true, "KWin input recovered and re-authenticated epoch=" + std::to_string(epoch));
+          }
+        }
+        if (display && !barrier_progress()) {
+          recover();
+        }
+        // Limit each batch so socket errors and deadlines cannot starve behind a flood.
+        for (unsigned i = 0; i < 256 && !barrier && !recovering; ++i) {
+          std::optional<event> value;
+          {
+            std::lock_guard lock {mutex};
+            if ((!closing || !discard_on_close) && !queue.empty()) {
+              value.emplace(std::move(queue.front()));
+              queue.pop_front();
+            }
+          }
+          if (!value) {
+            break;
+          }
+          if (value->type == kind::start) {
+            const auto result = connect();
+            value->completion->set_value(result);
+            continue;
+          }
+          if (!display && connect() != text_result::sent) {
+            if (value->completion) {
+              value->completion->set_value(text_result::failed);
+            }
+            ++dropped;
+            continue;
+          }
+          if (!execute(*value)) {
+            recover();
+            break;
+          }
+        }
+        pollfd fds[] {{display ? wl_display_get_fd(display) : -1, short(POLLIN | (needs_flush ? POLLOUT : 0)), 0}, {wake_fd, POLLIN, 0}};
+        bool pending;
+        {
+          std::lock_guard lock {mutex};
+          pending = !queue.empty() && !barrier && !recovering;
+        }
+        const int ready = poll(fds, 2, pending ? 0 : 100);
+        if (ready < 0 && errno == EINTR) {
+          continue;
+        }
+        if (fds[1].revents & POLLIN) {
+          std::uint64_t value;
+          while (read(wake_fd, &value, sizeof(value)) < 0 && errno == EINTR) {}
+        }
+        if (!display) {
+          continue;
+        }
+        if (ready < 0 || (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL))) {
+          failure("poll", ready < 0 ? errno : 0, fds[0].revents);
+          recover();
+          continue;
+        }
+        bool healthy = true;
+        if (fds[0].revents & POLLIN) {
+          if (wl_display_prepare_read(display) != 0) {
+            healthy = wl_display_dispatch_pending(display) >= 0;
+            if (!healthy) {
+              failure("dispatch");
+            }
+          } else if (wl_display_read_events(display) < 0) {
+            failure("read");
+            healthy = false;
+          }
+          if (healthy && wl_display_dispatch_pending(display) < 0) {
+            failure("dispatch");
+            healthy = false;
+          }
+        }
+        if (healthy && needs_flush && (fds[0].revents & POLLOUT)) {
+          healthy = flush();
+        }
+        if (healthy && needs_flush && clock::now() - pressure_since > std::chrono::seconds(5)) {
+          failure("backpressure-timeout", ETIMEDOUT);
+          healthy = false;
+        }
+        if (!healthy) {
+          recover();
+        }
+      }
+      // Seal/discard first, including an in-flight scroll's deferred axis action.
+      discard();
+      cancel_barrier();
+      release_keys.insert(possible_keys.begin(), possible_keys.end());
+      release_buttons.insert(possible_buttons.begin(), possible_buttons.end());
+      if (display && bound.input && !wl_display_get_error(display)) {
+        for (auto key : release_keys) {
+          stroke(key, false);
+        }
+        for (auto button : release_buttons) {
+          org_kde_kwin_fake_input_button(bound.input, button, WL_POINTER_BUTTON_STATE_RELEASED);
+        }
+        held.clear();
+        buttons.clear();
+        if (sync()) {
+          release_keys.clear();
+          release_buttons.clear();
+        } else {
+          recover();
+        }
+      } else {
+        disconnect();
+      }
+      for (unsigned attempt = 0; selected && attempt < 3 && (!release_keys.empty() || !release_buttons.empty()); ++attempt) {
+        if (connect() == text_result::sent) {
+          break;
+        }
+      }
+      fallback_releases();
+      disconnect();
+    }
+
+    /**
+     * @brief Join on session end/destruction; every Wayland/D-Bus wait has a two-second deadline.
+     * @param discard_pending Cancel queued stream work, or drain it during ordinary destruction.
+     */
+    void stop(bool discard_pending = true) {
+      {
+        std::lock_guard lock {mutex};
+        closing = true;
+        discard_on_close = discard_on_close || discard_pending;
+      }
       wake();
-      return result;
-    }
-
-    /**
-     * @brief Acknowledge the requests queued on this connection.
-     * A stall keeps the healthy socket: KWin applies the queued requests once it is responsive
-     * again, so nothing is replayed. Only a lost socket ends the connection for the stream.
-     */
-    text_result settle() {
-      bool stalled = false;
-      if (roundtrip(display, &stalled)) return text_result::sent;
-      if (!stalled) reset();
-      return text_result::failed;
-    }
-
-    /** @brief Flush ordered ordinary events without waiting for a compositor acknowledgement. */
-    text_result flush() {
-      const int result = wl_display_flush(display);
-      needs_flush = result < 0 && errno == EAGAIN;
-      if (needs_flush) {
-        wake();
+      if (io.joinable()) {
+        io.join();
       }
-      if (result >= 0 || needs_flush) {
-        return text_result::sent;
-      }
-      reset();
-      return text_result::failed;
     }
 
-    /**
-     * @brief Select the connection for one queued event without a prior acknowledgment.
-     * A release during a stall must still be queued, or the key/button would stay held.
-     */
-    text_result ready() {
-      return display ? text_result::sent : connect();
-    }
-    /**
-     * @brief Queue one key request on the selected device.
-     * @param key Evdev key position.
-     * @param down True for press, false for release.
-     */
-    void stroke(unsigned key, bool down) {
-      org_kde_kwin_fake_input_keyboard_key(bound.input, key, down ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED);
+    ~impl() {
+      stop(false);
+      if (wake_fd >= 0) {
+        close(wake_fd);
+      }
     }
   };
 
-  keyboard::keyboard():
-      state {std::make_unique<impl>()} {}
+  keyboard::keyboard(std::function<void(unsigned, bool)> release_fallback):
+      state {std::make_unique<impl>(std::move(release_fallback))} {}
 
   keyboard::~keyboard() = default;
 
   text_result keyboard::start() {
-    const std::lock_guard lock {state->mutex};
-    return state->connect();
+    return state->wait(impl::kind::start);
+  }
+
+  text_result keyboard::drain() {
+    return state->wait(impl::kind::drain);
+  }
+
+  bool keyboard::use_fallback() const {
+    return state->fallback.load();
   }
 
   void keyboard::release_all() {
-    const std::lock_guard lock {state->mutex};
-    state->release();
+    state->submit({impl::kind::release});
+  }
+
+  void keyboard::stop() {
+    state->stop();
   }
 
   text_result keyboard::key(std::uint16_t virtual_key, bool pressed) {
-    const std::lock_guard lock {state->mutex};
-    const auto connected = state->ready();
-    if (connected != text_result::sent) return connected;
     const int code = evdev_key(virtual_key);
-    if (code < 0) return text_result::failed;
-    state->stroke(code, pressed);
-    if (pressed) state->held.insert(code);
-    else state->held.erase(code);
-    return state->flush();
+    if (code < 0) {
+      return text_result::failed;
+    }
+    return state->submit({impl::kind::key, static_cast<double>(code), 0, pressed});
   }
 
   text_result keyboard::motion(double x, double y, bool absolute) {
-    const std::lock_guard lock {state->mutex};
-    const auto connected = state->ready();
-    if (connected != text_result::sent) return connected;
-    if (absolute) org_kde_kwin_fake_input_pointer_motion_absolute(state->bound.input, wl_fixed_from_double(x), wl_fixed_from_double(y));
-    else org_kde_kwin_fake_input_pointer_motion(state->bound.input, wl_fixed_from_double(x), wl_fixed_from_double(y));
-    return state->flush();
+    return state->submit({impl::kind::motion, x, y, absolute});
   }
 
   text_result keyboard::button(unsigned button, bool pressed) {
     static constexpr unsigned codes[] {0, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_SIDE, BTN_EXTRA};
-    if (button == 0 || button >= std::size(codes)) return text_result::failed;
-    const std::lock_guard lock {state->mutex};
-    const auto connected = state->ready();
-    if (connected != text_result::sent) return connected;
-    const auto code = codes[button];
-    org_kde_kwin_fake_input_button(state->bound.input, code, pressed ? WL_POINTER_BUTTON_STATE_PRESSED : WL_POINTER_BUTTON_STATE_RELEASED);
-    if (pressed) state->buttons.insert(code);
-    else state->buttons.erase(code);
-    return state->flush();
+    if (button == 0 || button >= std::size(codes)) {
+      return text_result::failed;
+    }
+    return state->submit({impl::kind::button, static_cast<double>(codes[button]), 0, pressed});
   }
 
-  text_result keyboard::scroll(int distance, bool horizontal) {
-    const std::lock_guard lock {state->mutex};
-    // The roundtrip acknowledges prior keys, motion and buttons before a plain uinput scroll.
-    const auto connected = state->connect();
-    if (connected != text_result::sent) return connected;
-    if (std::none_of(state->held.begin(), state->held.end(), modifier)) return text_result::unavailable;
-    // Modified scrolling must share modifier ordering. fake_input has no wheel/value120 metadata;
-    // continuous axis trades that precision for correct Ctrl/Shift scrolling. Plain scroll stays uinput.
-    const double value = (horizontal ? distance : -static_cast<double>(distance)) / 12.0;
-    org_kde_kwin_fake_input_axis(state->bound.input, horizontal ? WL_POINTER_AXIS_HORIZONTAL_SCROLL : WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_double(value));
-    return state->settle();
+  text_result keyboard::scroll(int distance, bool horizontal, std::function<void()> plain_scroll) {
+    impl::event value {impl::kind::scroll, static_cast<double>(distance), 0, horizontal};
+    value.plain_scroll = std::move(plain_scroll);
+    return state->submit(std::move(value));
   }
 
   text_result keyboard::text(std::string_view text) {
     const auto keysyms = text_keysyms(text);
-    if (!keysyms) return text_result::failed;
-    if (keysyms->empty()) return text_result::sent;
-    const std::lock_guard lock {state->mutex};
-    const auto connected = state->connect();
-    if (connected != text_result::sent) return connected;
-    auto *display = state->display;
-    auto &bound = state->bound;
-    std::unique_ptr<GDBusConnection, decltype(&g_object_unref)> bus {g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr), g_object_unref};
-    const auto layout = current_layout(bus.get());
-    if (!layout || !refresh(display, bound)) return text_result::failed;
-    const auto capsKey = caps_position(bound.keymap, *layout);
-    const bool caps = bound.states[0] == 2 && capsKey.has_value();
-    // Releases, text and re-presses all use this device and this socket. Right Alt (AltGr)
-    // needs no aggregate-state mask: its actual key is released just like every other modifier.
-    for (auto key : state->held) if (modifier(key)) state->stroke(key, false);
-    auto toggle_caps = [&] {
-      state->stroke(*capsKey, true);
-      state->stroke(*capsKey, false);
-    };
-    if (caps) toggle_caps();
-    // Physical modifiers held at the PC remain an accepted limitation: KWin cannot
-    // release/restore another device's keys. Never read devices or fake replacement keys.
-    for (const auto keysym : *keysyms) {
-      org_kde_kwin_fake_input_keyboard_keysym(bound.input, keysym, WL_KEYBOARD_KEY_STATE_PRESSED);
-      org_kde_kwin_fake_input_keyboard_keysym(bound.input, keysym, WL_KEYBOARD_KEY_STATE_RELEASED);
+    if (!keysyms) {
+      return text_result::failed;
     }
-    const bool sent = roundtrip(display);
-    if (caps) toggle_caps();
-    const bool capsRestored = roundtrip(display);
-    const bool restored = restore_layout(bus.get(), *layout);
-    // A scratch keymap releases ordinary held keys too. Restore the entire owned pressed set.
-    for (auto key : state->held) state->stroke(key, true);
-    const bool keysRestored = roundtrip(display);
-    if (!sent || !capsRestored || !keysRestored) state->reset();
-    return sent && capsRestored && restored && keysRestored ? text_result::sent : text_result::failed;
+    if (keysyms->empty()) {
+      return text_result::sent;
+    }
+    impl::event value {impl::kind::text};
+    value.text = text;
+    return state->submit(std::move(value));
   }
 
   text_result type_text(std::string_view text) {
     keyboard source;
-    return source.text(text);
+    const auto started = source.start();
+    if (started != text_result::sent) {
+      return started;
+    }
+    if (source.text(text) != text_result::sent) {
+      return text_result::failed;
+    }
+    return source.drain();
   }
 }  // namespace kwin

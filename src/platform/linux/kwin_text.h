@@ -4,8 +4,9 @@
  */
 #pragma once
 
-#include <memory>
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -14,7 +15,7 @@ namespace kwin {
   /** @brief Result distinguishes an unsupported compositor from a possibly partial injection. */
   enum class text_result {
     unavailable,  ///< No usable privileged keysym interface; legacy fallback is permitted.
-    sent,  ///< Complete text submitted without modifier chords or implicit Return.
+    sent,  ///< Accepted in order; type_text()/drain() additionally await acknowledgment.
     failed,  ///< Invalid text or connection failure; do not retry through another backend.
   };
 
@@ -78,11 +79,14 @@ namespace kwin {
    */
   int evdev_key(std::uint16_t key_code);
 
-  /** @brief One stream's ordered keyboard and pointer connection; never promotes a failed source. */
+  /** @brief One stream's asynchronous ordered keyboard/pointer source with transport recovery. */
   class keyboard {
   public:
-    /** @brief Construct an unselected source; start() chooses its connection once. */
-    keyboard();
+    /**
+     * @brief Construct an unselected source and its private input executor.
+     * @param release_fallback Last-resort release of an evdev key (false) or button (true) after recovery fails.
+     */
+    explicit keyboard(std::function<void(unsigned, bool)> release_fallback = {});
     /** @brief Release all owned keys/buttons and destroy the private connection. */
     ~keyboard();
     /** @brief Connections cannot be copied between streams. */
@@ -90,7 +94,7 @@ namespace kwin {
     /** @brief Connections cannot be assigned between streams. */
     keyboard &operator=(const keyboard &) = delete;
     /**
-     * @brief Select and acknowledge the source once at stream startup.
+     * @brief Select and acknowledge the source at stream startup.
      * @return Sent if usable, unavailable if absent, or failed after a connection error.
      */
     text_result start();
@@ -102,9 +106,9 @@ namespace kwin {
      */
     text_result key(std::uint16_t virtual_key, bool pressed);
     /**
-     * @brief Inject exact UTF-8 text, restoring the layout and all owned held keys afterwards.
+     * @brief Queue exact UTF-8 text; the executor restores layout and owned held keys.
      * @param utf8 Committed text; only explicit newlines generate Return.
-     * @return Sent on acknowledgment, or failed without replaying a possibly partial commit.
+     * @return Sent when queued, or failed on validation; asynchronous failures are logged, never replayed.
      */
     text_result text(std::string_view utf8);
     /**
@@ -123,14 +127,21 @@ namespace kwin {
      */
     text_result button(unsigned button, bool pressed);
     /**
-     * @brief Acknowledge prior input, using continuous axis only when an owned modifier is held.
+     * @brief Queue a fenced scroll after preceding modifiers, without blocking the caller.
      * @param distance Signed wheel distance in 1/120-detent units.
      * @param horizontal True for horizontal scrolling, false for vertical scrolling.
-     * @return Sent for modified scrolling; unavailable tells the caller to preserve uinput value120.
+     * @param plain_scroll Ordered uinput value120 callback for unmodified scrolling; without it use continuous axis.
+     * @return Sent when queued; neither a barrier nor a callback executes on the caller.
      */
-    text_result scroll(int distance, bool horizontal);
-    /** @brief Release and acknowledge every owned key/button while keeping the selected connection. */
+    text_result scroll(int distance, bool horizontal, std::function<void()> plain_scroll = {});
+    /** @brief Wait for ordered work in isolated tests; never used by the shared input task. */
+    text_result drain();
+    /** @brief Recovery exhausted: route only new events to the existing uinput backend. */
+    bool use_fallback() const;
+    /** @brief Queue release of every owned key/button; destruction drains and acknowledges it. */
     void release_all();
+    /** @brief Seal ingress, discard queued input and join bounded release/recovery work before returning. */
+    void stop();
 
   private:
     struct impl;
