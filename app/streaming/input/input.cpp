@@ -251,6 +251,7 @@ SdlInputHandler::~SdlInputHandler()
     SDL_RemoveTimer(m_LeftButtonReleaseTimer);
     SDL_RemoveTimer(m_RightButtonReleaseTimer);
     SDL_RemoveTimer(m_DragTimer);
+    raiseAllMouseButtons();
 
 #if !SDL_VERSION_ATLEAST(2, 0, 9)
     SDL_QuitSubSystem(SDL_INIT_HAPTIC);
@@ -286,31 +287,27 @@ void SdlInputHandler::setWindow(SDL_Window *window)
 
 void SdlInputHandler::notifyFocusLost()
 {
-    // Release mouse cursor when another window is activated (e.g. by using ALT+TAB).
-    // This lets user to interact with our window's title bar and with the buttons in it.
-    // Doing this while the window is full-screen breaks the transition out of FS
-    // (desktop and exclusive), so we must check for that before releasing mouse capture.
-    if (!(SDL_GetWindowFlags(m_Window) & SDL_WINDOW_FULLSCREEN) && !m_AbsoluteMouseMode) {
-        setCaptureActive(false);
-    }
-
-    // Raise all keys that are currently pressed. If we don't do this, certain keys
-    // used in shortcuts that cause focus loss (such as Alt+Tab) may get stuck down.
+    // Losing focus suspends capture, but never changes the user's intent.
+    reconcileCapture("focus-lost");
     raiseAllKeys();
 }
 
 void SdlInputHandler::notifyFocusGained()
 {
+    reconcileCapture("focus-gained");
 }
 
 bool SdlInputHandler::isCaptureActive()
 {
-    if (SDL_GetRelativeMouseMode()) {
-        return true;
+    if (!m_CaptureRecovery.intended || !captureWindowFocused()) {
+        return false;
     }
 
-    // Some platforms don't support SDL_SetRelativeMouseMode
-    return m_FakeMouseCaptureActive;
+    // Fake capture only describes cursor visibility, not delivery by the compositor.
+    // In absolute mode SDL must also report pointer focus for this window.
+    return SDL_GetRelativeMouseMode() ||
+            (m_FakeMouseCaptureActive && (SDL_GetMouseFocus() == m_Window ||
+                                        (SDL_GetWindowFlags(m_Window) & SDL_WINDOW_MOUSE_CAPTURE)));
 }
 
 void SdlInputHandler::updateKeyboardGrabState()
@@ -362,60 +359,6 @@ bool SdlInputHandler::isSystemKeyCaptureActive()
     }
 
     return true;
-}
-
-void SdlInputHandler::setCaptureActive(bool active)
-{
-    if (active) {
-        // If we're in relative mode, try to activate SDL's relative mouse mode
-        if (m_AbsoluteMouseMode || SDL_SetRelativeMouseMode(SDL_TRUE) < 0) {
-            // Relative mouse mode didn't work or was disabled, so we'll just hide the cursor
-            SDL_ShowCursor(m_MouseCursorCapturedVisibilityState);
-            m_FakeMouseCaptureActive = true;
-        }
-
-        // Synchronize the client and host cursor when activating absolute capture
-        if (m_AbsoluteMouseMode) {
-            int mouseX, mouseY;
-            int windowX, windowY;
-
-            // We have to use SDL_GetGlobalMouseState() because macOS may not reflect
-            // the new position of the mouse when outside the window.
-            SDL_GetGlobalMouseState(&mouseX, &mouseY);
-
-            // Convert global mouse state to window-relative
-            SDL_GetWindowPosition(m_Window, &windowX, &windowY);
-            mouseX -= windowX;
-            mouseY -= windowY;
-
-            if (isMouseInVideoRegion(mouseX, mouseY)) {
-                // Synthesize a mouse event to synchronize the cursor
-                SDL_MouseMotionEvent motionEvent = {};
-                motionEvent.type = SDL_MOUSEMOTION;
-                motionEvent.timestamp = SDL_GetTicks();
-                motionEvent.windowID = SDL_GetWindowID(m_Window);
-                motionEvent.x = mouseX;
-                motionEvent.y = mouseY;
-                handleMouseMotionEvent(&motionEvent);
-            }
-        }
-    }
-    else {
-        if (m_FakeMouseCaptureActive) {
-            // Display the cursor again
-            SDL_ShowCursor(SDL_ENABLE);
-            m_FakeMouseCaptureActive = false;
-        }
-        else {
-            SDL_SetRelativeMouseMode(SDL_FALSE);
-        }
-    }
-
-    // Update mouse pointer region constraints
-    updatePointerRegionLock();
-
-    // Now update the keyboard grab
-    updateKeyboardGrabState();
 }
 
 void SdlInputHandler::handleTouchFingerEvent(SDL_TouchFingerEvent* event)

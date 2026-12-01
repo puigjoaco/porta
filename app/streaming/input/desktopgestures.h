@@ -3,6 +3,7 @@
 #include <QThread>
 
 #include <atomic>
+#include <cstdint>
 
 // Session owns this worker. Deferred cleanup stops and joins it away from the
 // GUI thread before another session can open a streaming window.
@@ -18,8 +19,13 @@ public:
     // True once a readable touchpad and KWin scripting were found.
     bool available() const { return m_Available; }
 
+    // Activity only, never coordinates or key contents. SDL consumes this on
+    // its own thread even if Wayland has stopped delivering pointer events.
+    uint32_t lastInputTime() const { return m_LastInputTime.load(std::memory_order_relaxed); }
+
 private:
     void run() override;
 
     std::atomic<bool> m_Available { false };
+    std::atomic<uint32_t> m_LastInputTime { 0 };
 };

@@ -1892,11 +1892,7 @@ void Session::toggleFullscreen()
     }
 #endif
 
-    // Input handler might need to start/stop keyboard grab after changing modes
-    m_InputHandler->updateKeyboardGrabState();
-
-    // Input handler might need stop/stop mouse grab after changing modes
-    m_InputHandler->updatePointerRegionLock();
+    m_InputHandler->reconcileCapture("fullscreen-changed", true);
 }
 
 void Session::notifyMouseEmulationMode(bool enabled)
@@ -2365,27 +2361,9 @@ void Session::exec()
         SDL_SetWindowFullscreen(m_Window, m_FullScreenFlag);
     }
 
-    bool needsFirstEnterCapture = false;
-    bool needsPostDecoderCreationCapture = false;
-
-    // Avoid capturing the mouse initially for windowed relative mode.
-    // We still capture in windowed absolute mode because it doesn't
-    // constrain the motion of the cursor. This allows the user to
-    // easily reposition or resize the window.
-    if (m_IsFullScreen || m_Preferences->absoluteMouseMode) {
-        // HACK: For Wayland, we wait until we get the first SDL_WINDOWEVENT_ENTER
-        // event where it seems to work consistently on GNOME. For other platforms,
-        // especially where SDL may call SDL_RecreateWindow(), we must only capture
-        // after the decoder is created.
-        if (strcmp(SDL_GetCurrentVideoDriver(), "wayland") == 0) {
-            // Native Wayland: Capture on SDL_WINDOWEVENT_ENTER
-            needsFirstEnterCapture = true;
-        }
-        else {
-            // X11/XWayland: Capture after decoder creation
-            needsPostDecoderCreationCapture = true;
-        }
-    }
+    // Capture intent survives focus loss and renderer/surface recreation. SDL
+    // state is reconciled again after decoder creation and on every ENTER.
+    m_InputHandler->setCaptureActive(m_IsFullScreen || m_Preferences->absoluteMouseMode);
 
     // Disable the screen saver if requested
     if (m_Preferences->keepAwake) {
@@ -2443,7 +2421,18 @@ void Session::exec()
 #endif
     m_ChipReducedMotion=SystemProperties::isReducedMotion();
     SDL_Event event;
+#ifdef Q_OS_LINUX
+    Uint32 lastGestureActivity = 0;
+#endif
     for (;;) {
+#ifdef Q_OS_LINUX
+        const Uint32 gestureActivity = m_DesktopGestures->lastInputTime();
+        if (gestureActivity != lastGestureActivity) {
+            lastGestureActivity = gestureActivity;
+            m_InputHandler->notifyLocalInput(gestureActivity);
+        }
+#endif
+        m_InputHandler->pollInputHealth();
 #if SDL_VERSION_ATLEAST(2, 0, 18) && !defined(STEAM_LINK)
         // SDL 2.0.18 has a proper wait event implementation that uses platform
         // support to block on events rather than polling on Windows, macOS, X11,
@@ -2454,7 +2443,7 @@ void Session::exec()
         // NB: This behavior was introduced in SDL 2.0.16, but had a few critical
         // issues that could cause indefinite timeouts, delayed joystick detection,
         // and other problems.
-        if (!SDL_WaitEventTimeout(&event, 1000)) {
+        if (!SDL_WaitEventTimeout(&event, 100)) {
             presence.runCallbacks();
             continue;
         }
@@ -2475,6 +2464,11 @@ void Session::exec()
             continue;
         }
 #endif
+        if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP ||
+                event.type == SDL_FINGERDOWN || event.type == SDL_FINGERMOTION || event.type == SDL_FINGERUP) {
+            m_InputHandler->notifyLocalInput(SDL_GetTicks());
+        }
+
         // Porta: the hint gives way once the user starts working (input still
         // reaches the host). Allow a moment so it can be read first.
         if ((event.type == SDL_KEYDOWN || event.type == SDL_MOUSEBUTTONDOWN) &&
@@ -2562,22 +2556,20 @@ void Session::exec()
             break;
 
         case SDL_WINDOWEVENT:
+            // Refresh constraints before any renderer shortcut, flush, or other
+            // early return can skip window-transition handling.
+            m_InputHandler->notifyWindowEvent(event.window);
             // Early handling of some events
             switch (event.window.event) {
             case SDL_WINDOWEVENT_FOCUS_LOST:
                 if (m_Preferences->muteOnFocusLoss) {
                     m_AudioMuted = true;
                 }
-                m_InputHandler->notifyFocusLost();
                 break;
             case SDL_WINDOWEVENT_FOCUS_GAINED:
                 if (m_Preferences->muteOnFocusLoss) {
                     m_AudioMuted = false;
                 }
-                m_InputHandler->notifyFocusGained();
-                break;
-            case SDL_WINDOWEVENT_LEAVE:
-                m_InputHandler->notifyMouseLeave();
                 break;
             case SDL_WINDOWEVENT_SIZE_CHANGED:
                 updateOverlayGeometry();
@@ -2585,12 +2577,6 @@ void Session::exec()
             }
 
             presence.runCallbacks();
-
-            // Capture the mouse on SDL_WINDOWEVENT_ENTER if needed
-            if (needsFirstEnterCapture && event.window.event == SDL_WINDOWEVENT_ENTER) {
-                m_InputHandler->setCaptureActive(true);
-                needsFirstEnterCapture = false;
-            }
 
             // We want to recreate the decoder for resizes (full-screen toggles) and the initial shown event.
             // We use SDL_WINDOWEVENT_SIZE_CHANGED rather than SDL_WINDOWEVENT_RESIZED because the latter doesn't
@@ -2674,6 +2660,7 @@ void Session::exec()
                         updateOptimalWindowDisplayMode();
                     }
 
+                    m_InputHandler->reconcileCapture("renderer-shortcut", true);
                     break;
                 }
             }
@@ -2745,14 +2732,6 @@ void Session::exec()
                     emit displayLaunchError(tr("Unable to initialize video decoder. Please check your streaming settings and try again."));
                     goto DispatchDeferredCleanup;
                 }
-
-                // As of SDL 2.0.12, SDL_RecreateWindow() doesn't carry over mouse capture
-                // or mouse hiding state to the new window. By capturing after the decoder
-                // is set up, this ensures the window re-creation is already done.
-                if (needsPostDecoderCreationCapture) {
-                    m_InputHandler->setCaptureActive(true);
-                    needsPostDecoderCreationCapture = false;
-                }
             }
 
             // Request an IDR frame to complete the reset
@@ -2762,8 +2741,7 @@ void Session::exec()
             // of recreating our decoder at the time the HDR transition happens.
             m_VideoDecoder->setHdrMode(LiGetCurrentHostDisplayHdrMode());
 
-            // After a window resize, we need to reset the pointer lock region
-            m_InputHandler->updatePointerRegionLock();
+            m_InputHandler->reconcileCapture("renderer-recreated", true);
 
             SDL_UnlockMutex(m_DecoderLock);
             break;
@@ -2823,7 +2801,7 @@ void Session::exec()
             switch (event.display.event) {
             case SDL_DISPLAYEVENT_CONNECTED:
             case SDL_DISPLAYEVENT_DISCONNECTED:
-                m_InputHandler->updatePointerRegionLock();
+                m_InputHandler->reconcileCapture("display-topology-changed", true);
                 break;
             }
             break;
