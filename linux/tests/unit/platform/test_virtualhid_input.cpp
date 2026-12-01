@@ -961,19 +961,41 @@ TEST_F(VirtualHidDeviceTest, KeepsFallbackKeysOnTheirSourceUntilReleaseAndClears
 }
 
 #ifdef SUNSHINE_BUILD_KWIN
+TEST_F(VirtualHidDeviceTest, RestoresCursorThroughFallbackAfterKwinSessionStops) {
+  // An unstarted source has the same sealed state after stop, without connecting
+  // to the user's compositor. Host restoration must reach the fake HID device.
+  context()->kwin_keyboard = std::make_unique<kwin::keyboard>();
+  context()->end_session();
+  const auto before = context()->mouse->submit_count();
+  const platf::touch_port_t desktop {0, 0, 8240, 1440, 8240, 1440};
+
+  platf::virtualhid::abs_mouse(*context(), desktop, 6680.0F, 720.0F);
+
+  EXPECT_EQ(context()->mouse->submit_count(), before + 1);
+  const auto &event = context()->mouse->last_submitted_event();
+  EXPECT_EQ(event.kind, lvh::MouseEventKind::absolute_motion);
+  EXPECT_EQ(event.x, 6680);
+  EXPECT_EQ(event.y, 720);
+  EXPECT_EQ(event.width, desktop.width);
+  EXPECT_EQ(event.height, desktop.height);
+}
+
 TEST_F(VirtualHidDeviceTest, KwinPlainScrollPreservesValue120AndModifiedScrollUsesTheSharedSource) {
   const char *runtime = std::getenv("XDG_RUNTIME_DIR");
   if (!runtime || std::string_view(runtime).find("/sunshine-mouse-") == std::string_view::npos) GTEST_SKIP() << "Private KWin harness only";
   context()->kwin_keyboard = std::make_unique<kwin::keyboard>();
   ASSERT_EQ(context()->kwin_keyboard->start(), kwin::text_result::sent);
   platf::virtualhid::scroll(*context(), 1);
+  ASSERT_EQ(context()->kwin_keyboard->drain(), kwin::text_result::sent);
   EXPECT_EQ(context()->mouse->last_submitted_event().high_resolution_scroll, 1);
   platf::virtualhid::hscroll(*context(), -1);
+  ASSERT_EQ(context()->kwin_keyboard->drain(), kwin::text_result::sent);
   EXPECT_EQ(context()->mouse->last_submitted_event().high_resolution_scroll, -1);
   const auto before = context()->mouse->submit_count();
   platf::virtualhid::keyboard_update(*context(), 0xA3, false, 0);
   platf::virtualhid::scroll(*context(), 1);
   platf::virtualhid::keyboard_update(*context(), 0xA3, true, 0);
+  ASSERT_EQ(context()->kwin_keyboard->drain(), kwin::text_result::sent);
   EXPECT_EQ(context()->mouse->submit_count(), before);
 }
 #endif

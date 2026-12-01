@@ -51,16 +51,17 @@ namespace platf::virtualhid {
 
     /** @brief Select one keyboard/pointer backend at stream start, releasing the previous source. */
     void begin_session();
-    /** @brief Release all keys and buttons owned by the selected source at disconnect. */
+    /** @brief Stop/discard the stream source and release held input, leaving HID usable for host restoration. */
     void end_session();
 
     std::unique_ptr<lvh::Runtime> runtime;  ///< libvirtualhid runtime.
     std::set<std::uint16_t> held_keys; ///< Keys held on the fallback device for release at session boundaries.
-#ifdef SUNSHINE_BUILD_KWIN
-    std::unique_ptr<kwin::keyboard> kwin_keyboard; ///< Pinned stream source for keys, text, pointer motion and buttons.
-#endif
     std::unique_ptr<lvh::Keyboard> keyboard;  ///< Shared virtual keyboard.
-    std::unique_ptr<lvh::Mouse> mouse;  ///< Shared virtual mouse.
+    std::shared_ptr<lvh::Mouse> mouse;  ///< Retained by ordered asynchronous scroll callbacks.
+#ifdef SUNSHINE_BUILD_KWIN
+    // Destroy/join the executor before the fallback devices it may use.
+    std::unique_ptr<kwin::keyboard> kwin_keyboard; ///< Ordered stream source; switches only fresh events on exhaustion.
+#endif
     std::vector<std::shared_ptr<struct gamepad_context_t>> gamepads {static_cast<std::size_t>(MAX_GAMEPADS)};  ///< Virtual gamepad slots.
   };
 

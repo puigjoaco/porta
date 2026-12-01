@@ -24,6 +24,7 @@
 #include "virtualhid_input.h"
 #ifdef SUNSHINE_BUILD_KWIN
   #include "linux/kwin_text.h"
+  #include <linux/input-event-codes.h>
 #endif
 
 using namespace std::literals;
@@ -491,7 +492,21 @@ namespace platf::virtualhid {
 #ifdef SUNSHINE_BUILD_KWIN
     kwin_keyboard.reset();
     if (runtime && runtime->backend_kind() != lvh::BackendKind::fake) {
-      auto source = std::make_unique<kwin::keyboard>();
+      auto source = std::make_unique<kwin::keyboard>([this](unsigned code, bool button) {
+        if (button) {
+          static constexpr unsigned codes[] {0, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_SIDE, BTN_EXTRA};
+          for (int i = 1; mouse && i <= 5; ++i) {
+            if (codes[i] == code) log_failure("balance KWin button through fallback"sv, mouse->button(*mouse_button(i), false));
+          }
+        } else {
+          for (std::uint16_t key = 0; keyboard && key < 256; ++key) {
+            if (kwin::evdev_key(key) == static_cast<int>(code)) {
+              log_failure("balance KWin key through fallback"sv, keyboard->submit(keyboard_event(key, true, 0)));
+              break;
+            }
+          }
+        }
+      });
       if (source->start() == kwin::text_result::sent) kwin_keyboard = std::move(source);
     }
 #endif
@@ -505,7 +520,12 @@ namespace platf::virtualhid {
     const std::lock_guard lock {keyboard_mutex};
 #ifdef SUNSHINE_BUILD_KWIN
     if (kwin_keyboard) {
-      kwin_keyboard->release_all();
+      // Ingress is already closed. Await the private executor's bounded cleanup
+      // before input::reset invokes the capture/desktop restoration completion.
+      kwin_keyboard->stop();
+      // Host input after shutdown (including cursor restoration) uses HID;
+      // the stopped stream source must never accept or replay queued events.
+      kwin_keyboard.reset();
     }
 #endif
     if (keyboard) {
@@ -843,8 +863,8 @@ namespace platf::virtualhid {
   void move_mouse(input_context_t &context, int delta_x, int delta_y) {
     const std::lock_guard lock {keyboard_mutex};
 #ifdef SUNSHINE_BUILD_KWIN
-    if (context.kwin_keyboard) {
-      if (context.kwin_keyboard->motion(delta_x, delta_y, false) != kwin::text_result::sent) BOOST_LOG(warning) << "KWin relative motion failed"sv;
+    if (context.kwin_keyboard && !context.kwin_keyboard->use_fallback()) {
+      context.kwin_keyboard->motion(delta_x, delta_y, false);
       return;
     }
 #endif
@@ -856,10 +876,10 @@ namespace platf::virtualhid {
   void abs_mouse(input_context_t &context, const touch_port_t &touch_port, float x, float y) {
     const std::lock_guard lock {keyboard_mutex};
 #ifdef SUNSHINE_BUILD_KWIN
-    if (context.kwin_keyboard) {
+    if (context.kwin_keyboard && !context.kwin_keyboard->use_fallback()) {
       // input.cpp already mapped these to global logical coordinates, including output offset/scale.
       // Keep the fallback's integer rounding; never normalize them to the full desktop again.
-      if (context.kwin_keyboard->motion(std::lround(x), std::lround(y), true) != kwin::text_result::sent) BOOST_LOG(warning) << "KWin absolute motion failed"sv;
+      context.kwin_keyboard->motion(std::lround(x), std::lround(y), true);
       return;
     }
 #endif
@@ -879,8 +899,8 @@ namespace platf::virtualhid {
   void button_mouse(input_context_t &context, int button, bool release) {
     const std::lock_guard lock {keyboard_mutex};
 #ifdef SUNSHINE_BUILD_KWIN
-    if (context.kwin_keyboard) {
-      if (context.kwin_keyboard->button(button, !release) != kwin::text_result::sent) BOOST_LOG(warning) << "KWin pointer button failed"sv;
+    if (context.kwin_keyboard && !context.kwin_keyboard->use_fallback()) {
+      context.kwin_keyboard->button(button, !release);
       return;
     }
 #endif
@@ -897,7 +917,13 @@ namespace platf::virtualhid {
   void scroll(input_context_t &context, int high_res_distance) {
     const std::lock_guard lock {keyboard_mutex};
 #ifdef SUNSHINE_BUILD_KWIN
-    if (context.kwin_keyboard && context.kwin_keyboard->scroll(high_res_distance, false) != kwin::text_result::unavailable) return;
+    if (context.kwin_keyboard && !context.kwin_keyboard->use_fallback()) {
+      auto mouse = context.mouse;
+      context.kwin_keyboard->scroll(high_res_distance, false, [mouse, high_res_distance] {
+        if (mouse) log_failure("submit libvirtualhid vertical scroll"sv, mouse->vertical_scroll(high_res_distance));
+      });
+      return;
+    }
 #endif
     if (context.mouse) {
       log_failure("submit libvirtualhid vertical scroll"sv, context.mouse->vertical_scroll(high_res_distance));
@@ -907,7 +933,13 @@ namespace platf::virtualhid {
   void hscroll(input_context_t &context, int high_res_distance) {
     const std::lock_guard lock {keyboard_mutex};
 #ifdef SUNSHINE_BUILD_KWIN
-    if (context.kwin_keyboard && context.kwin_keyboard->scroll(high_res_distance, true) != kwin::text_result::unavailable) return;
+    if (context.kwin_keyboard && !context.kwin_keyboard->use_fallback()) {
+      auto mouse = context.mouse;
+      context.kwin_keyboard->scroll(high_res_distance, true, [mouse, high_res_distance] {
+        if (mouse) log_failure("submit libvirtualhid horizontal scroll"sv, mouse->horizontal_scroll(high_res_distance));
+      });
+      return;
+    }
 #endif
     if (context.mouse) {
       log_failure("submit libvirtualhid horizontal scroll"sv, context.mouse->horizontal_scroll(high_res_distance));
@@ -917,10 +949,9 @@ namespace platf::virtualhid {
   void keyboard_update(input_context_t &context, std::uint16_t modcode, bool release, std::uint8_t flags) {
     const std::lock_guard lock {keyboard_mutex};
 #ifdef SUNSHINE_BUILD_KWIN
-    // Selected once at stream start. Connection failure never promotes/replays onto uinput.
-    if (context.kwin_keyboard) {
-      const auto result = context.kwin_keyboard->key(modcode, !release);
-      if (result != kwin::text_result::sent) BOOST_LOG(warning) << "KWin keyboard event failed; not replaying on another source"sv;
+    // Recover the selected source; after exhaustion only fresh events switch to uinput.
+    if (context.kwin_keyboard && !context.kwin_keyboard->use_fallback()) {
+      context.kwin_keyboard->key(modcode, !release);
       return;
     }
 #endif
@@ -938,9 +969,8 @@ namespace platf::virtualhid {
     const std::lock_guard lock {keyboard_mutex};
     if (!utf8 || size <= 0) return;
 #ifdef SUNSHINE_BUILD_KWIN
-    if (context.kwin_keyboard) {
-      const auto result = context.kwin_keyboard->text(std::string_view {utf8, static_cast<std::size_t>(size)});
-      if (result != kwin::text_result::sent) BOOST_LOG(warning) << "KWin text injection failed; not retrying a possibly partial commit"sv;
+    if (context.kwin_keyboard && !context.kwin_keyboard->use_fallback()) {
+      context.kwin_keyboard->text(std::string_view {utf8, static_cast<std::size_t>(size)});
       return;
     }
 #endif

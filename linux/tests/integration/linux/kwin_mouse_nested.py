@@ -7,10 +7,14 @@ production shared fake-input source. This intentionally does NOT test uinput/lib
 uinput is a shared kernel seat and would move the user's live desktop cursor.
 """
 import json
+import array
+import socket
+import threading
 import os
 from pathlib import Path
 import select
 import signal
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -47,6 +51,86 @@ def outer():
                 os.killpg(process.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
+
+
+class WaylandProxy:
+    """A private socket transport fault, including transparent keymap FD forwarding."""
+    def __init__(self, path, target):
+        self.listener = socket.socket(socket.AF_UNIX)
+        self.listener.bind(str(path))
+        self.listener.listen()
+        self.target = str(target)
+        self.connections = set()
+        self.lock = threading.Lock()
+        self.closed = False
+        self.requests = threading.Event()
+        self.requests.set()
+        self.thread = threading.Thread(target=self.accept, daemon=True)
+        self.thread.start()
+
+    def accept(self):
+        while not self.closed:
+            try:
+                client, _ = self.listener.accept()
+                upstream = socket.socket(socket.AF_UNIX)
+                upstream.connect(self.target)
+            except OSError:
+                return
+            with self.lock:
+                self.connections.update((client, upstream))
+            for first, second in ((client, upstream), (upstream, client)):
+                threading.Thread(target=self.forward, args=(first, second, first is client), daemon=True).start()
+
+    def forward(self, first, second, request):
+        try:
+            while True:
+                data, ancillary, _, _ = first.recvmsg(65536, socket.CMSG_SPACE(256))
+                if not data:
+                    break
+                descriptors = array.array("i")
+                for level, kind, payload in ancillary:
+                    if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+                        descriptors.frombytes(payload[:len(payload) - len(payload) % descriptors.itemsize])
+                try:
+                    if request:
+                        self.requests.wait()
+                    sent = second.sendmsg([data], ancillary)
+                    if sent < len(data):
+                        second.sendall(data[sent:])
+                finally:
+                    for fd in descriptors:
+                        os.close(fd)
+        except OSError:
+            pass
+        finally:
+            for endpoint in (first, second):
+                try:
+                    endpoint.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            with self.lock:
+                self.connections.discard(first)
+            first.close()
+
+    def fail_connections(self):
+        with self.lock:
+            for connection in self.connections:
+                try:
+                    connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+        self.requests.set()
+
+    def close(self):
+        self.closed = True
+        try:
+            self.listener.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.listener.close()
+        self.fail_connections()
+        self.thread.join(timeout=1)
 
 
 def inner():
@@ -112,7 +196,14 @@ def inner():
         def outputs():
             return json.loads(run("kscreen-doctor", "-j"))["outputs"]
 
-        injector = subprocess.Popen([str(directory / "inject")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        proxy = WaylandProxy(Path(os.environ["XDG_RUNTIME_DIR"]) / "mouse-proxy",
+                             Path(os.environ["XDG_RUNTIME_DIR"]) / "mouse-test")
+        input_log = (directory / "input.log").open("w")
+        logs.append(input_log)
+        input_env = os.environ.copy()
+        input_env["WAYLAND_DISPLAY"] = "mouse-proxy"
+        injector = subprocess.Popen([str(directory / "inject")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=input_log, text=True, env=input_env)
         children.append(injector)
 
         def inject(kind, x, y, expected="ok"):
@@ -184,6 +275,12 @@ def inner():
             # Fill the socket to cover asynchronous EAGAIN flushing too. The
             # final position must arrive after resume without another event.
             assert stalled("f", 30000, 0) == "ok"
+            deadline = time.monotonic() + 4
+            while "backpressure >1s" not in (directory / "input.log").read_text():
+                assert time.monotonic() < deadline, (directory / "input.log").read_text()
+                time.sleep(.02)
+            assert (directory / "input.log").read_text().count("backpressure >1s") == 1
+            print("PASS sustained socket backpressure emits one warning", flush=True)
         finally:
             kwin.send_signal(signal.SIGCONT)
         deadline = time.monotonic() + 5
@@ -216,6 +313,26 @@ def inner():
         assert records[:100] == ["button 1 ctrl 1"] * 100, records
         assert records[100:125] == ["wheel ctrl 1"] * 25, records
         assert records[125:] == ["button 8 ctrl 0", "button 16 ctrl 0"], records
+        # Scroll fences and text work must never occupy the shared input caller.
+        inject("k", 0xA3, 1)
+        kwin.send_signal(signal.SIGSTOP)
+        try:
+            started = time.monotonic()
+            assert stalled("w", 120, 0) == "ok"
+            assert stalled("t", 0, 0) == "ok"
+            assert stalled("x", 219, 219) == "ok"
+            assert stalled("k", 0xA3, 0) == "ok"
+            elapsed = time.monotonic() - started
+            assert elapsed < .1, ("scroll/text delayed subsequent pointer/key submission", elapsed)
+        finally:
+            kwin.send_signal(signal.SIGCONT)
+        inject("b", 1, 1); inject("b", 1, 0)
+        deadline = time.monotonic() + 5
+        while len(events.read_text().splitlines()) < 129:
+            assert time.monotonic() < deadline, events.read_text()
+            time.sleep(.02)
+        assert events.read_text().splitlines()[127:129] == ["wheel ctrl 1", "button 1 ctrl 0"]
+        print(f"PASS stalled scroll/text followed by pointer/key submission in {elapsed*1000:.3f} ms; Ctrl-axis-release order preserved", flush=True)
         # A release that arrives during a stall is still applied afterwards: no stuck modifier.
         assert stalled("k", 0xA3, 1) == "ok"
         kwin.send_signal(signal.SIGSTOP)
@@ -227,13 +344,238 @@ def inner():
             kwin.send_signal(signal.SIGCONT)
         inject("b", 1, 1); inject("b", 1, 0)
         deadline = time.monotonic() + 5
-        while len(events.read_text().splitlines()) < 128:
+        while len(events.read_text().splitlines()) < 130:
             assert time.monotonic() < deadline, events.read_text()
             time.sleep(.05)
-        assert events.read_text().splitlines()[127] == "button 1 ctrl 0", events.read_text()
+        assert events.read_text().splitlines()[129] == "button 1 ctrl 0", events.read_text()
         print("PASS a key release during a compositor stall is applied after recovery", flush=True)
+        # Exercise a text barrier that is actually running on the executor.
+        kwin.send_signal(signal.SIGSTOP)
+        try:
+            assert stalled("t", 0, 0) == "ok"
+            time.sleep(.15)
+            started = time.monotonic()
+            assert stalled("x", 225, 225) == "ok"
+            assert stalled("k", 0x41, 0) == "ok"
+            elapsed = time.monotonic() - started
+            assert elapsed < .1, ("active text barrier blocked pointer submission", elapsed)
+        finally:
+            kwin.send_signal(signal.SIGCONT)
+        inject("a", 225, 225)
+        print(f"PASS active text barrier leaves pointer/key submission free ({elapsed*1000:.3f} ms)", flush=True)
+        # Kill only this injector's transport, while the private compositor stays alive.
+        inject("k", 0xA3, 1)
+        inject("b", 1, 1)
+        proxy.fail_connections()
+        deadline = time.monotonic() + 8
+        while "recovered and re-authenticated epoch=2" not in (directory / "input.log").read_text():
+            assert time.monotonic() < deadline, (directory / "input.log").read_text()
+            time.sleep(.02)
+        inject("a", 230, 230)
+        inject("b", 1, 1); inject("b", 1, 0)
+        deadline = time.monotonic() + 5
+        while len(events.read_text().splitlines()) < 132:
+            assert time.monotonic() < deadline, events.read_text()
+            time.sleep(.02)
+        assert events.read_text().splitlines()[-1] == "button 1 ctrl 0", events.read_text()
+        assert "operation=" in (directory / "input.log").read_text()
+        print("PASS socket failure reconnects/authenticates epoch 2; held Ctrl/button balanced; fresh pointer input works", flush=True)
+        # Releases accepted by the client socket but withheld from KWin still
+        # need balancing on the new epoch; desired held sets are already empty.
+        inject("k", 0xA3, 1)
+        inject("b", 1, 1)
+        proxy.requests.clear()
+        assert stalled("k", 0xA3, 0) == "ok"
+        assert stalled("j", 1, 0) == "ok"
+        time.sleep(.15)
+        proxy.fail_connections()
+        deadline = time.monotonic() + 8
+        while "recovered and re-authenticated epoch=3" not in (directory / "input.log").read_text():
+            assert time.monotonic() < deadline, (directory / "input.log").read_text()
+            time.sleep(.02)
+        inject("b", 1, 1); inject("b", 1, 0)
+        deadline = time.monotonic() + 5
+        while len(events.read_text().splitlines()) < 134:
+            assert time.monotonic() < deadline, events.read_text()
+            time.sleep(.02)
+        assert events.read_text().splitlines()[-1] == "button 1 ctrl 0", events.read_text()
+        print("PASS unacknowledged key/button releases remain owned across socket failure", flush=True)
+        # A barrier has a real deadline. Discard the later ambiguous motion,
+        # reconnect, and accept fresh input without a stream restart.
+        time.sleep(5)
+        kwin.send_signal(signal.SIGSTOP)
+        try:
+            assert stalled("w", 120, 0) == "ok"
+            assert stalled("x", 270, 270) == "ok"
+            deadline = time.monotonic() + 4
+            while "operation=barrier-timeout" not in (directory / "input.log").read_text():
+                assert time.monotonic() < deadline, (directory / "input.log").read_text()
+                time.sleep(.02)
+        finally:
+            kwin.send_signal(signal.SIGCONT)
+        deadline = time.monotonic() + 8
+        while "recovered and re-authenticated epoch=4" not in (directory / "input.log").read_text():
+            assert time.monotonic() < deadline, (directory / "input.log").read_text()
+            time.sleep(.02)
+        assert cursor() == (230, 230), "stale motion replayed after barrier timeout"
+        inject("a", 240, 240)
+        assert cursor() == (240, 240)
+        print("PASS asynchronous barrier deadline recovers epoch 4 without replaying stale motion", flush=True)
+        proxy.close()
+        deadline = time.monotonic() + 8
+        while "recovery exhausted after 3 attempts" not in (directory / "input.log").read_text():
+            assert time.monotonic() < deadline, (directory / "input.log").read_text()
+            time.sleep(.02)
+        inject("z", 0, 0, "fallback")
+        print("PASS three failed reconnects explicitly select uinput for fresh events", flush=True)
         run(str(ROOT / "cmake-build-kwin/tests/test_sunshine"),
             "--gtest_filter=VirtualHidDeviceTest.KwinPlainScrollPreservesValue120AndModifiedScrollUsesTheSharedSource", cwd=directory)
+        # Give only this injector a separate session bus with a deliberately
+        # slow layout service. Wayland and the receiver keep running normally.
+        injector.stdin.close()
+        assert injector.wait(timeout=5) == 0
+        layout_bus = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--print-address=1"],
+                                      stdout=subprocess.PIPE, stderr=log, text=True)
+        children.append(layout_bus)
+        layout_address = layout_bus.stdout.readline().strip()
+        layout_connection = dbus.bus.BusConnection(layout_address)
+
+        class LayoutService(dbus.service.Object):
+            def __init__(self):
+                self.name = dbus.service.BusName("org.kde.keyboard", layout_connection)
+                super().__init__(layout_connection, "/Layouts")
+                self.timeout_get = False
+                self.timeout_restore = False
+                self.entered = threading.Event()
+                self.get_calls = 0
+
+            @dbus.service.method("org.kde.KeyboardLayouts", in_signature="", out_signature="u",
+                                 async_callbacks=("success", "error"))
+            def getLayout(self, success, error):
+                self.get_calls += 1
+                if self.timeout_get:
+                    self.entered.set()
+                    GLib.timeout_add(3000, lambda: (success(0), False)[1])
+                else:
+                    success(0)
+
+            @dbus.service.method("org.kde.KeyboardLayouts", in_signature="u", out_signature="b",
+                                 async_callbacks=("success", "error"))
+            def setLayout(self, group, success, error):
+                if self.timeout_restore:
+                    self.entered.set()
+                    GLib.timeout_add(3000, lambda: (success(True), False)[1])
+                else:
+                    success(True)
+
+        layout_service = LayoutService()
+        proxy = WaylandProxy(Path(os.environ["XDG_RUNTIME_DIR"]) / "mouse-end-proxy",
+                             Path(os.environ["XDG_RUNTIME_DIR"]) / "mouse-test")
+        input_env.update(WAYLAND_DISPLAY="mouse-end-proxy", DBUS_SESSION_BUS_ADDRESS=layout_address)
+        injector = subprocess.Popen([str(directory / "inject")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=input_log, text=True, env=input_env)
+        children.append(injector)
+        for restore in (False, True):
+            inject("k", 0xA3, 1)
+            original_position = cursor()
+            target = 245 + int(restore)
+            before = len(events.read_text().splitlines())
+            log_start = len((directory / "input.log").read_text())
+            layout_service.timeout_get = not restore
+            layout_service.timeout_restore = restore
+            layout_service.entered.clear()
+            assert stalled("t", 0, 0) == "ok"
+            assert layout_service.entered.wait(timeout=3), "text never reached layout service"
+            started = time.monotonic()
+            assert stalled("x", target, target) == "ok"
+            assert stalled("k", 0xA3, 0) == "ok"
+            assert stalled("j", 1, 1) == "ok"
+            assert stalled("j", 1, 0) == "ok"
+            assert cursor() == original_position, "pointer overtook pending text"
+            assert len(events.read_text().splitlines()) == before, "button overtook pending text"
+            deadline = started + 3
+            while len(events.read_text().splitlines()) == before:
+                assert time.monotonic() < deadline, (directory / "input.log").read_text()
+                time.sleep(.02)
+            assert events.read_text().splitlines()[before:] == ["button 1 ctrl 0"]
+            assert cursor() == (target, target), "text-service failure dropped queued motion"
+            assert stalled("p", 0, 0) == "failed", "text failure was not reported to drain"
+            recent = (directory / "input.log").read_text()[log_start:]
+            assert "KWin text " in recent and "KWin input failure" not in recent and "re-authenticated" not in recent, recent
+            print(f"PASS D-Bus {'restore' if restore else 'get'} timeout fails only text; ordered motion/key/button resumes within 3s", flush=True)
+        layout_service.timeout_get = layout_service.timeout_restore = False
+
+        # A stream end seals the mailbox before reset completion; the pending
+        # scroll action, text, motion and button presses must all be discarded.
+        inject("k", 0xA3, 1)
+        before = len(events.read_text().splitlines())
+        inject("b", 1, 1)
+        deadline = time.monotonic() + 2
+        while len(events.read_text().splitlines()) == before:
+            assert time.monotonic() < deadline
+            time.sleep(.01)
+        before += 1
+        text_calls = layout_service.get_calls
+        kwin.send_signal(signal.SIGSTOP)
+        try:
+            assert stalled("w", 120, 0) == "ok"
+            assert stalled("t", 0, 0) == "ok"
+            assert stalled("x", 280, 280) == "ok"
+            assert stalled("j", 3, 1) == "ok"
+            injector.stdin.write("e 0 0\n")
+            injector.stdin.flush()
+            assert not select.select([injector.stdout], [], [], .15)[0], "reset completed before releases were acknowledged"
+        finally:
+            kwin.send_signal(signal.SIGCONT)
+        assert select.select([injector.stdout], [], [], 3)[0], "stream cleanup did not finish"
+        assert injector.stdout.readline().strip() == "ok"
+        assert stalled("x", 290, 290) == "failed", "sealed stream accepted new input"
+        time.sleep(.1)
+        assert cursor() == (246, 246), "old stream moved the restored desktop"
+        assert len(events.read_text().splitlines()) == before, events.read_text()
+        assert layout_service.get_calls == text_calls, "queued text ran after stream end"
+        inject("n", 0, 0)
+        inject("b", 1, 1); inject("b", 1, 0)
+        deadline = time.monotonic() + 2
+        while len(events.read_text().splitlines()) == before:
+            assert time.monotonic() < deadline
+            time.sleep(.01)
+        assert events.read_text().splitlines()[-1] == "button 1 ctrl 0"
+        print("PASS stream end cancels queued scroll/text/motion/buttons and awaits acknowledged held-state release", flush=True)
+
+        # Destruction during the reconnect delay must still finish the pending
+        # releases on a replacement connection before the destructor returns.
+        inject("k", 0xA3, 1)
+        before = len(events.read_text().splitlines())
+        inject("b", 1, 1)
+        deadline = time.monotonic() + 2
+        while len(events.read_text().splitlines()) == before:
+            assert time.monotonic() < deadline
+            time.sleep(.01)
+        log_start = len((directory / "input.log").read_text())
+        proxy.fail_connections()
+        deadline = time.monotonic() + 2
+        while "KWin input failure" not in (directory / "input.log").read_text()[log_start:]:
+            assert time.monotonic() < deadline
+            time.sleep(.005)
+        assert stalled("d", 0, 0) == "ok"
+        inject("n", 0, 0)
+        before = len(events.read_text().splitlines())
+        inject("b", 1, 1); inject("b", 1, 0)
+        deadline = time.monotonic() + 2
+        while len(events.read_text().splitlines()) == before:
+            assert time.monotonic() < deadline
+            time.sleep(.01)
+        assert events.read_text().splitlines()[before:] == ["button 1 ctrl 0"]
+        print("PASS destruction during recovery balances held Ctrl/button before returning", flush=True)
+        inject("k", 0xA3, 1)
+        inject("b", 1, 1)
+        log_start = len((directory / "input.log").read_text())
+        proxy.close()
+        assert stalled("d", 0, 0) == "ok"
+        recent = (directory / "input.log").read_text()[log_start:]
+        assert "fallback-release key 97" in recent and "fallback-release button 272" in recent, recent
+        print("PASS exhausted shutdown recovery hands pending key/button releases to fallback (recorded only; no shared seat)", flush=True)
         print("PASS 100 delayed Ctrl-clicks, 25 Ctrl-scrolls, side/extra buttons, plain value120 routing", flush=True)
         print("PASS: real Sunshine packet mapping → production shared source → private KWin cursor; no shared-seat events", flush=True)
         return 0
@@ -246,10 +588,18 @@ def inner():
                 except subprocess.TimeoutExpired:
                     child.kill()
                     child.wait(timeout=5)
+        if "proxy" in locals():
+            proxy.close()
         loop.quit()
         dispatch.join(timeout=5)
         for log in logs:
             log.close()
+        if os.environ.get("SUNSHINE_TEST_ARTIFACTS_DIR"):
+            destination = Path(os.environ["SUNSHINE_TEST_ARTIFACTS_DIR"])
+            destination.mkdir(parents=True, exist_ok=True)
+            for name in ("input.log", "pointer-events.txt", "kwin.log"):
+                if (directory / name).exists():
+                    shutil.copy2(directory / name, destination / name)
 
 
 if __name__ == "__main__":
