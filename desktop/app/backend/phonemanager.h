@@ -1,6 +1,7 @@
 #pragma once
 
 #include "phonebackend.h"
+#include "phonemdns.h"
 #include "localroleguard.h"
 
 #include <QAbstractListModel>
@@ -68,6 +69,10 @@ private:
     QTimer m_OpenDeadline, m_CloseDeadline;
     bool m_Closing = false;
     QTimer m_Timer;
+    PhoneMdns m_Mdns;
+    std::shared_ptr<std::atomic_bool> m_DiscoveryCancelled;
+    // Accessed only by the single discovery worker, never by the UI thread.
+    std::shared_ptr<PhoneBackend::ConnectPolicy> m_ConnectPolicy = std::make_shared<PhoneBackend::ConnectPolicy>();
     bool m_RefreshPending = false;
     std::shared_ptr<std::atomic_bool> m_Stopping = std::make_shared<std::atomic_bool>(false);
     QProcess m_Process;
