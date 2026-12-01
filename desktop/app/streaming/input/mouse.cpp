@@ -13,43 +13,29 @@ void SdlInputHandler::notifyMouseLeave()
         //
         // On macOS and X11, capturing the mouse allows us to receive mouse motion outside the
         // window (button up already worked without capture).
-        if (m_AbsoluteMouseMode && isCaptureActive()) {
+        if (m_AbsoluteMouseMode && m_CaptureRecovery.intended && m_FakeMouseCaptureActive && captureWindowFocused()) {
             // NB: Not using SDL_GetGlobalMouseState() because we want our state not the system's
             Uint32 mouseState = SDL_GetMouseState(nullptr, nullptr);
             for (Uint32 button = SDL_BUTTON_LEFT; button <= SDL_BUTTON_X2; button++) {
                 if (mouseState & SDL_BUTTON(button)) {
-                    SDL_CaptureMouse(SDL_TRUE);
+                    recordSdlResult("capture-on-leave", SDL_CaptureMouse(SDL_TRUE));
                     break;
                 }
             }
         }
     }
+    logCaptureState("pointer-leave");
 }
 
 void SdlInputHandler::handleMouseButtonEvent(SDL_MouseButtonEvent* event)
 {
+    ++m_MouseDiagnostics.received;
+    notifyLocalInput(SDL_GetTicks());
     int button;
 
     if (event->which == SDL_TOUCH_MOUSEID) {
         // Ignore synthetic mouse events
-        return;
-    }
-    else if (!isCaptureActive()) {
-        if (event->button == SDL_BUTTON_LEFT && event->state == SDL_RELEASED &&
-                isMouseInVideoRegion(event->x, event->y)) {
-            // Capture the mouse again if clicked when unbound.
-            // We start capture on left button released instead of
-            // pressed to avoid sending an errant mouse button released
-            // event to the host when clicking into our window (since
-            // the pressed event was consumed by this code).
-            setCaptureActive(true);
-        }
-
-        // Not capturing
-        return;
-    }
-    else if (m_AbsoluteMouseMode && !isMouseInVideoRegion(event->x, event->y) && event->state == SDL_PRESSED) {
-        // Ignore button presses outside the video region, but allow button releases
+        ++m_MouseDiagnostics.synthetic;
         return;
     }
 
@@ -84,28 +70,74 @@ void SdlInputHandler::handleMouseButtonEvent(SDL_MouseButtonEvent* event)
             button = BUTTON_RIGHT;
     }
 
-    LiSendMouseButtonEvent(event->state == SDL_PRESSED ?
+    if (!isCaptureActive() &&
+            !(event->state == SDL_RELEASED && m_MouseButtonsDown.contains(button))) {
+        if (event->button == SDL_BUTTON_LEFT && event->state == SDL_RELEASED &&
+                isMouseInVideoRegion(event->x, event->y)) {
+            // Capture the mouse again if clicked when unbound.
+            // We start capture on left button released instead of
+            // pressed to avoid sending an errant mouse button released
+            // event to the host when clicking into our window (since
+            // the pressed event was consumed by this code).
+            setCaptureActive(true);
+        }
+
+        // Not capturing
+        ++m_MouseDiagnostics.uncaptured;
+        return;
+    }
+    else if (m_AbsoluteMouseMode && !isMouseInVideoRegion(event->x, event->y) && event->state == SDL_PRESSED) {
+        // Ignore button presses outside the video region, but allow button releases
+        ++m_MouseDiagnostics.outside;
+        return;
+    }
+
+    const int result = LiSendMouseButtonEvent(event->state == SDL_PRESSED ?
                                BUTTON_ACTION_PRESS :
                                BUTTON_ACTION_RELEASE,
                            button);
+    recordMouseSendResult("button", result);
+    if (result == 0) {
+        if (event->state == SDL_PRESSED) m_MouseButtonsDown.insert(button);
+        else m_MouseButtonsDown.remove(button);
+    }
+}
+
+void SdlInputHandler::raiseAllMouseButtons()
+{
+    // SDL may already have cleared focus before queued button-up events arrive.
+    // Release only buttons whose presses were successfully sent to the host.
+    const auto buttons = m_MouseButtonsDown;
+    for (int button : buttons) {
+        const int result = LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, button);
+        recordMouseSendResult("button-release", result);
+        if (result == 0) m_MouseButtonsDown.remove(button);
+    }
 }
 
 void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
 {
+    if (!m_SynchronizingMouse) {
+        ++m_MouseDiagnostics.received;
+        notifyLocalInput(SDL_GetTicks());
+    }
     if (!isCaptureActive()) {
         // Not capturing
+        ++m_MouseDiagnostics.uncaptured;
         return;
     }
     else if (event->which == SDL_TOUCH_MOUSEID) {
         // Ignore synthetic mouse events
+        ++m_MouseDiagnostics.synthetic;
         return;
     }
 
     // Batch all pending mouse motion events to save CPU time
     Sint32 x = event->x, y = event->y, xrel = event->xrel, yrel = event->yrel;
     SDL_Event nextEvent;
-    while (SDL_PeepEvents(&nextEvent, 1, SDL_GETEVENT, SDL_MOUSEMOTION, SDL_MOUSEMOTION) > 0) {
+    while (!m_SynchronizingMouse && SDL_PeepEvents(&nextEvent, 1, SDL_GETEVENT, SDL_MOUSEMOTION, SDL_MOUSEMOTION) > 0) {
         event = &nextEvent.motion;
+        ++m_MouseDiagnostics.received;
 
         // Ignore synthetic mouse events
         if (event->which != SDL_TOUCH_MOUSEID) {
@@ -113,6 +145,9 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
             y = event->y;
             xrel += event->xrel;
             yrel += event->yrel;
+        }
+        else {
+            ++m_MouseDiagnostics.synthetic;
         }
     }
 
@@ -122,6 +157,10 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
     if (m_AbsoluteMouseMode) {
         int windowWidth, windowHeight;
         SDL_GetWindowSize(m_Window, &windowWidth, &windowHeight);
+        if (windowWidth <= 0 || windowHeight <= 0) {
+            ++m_MouseDiagnostics.invalidSize;
+            return;
+        }
 
         SDL_Rect src, dst;
         bool mouseInVideoRegion;
@@ -136,6 +175,10 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
 
         // Use the stream and window sizes to determine the video region
         StreamUtils::scaleSourceToDestinationSurface(&src, &dst);
+        if (dst.w <= 0 || dst.h <= 0) {
+            ++m_MouseDiagnostics.invalidSize;
+            return;
+        }
 
         mouseInVideoRegion = isMouseInVideoRegion(x, y, windowWidth, windowHeight);
 
@@ -152,18 +195,21 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
             if (m_PendingMouseButtonsAllUpOnVideoRegionLeave) {
                 if (m_NeedsManualCaptureOnLeave) {
                     // Stop capturing the mouse now
-                    SDL_CaptureMouse(SDL_FALSE);
+                    recordSdlResult("capture-drag-release", SDL_CaptureMouse(SDL_FALSE));
                 }
                 m_PendingMouseButtonsAllUpOnVideoRegionLeave = false;
             }
         }
         if (mouseInVideoRegion || m_MouseWasInVideoRegion || m_PendingMouseButtonsAllUpOnVideoRegionLeave) {
-            LiSendMousePositionEvent((short)x, (short)y, dst.w, dst.h);
+            recordMouseSendResult("position", LiSendMousePositionEvent((short)x, (short)y, dst.w, dst.h), true, true);
+        }
+        else {
+            ++m_MouseDiagnostics.outside;
         }
 
         // Adjust the cursor visibility if applicable
         if (mouseInVideoRegion ^ m_MouseWasInVideoRegion) {
-            SDL_ShowCursor((mouseInVideoRegion && m_MouseCursorCapturedVisibilityState == SDL_DISABLE) ? SDL_DISABLE : SDL_ENABLE);
+            recordSdlResult("cursor-region", SDL_ShowCursor((mouseInVideoRegion && m_MouseCursorCapturedVisibilityState == SDL_DISABLE) ? SDL_DISABLE : SDL_ENABLE));
             if (!mouseInVideoRegion && buttonState != 0) {
                 // If we still have a button pressed on leave, wait for that to come up
                 // before we stop sending mouse position events.
@@ -174,18 +220,22 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
         m_MouseWasInVideoRegion = mouseInVideoRegion;
     }
     else {
-        LiSendMouseMoveEvent(xrel, yrel);
+        recordMouseSendResult("move", LiSendMouseMoveEvent(xrel, yrel), true, false);
     }
 }
 
 void SdlInputHandler::handleMouseWheelEvent(SDL_MouseWheelEvent* event)
 {
+    ++m_MouseDiagnostics.received;
+    notifyLocalInput(SDL_GetTicks());
     if (!isCaptureActive()) {
         // Not capturing
+        ++m_MouseDiagnostics.uncaptured;
         return;
     }
     else if (event->which == SDL_TOUCH_MOUSEID) {
         // Ignore synthetic mouse events
+        ++m_MouseDiagnostics.synthetic;
         return;
     }
 
@@ -194,6 +244,7 @@ void SdlInputHandler::handleMouseWheelEvent(SDL_MouseWheelEvent* event)
         SDL_GetMouseState(&mouseX, &mouseY);
         if (!isMouseInVideoRegion(mouseX, mouseY)) {
             // Ignore scroll events outside the video region
+            ++m_MouseDiagnostics.outside;
             return;
         }
     }
@@ -211,7 +262,7 @@ void SdlInputHandler::handleMouseWheelEvent(SDL_MouseWheelEvent* event)
         event->preciseY = SDL_clamp(event->preciseY, -1.0f, 1.0f);
 #endif
 
-        LiSendHighResScrollEvent((short)(event->preciseY * 120)); // WHEEL_DELTA
+        recordMouseSendResult("scroll", LiSendHighResScrollEvent((short)(event->preciseY * 120))); // WHEEL_DELTA
     }
 
     if (event->preciseX != 0.0f) {
@@ -226,7 +277,7 @@ void SdlInputHandler::handleMouseWheelEvent(SDL_MouseWheelEvent* event)
         event->preciseX = SDL_clamp(event->preciseX, -1.0f, 1.0f);
 #endif
 
-        LiSendHighResHScrollEvent((short)(event->preciseX * 120)); // WHEEL_DELTA
+        recordMouseSendResult("scroll", LiSendHighResHScrollEvent((short)(event->preciseX * 120))); // WHEEL_DELTA
     }
 #else
     if (event->y != 0) {
@@ -240,7 +291,7 @@ void SdlInputHandler::handleMouseWheelEvent(SDL_MouseWheelEvent* event)
         event->y = SDL_clamp(event->y, -1, 1);
 #endif
 
-        LiSendScrollEvent((signed char)event->y);
+        recordMouseSendResult("scroll", LiSendScrollEvent((signed char)event->y));
     }
 
     if (event->x != 0) {
@@ -254,7 +305,7 @@ void SdlInputHandler::handleMouseWheelEvent(SDL_MouseWheelEvent* event)
         event->x = SDL_clamp(event->x, -1, 1);
 #endif
 
-        LiSendHScrollEvent((signed char)event->x);
+        recordMouseSendResult("scroll", LiSendHScrollEvent((signed char)event->x));
     }
 #endif
 }
@@ -275,6 +326,8 @@ bool SdlInputHandler::isMouseInVideoRegion(int mouseX, int mouseY, int windowWid
     dst.w = windowWidth;
     dst.h = windowHeight;
 
+    if (windowWidth <= 0 || windowHeight <= 0) return false;
+
     // Use the stream and window sizes to determine the video region
     StreamUtils::scaleSourceToDestinationSurface(&src, &dst);
 
@@ -284,10 +337,8 @@ bool SdlInputHandler::isMouseInVideoRegion(int mouseX, int mouseY, int windowWid
 
 void SdlInputHandler::updatePointerRegionLock()
 {
-    // Pointer region lock is irrelevant in relative mouse mode
-    if (SDL_GetRelativeMouseMode()) {
-        return;
-    }
+    m_ConstraintRectEnabled = false;
+    m_ConstraintRect = {};
 
     // Our pointer lock behavior tracks with the fullscreen mode unless the user has
     // toggled it themselves using the keyboard shortcut. If that's the case, they
@@ -300,7 +351,8 @@ void SdlInputHandler::updatePointerRegionLock()
     }
 
     // If region lock is enabled, grab the cursor so it can't accidentally leave our window.
-    if (isCaptureActive() && m_PointerRegionLockActive) {
+    if (m_CaptureRecovery.intended && captureWindowFocused() &&
+            !SDL_GetRelativeMouseMode() && m_PointerRegionLockActive) {
 #if SDL_VERSION_ATLEAST(2, 0, 18)
         SDL_Rect src, dst;
 
@@ -311,26 +363,43 @@ void SdlInputHandler::updatePointerRegionLock()
         dst.x = dst.y = 0;
         SDL_GetWindowSize(m_Window, &dst.w, &dst.h);
 
-        // Use the stream and window sizes to determine the video region
-        StreamUtils::scaleSourceToDestinationSurface(&src, &dst);
-
-        // SDL 2.0.18 lets us lock the cursor to a specific region
-        SDL_SetWindowMouseRect(m_Window, &dst);
+        // Minimized/transitional windows can briefly have no usable geometry.
+        if (dst.w > 0 && dst.h > 0) {
+            StreamUtils::scaleSourceToDestinationSurface(&src, &dst);
+        }
+        if (dst.w <= 0 || dst.h <= 0) {
+            recordSdlResult("constraint-clear-empty", SDL_SetWindowMouseRect(m_Window, nullptr));
+            recordSdlResult("constraint-empty", SDL_SetError("Empty pointer constraint"));
+            return;
+        }
+        m_ConstraintRect = dst;
+        // Clear the old backend constraint before installing the new geometry.
+        // Reapplying a cached rectangle alone may leave a stale Wayland surface lock.
+        recordSdlResult("constraint-clear", SDL_SetWindowMouseRect(m_Window, nullptr));
+        const int result = SDL_SetWindowMouseRect(m_Window, &dst);
+        recordSdlResult("constraint-set", result);
+        m_ConstraintRectEnabled = result >= 0;
 #elif SDL_VERSION_ATLEAST(2, 0, 15)
         // SDL 2.0.15 only lets us lock the cursor to the whole window
         SDL_SetWindowMouseGrab(m_Window, SDL_TRUE);
+        m_ConstraintRectEnabled = SDL_GetWindowMouseGrab(m_Window);
+        if (!m_ConstraintRectEnabled) recordSdlResult("mouse-grab", SDL_SetError("Mouse grab not applied"));
 #else
         SDL_SetWindowGrab(m_Window, SDL_TRUE);
+        m_ConstraintRectEnabled = SDL_GetWindowGrab(m_Window);
+        if (!m_ConstraintRectEnabled) recordSdlResult("window-grab", SDL_SetError("Window grab not applied"));
 #endif
     }
     else {
         // Allow the cursor to leave the bounds of our video region or window
 #if SDL_VERSION_ATLEAST(2, 0, 18)
-        SDL_SetWindowMouseRect(m_Window, nullptr);
+        recordSdlResult("constraint-clear", SDL_SetWindowMouseRect(m_Window, nullptr));
 #elif SDL_VERSION_ATLEAST(2, 0, 15)
         SDL_SetWindowMouseGrab(m_Window, SDL_FALSE);
+        if (SDL_GetWindowMouseGrab(m_Window)) recordSdlResult("mouse-ungrab", SDL_SetError("Mouse grab not released"));
 #else
         SDL_SetWindowGrab(m_Window, SDL_FALSE);
+        if (SDL_GetWindowGrab(m_Window)) recordSdlResult("window-ungrab", SDL_SetError("Window grab not released"));
 #endif
     }
 }

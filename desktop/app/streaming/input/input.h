@@ -4,6 +4,7 @@
 #include "backend/computermanager.h"
 
 #include "SDL_compat.h"
+#include "capturerecovery.h"
 
 struct GamepadState {
     SDL_GameController* controller;
@@ -134,7 +135,19 @@ public:
 
     void raiseAllKeys();
 
+    void raiseAllMouseButtons();
+
     void notifyMouseLeave();
+
+    void notifyWindowEvent(const SDL_WindowEvent& event);
+
+    void reconcileCapture(const char* reason, bool resetBackend = false);
+
+    void pollInputHealth();
+
+    void notifyLocalInput(Uint32 timestamp);
+
+    bool isCaptureIntended() const { return m_CaptureRecovery.intended; }
 
     void notifyFocusLost();
 
@@ -151,6 +164,8 @@ public:
     void updateKeyboardGrabState();
 
     void updatePointerRegionLock();
+
+    void recordMouseSendResult(const char* operation, int result, bool motion = false, bool absolute = false);
 
     static
     QString getUnmappedGamepads();
@@ -205,7 +220,25 @@ private:
     static
     Uint32 dragTimerCallback(Uint32 interval, void* param);
 
-    SDL_Window* m_Window;
+    void applyCaptureState(bool active);
+    void recordSdlResult(const char* operation, int result);
+    void logCaptureState(const char* reason);
+    bool captureWindowFocused() const;
+
+    SDL_Window* m_Window = nullptr;
+    CaptureRecovery m_CaptureRecovery;
+    bool m_SynchronizingMouse = false;
+    int m_LastSdlResult = 0;
+    QString m_LastSdlError;
+    SDL_Rect m_ConstraintRect = {};
+    bool m_ConstraintRectEnabled = false;
+    Uint32 m_LastInputHealthPoll = 0;
+    Uint32 m_LastInputSummary = 0;
+    MouseSendFailures m_MouseSendFailures;
+    struct {
+        quint64 received = 0, absolute = 0, relative = 0;
+        quint64 uncaptured = 0, synthetic = 0, outside = 0, invalidSize = 0, failures = 0;
+    } m_MouseDiagnostics;
     bool m_MultiController;
     bool m_GamepadMouse;
     bool m_SwapMouseButtons;
@@ -221,6 +254,7 @@ private:
     int m_GamepadMask;
     GamepadState m_GamepadState[MAX_GAMEPADS];
     QSet<uint32_t> m_KeysDown;
+    QSet<int> m_MouseButtonsDown;
     bool m_FakeMouseCaptureActive;
     bool m_KeyboardCaptureActive;
     QString m_OldIgnoreDevices;

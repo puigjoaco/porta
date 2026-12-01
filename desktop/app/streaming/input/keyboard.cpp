@@ -53,7 +53,7 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
                     "Detected mouse capture toggle combo");
 
         // Stop handling future input
-        setCaptureActive(!isCaptureActive());
+        setCaptureActive(!isCaptureIntended());
 
         // Force raise all keys to ensure they aren't stuck,
         // since we won't get their key up events.
@@ -83,14 +83,8 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Detected mouse mode toggle combo");
 
-        // Uncapture input
-        setCaptureActive(false);
-
-        // Toggle mouse mode
         m_AbsoluteMouseMode = !m_AbsoluteMouseMode;
-
-        // Recapture input
-        setCaptureActive(true);
+        reconcileCapture("mouse-mode-changed", true);
         break;
 
     case KeyComboToggleCursorHide:
@@ -99,7 +93,8 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
 
         if (!SDL_GetRelativeMouseMode()) {
             m_MouseCursorCapturedVisibilityState = !m_MouseCursorCapturedVisibilityState;
-            SDL_ShowCursor(m_MouseCursorCapturedVisibilityState);
+            recordSdlResult("cursor-toggle", SDL_ShowCursor(m_MouseCursorCapturedVisibilityState));
+            logCaptureState("cursor-toggled");
         }
         else {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
@@ -158,6 +153,7 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
 
         // Apply the new region lock
         updatePointerRegionLock();
+        logCaptureState("pointer-region-toggled");
         break;
 
     case KeyComboQuitAndExit:
@@ -187,6 +183,7 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
         }
 
         updateKeyboardGrabState();
+        logCaptureState("keyboard-grab-toggled");
         break;
 
     default:

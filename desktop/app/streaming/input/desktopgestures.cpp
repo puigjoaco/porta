@@ -106,6 +106,9 @@ void DesktopGestures::run()
             if (!(descriptors[i].revents & POLLIN)) continue;
             input_event event;
             while (!isInterruptionRequested() && read(descriptors[i].fd, &event, sizeof(event)) == sizeof(event)) {
+                if (event.type == EV_ABS || event.type == EV_REL || event.type == EV_KEY) {
+                    m_LastInputTime.store(SDL_GetTicks(), std::memory_order_relaxed);
+                }
                 if (event.type == EV_SYN && event.code == SYN_DROPPED) {
                     device.swipe.reset();
                     device.dropped = true;
