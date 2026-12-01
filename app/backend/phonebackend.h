@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QJsonArray>
+#include <QHash>
+#include <QHostAddress>
 #include <QProcessEnvironment>
 #include <QStringList>
 #include <QVector>
@@ -13,6 +15,38 @@ struct Device {
     QString model;
     QString state;
     QString transport;
+    // Physical serial when known; never infer identity from a model name.
+    QString identity;
+};
+
+struct WirelessService {
+    QString name;
+    QStringList endpoints;
+};
+QString wirelessSerial(QString name);
+QString wirelessEndpoint(const QHostAddress& address, quint16 port);
+QVector<Device> deduplicateDevices(const QVector<Device>& devices, const QVector<WirelessService>& services,
+                                   const QString& activeSerial = {});
+class ConnectPolicy {
+public:
+    ConnectPolicy();
+    // Enroll only after adb lists an authorized wireless transport. A confirmed
+    // endpoint replaces older endpoints for this physical serial.
+    void remember(const QString& serial, const QStringList& endpoints);
+    void connectionFailed(const QString& endpoint, qint64 now);
+    QVector<WirelessService> rememberedServices() const;
+    bool shouldIdentify(const QString& endpoint, qint64 now);
+    // One endpoint per phone, at most two attempts per pass, 30s per endpoint.
+    // now is UTC milliseconds, so persisted cooldowns survive restarts.
+    QStringList candidates(const QVector<WirelessService>& services, const QVector<Device>& devices, qint64 now);
+private:
+    struct Endpoint {
+        QString serial, address;
+        qint64 attempted = -1, failedSince = -1;
+    };
+    void save() const;
+    QVector<Endpoint> m_Remembered;
+    QHash<QString, qint64> m_Attempts, m_IdentityAttempts;
 };
 
 QVector<Device> parseDevices(const QByteArray& output);
@@ -31,5 +65,7 @@ struct Discovery {
     QString adb;
     QString error;
 };
-Discovery discover(const QString& configured, const std::shared_ptr<std::atomic_bool>& cancelled = {});
+Discovery discover(const QString& configured, const std::shared_ptr<std::atomic_bool>& cancelled = {},
+                   const QVector<WirelessService>& services = {}, const std::shared_ptr<ConnectPolicy>& policy = {},
+                   const QString& activeSerial = {});
 }

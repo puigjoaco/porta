@@ -169,6 +169,7 @@ macx {
 
 SOURCES += \
     backend/phonebackend.cpp \
+    backend/phonemdns.cpp \
     backend/phonemanager.cpp \
     backend/localroleguard.cpp \
     backend/hostcontroller.cpp \
@@ -218,6 +219,7 @@ SOURCES += \
 HEADERS += \
     streaming/audio/renderers/playbackbuffer.h \
     backend/phonebackend.h \
+    backend/phonemdns.h \
     backend/phonemanager.h \
     backend/localroleguard.h \
     backend/hostcontroller.h \

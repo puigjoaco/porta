@@ -51,7 +51,13 @@ PhoneManager::PhoneManager(QObject* parent) : QAbstractListModel(parent)
     });
     m_Timer.setInterval(3000);
     connect(&m_Timer, &QTimer::timeout, this, &PhoneManager::refresh);
+    connect(&m_Mdns, &PhoneMdns::servicesChanged, this, &PhoneManager::refresh);
     connect(&m_Watcher, &QFutureWatcher<PhoneBackend::Discovery>::finished, this, [this] {
+        if (m_DiscoveryCancelled->load()) {
+            emit discoveringChanged();
+            if (m_RefreshPending) { m_RefreshPending = false; refresh(); }
+            return;
+        }
         auto next = m_Watcher.result();
         // Keep a device that disappeared during this run selectable, so its
         // permission/reconnection instructions remain available.
@@ -60,6 +66,7 @@ PhoneManager::PhoneManager(QObject* parent) : QAbstractListModel(parent)
             for (const auto& current : std::as_const(next.devices)) found |= previous.serial == current.serial;
             if (!found) { previous.state = "missing"; next.devices.append(previous); }
         }
+        next.devices = PhoneBackend::deduplicateDevices(next.devices, m_Mdns.services(), m_ActiveSerial);
         beginResetModel();
         m_Discovery = std::move(next);
         endResetModel();
@@ -168,7 +175,12 @@ void PhoneManager::refresh()
     if (m_Stopping->load()) return;
     if (m_Watcher.isRunning()) { m_RefreshPending = true; return; }
     const auto configured = adbPath();
-    m_Watcher.setFuture(QtConcurrent::run([configured, stopping = m_Stopping] { return PhoneBackend::discover(configured, stopping); }));
+    m_DiscoveryCancelled = std::make_shared<std::atomic_bool>(false);
+    m_Watcher.setFuture(QtConcurrent::run([configured, cancelled = m_DiscoveryCancelled,
+                                         services = m_Mdns.services(), policy = m_ConnectPolicy,
+                                         activeSerial = m_ActiveSerial] {
+        return PhoneBackend::discover(configured, cancelled, services, policy, activeSerial);
+    }));
     emit discoveringChanged();
 }
 
@@ -178,8 +190,21 @@ void PhoneManager::check(const QString& serial)
     refresh();
 }
 
-void PhoneManager::startDiscovery() { m_Timer.start(); refresh(); }
-void PhoneManager::stopDiscovery() { m_Timer.stop(); }
+void PhoneManager::startDiscovery()
+{
+    if (m_Stopping->load()) return;
+    m_Mdns.start();
+    m_Timer.start();
+    refresh();
+}
+
+void PhoneManager::stopDiscovery()
+{
+    m_Timer.stop();
+    m_Mdns.stop();
+    m_RefreshPending = false;
+    if (m_DiscoveryCancelled) m_DiscoveryCancelled->store(true);
+}
 
 const PhoneBackend::Device* PhoneManager::find(const QString& serial) const
 {

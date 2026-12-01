@@ -11,13 +11,47 @@ is implemented here.
 Import `PhoneManager 1.0` and use the `PhoneManager` singleton as a ListView
 model. Roles are `serial`, `name`, `state` (`device`, `unauthorized`, `offline`),
 `transport` (`usb`, `wireless`, `emulator`) and `available`. Emulators are
-reported but cannot be opened. Serial numbers identify adb transports, not
-physical phones: a phone reachable using both its TLS service name and IP may
-appear twice. Do not merge phones based on model name.
+reported but cannot be opened. The selected serial identifies an adb transport.
+TLS service names and their advertised IP endpoints are deduplicated using the
+Android serial embedded in the service instance; a USB transport with that serial
+is also the same phone. Model names alone never merge phones. Remembered
+endpoint identities also merge USB, TLS names and IP transports when multicast discovery is silent. Unmapped IP
+transports remain separate.
 
 Call `startDiscovery()` when the list is visible and `stopDiscovery()` when it
 is hidden. Discovery runs asynchronously every three seconds, never overlaps,
-and can be requested once with `refresh()`. `discovering`, `lastError`,
+and can be requested once with `refresh()`. While started, Porta independently
+browses `_adb-tls-connect._tcp.local.` using its bundled QMdnsEngine, resolves
+advertised addresses and calls the selected adb's `connect` for missing/offline
+transports. It needs no mDNS support in adb. Each pass attempts at most two
+connections (two seconds per command), at most one address per service; each
+endpoint has a 30-second retry cooldown. IPv4 is preferred, with IPv6 alternatives
+available on later passes. A changed port is eligible immediately. Authorized
+wireless transports are remembered in the `phone/wirelessEndpoints` QSettings array, keyed by the physical
+Android serial (from the TLS instance name, or a bounded `get-serialno` lookup;
+when adb returns the IP transport itself, a read-only `shell getprop ro.serialno`
+lookup supplies the stable serial). At most two authorized IP transports without
+a current advertisement are probed per pass, with a 30-second probe cooldown; cached identities are rechecked to
+handle DHCP address reuse. Failed reads retain the last known identity. USB-only,
+unauthorized and unconfirmed advertisements never enroll a new phone.
+
+Each discovery pass also retries remembered endpoints for absent/offline phones,
+even after service removal or while Android suppresses multicast during sleep.
+The two-attempt limit and 30-second endpoint cooldown cover both sources, and
+persisted retry timestamps preserve the cooldown across restarts. An existing
+authorized or unauthorized transport for that physical phone suppresses connects
+through all its known aliases. A new advertisement for an enrolled phone adds its
+new IP/port immediately; older endpoints remain until an authorized wireless
+transport confirms the phone elsewhere. Confirmation retains the currently
+listed and advertised endpoints and removes superseded addresses. A failed
+endpoint is forgotten after 30 days since its first unsuccessful reconnect,
+unless an authorized listing resets that failure period; mere absence or service
+removal never expires it. No remembered endpoint creates a displayed device row.
+
+`stopDiscovery()` removes the browser/resolvers,
+cancels in-flight discovery/connection work and discards its result. A subsequent
+manual `refresh()` can retry remembered endpoints without starting mDNS. The CLI
+uses listing-only discovery and never reconnects. `discovering`, `lastError`,
 `effectiveAdbPath`, `activeSerial`, and their notify signals expose state.
 `open(serial)` validates availability, adb compatibility and the local role,
 then starts scrcpy. It returns whether launch was submitted; process start or
@@ -31,7 +65,7 @@ QSettings). Resolution order is `PORTA_ADB`, this setting, `ADB`, `adb` in PATH,
 then `~/Android/Sdk/platform-tools/adb`. An invalid explicit selection fails
 instead of silently selecting another binary. The selected absolute path is
 always passed to scrcpy using its `ADB` environment variable. Porta never
-requests `kill-server`, `tcpip`, `connect`, phone settings changes, screen
+requests `kill-server`, `tcpip`, pairing, phone settings changes, screen
 power changes, or app installation.
 
 Before server-touching commands, Porta runs the selected executable's local
@@ -135,10 +169,12 @@ For Android 11+ wireless debugging, the UI must guide the user to Developer
 options → Wireless debugging → Pair device with pairing code. With the same
 selected adb executable, `adb pair <pairing-address>:<pairing-port>` prompts
 for the displayed one-time code. The pairing port differs from the debugging
-connection port. Modern adb normally discovers and connects the paired TLS
-service via mDNS; when discovery is unavailable, the user can explicitly run
-`adb connect <debugging-address>:<debugging-port>`. Porta's current backend only
-lists existing adb transports; it does not pair or connect automatically.
+connection port. Porta discovers the TLS connection service itself and connects
+using the selected adb while the Phones list is visible, including with adb
+builds that lack working mDNS support. It never pairs automatically or prompts
+for a code. Only `adb devices -l` determines the displayed rows and authorization
+state after connection; a failed connect does not create a phone row. The CLI
+continues to list existing transports without starting discovery or connecting.
 Never fall back to unauthenticated port 5555 or enable legacy `adb tcpip`.
 USB requires the user to enable USB debugging and approve the computer's RSA
 prompt on the phone. Unauthorized/offline rows must offer that explanation
@@ -149,7 +185,7 @@ and refresh, rather than opening scrcpy.
 ```sh
 mkdir -p /tmp/porta-phone-test
 cd /tmp/porta-phone-test
-qmake6 /path/to/moonlight-qt/tests/phonebackend_test.pro
+qmake6 /path/to/moonlight-qt/tests/phonebackend_test.pro QMDNS_LIBDIR=/path/to/build/qmdnsengine
 make -j4
 ./phonebackend_test
 ```
@@ -158,3 +194,12 @@ Tests cover USB/TLS/IP parsing, Unicode/odd/missing models, unauthorized and
 offline devices, path precedence and failure, protocol mismatch and malformed
 replies, local IPv4/IPv6/scope filtering, quoted arguments, unavailable phones,
 and role acquisition, busy rejection, release and unknown status handling.
+Wireless tests inject mDNS messages and use a fake adb executable: service
+resolution/removal/re-advertisement, port changes, pairing-service exclusion,
+transport deduplication without collapsing same-model phones, connect decisions,
+backoff (including across policy restarts), remembered-only reconnects, stable
+identity probing, endpoint updates/expiry, command bounds, unauthorized results,
+timeouts and stop/cancellation.
+`./phonebackend_test --browse` runs an eight-second read-only LAN diagnostic
+using the production mDNS browser and prints discovered connection endpoints;
+it never resolves or invokes adb.
