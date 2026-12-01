@@ -248,11 +248,10 @@ public class PcView extends AppCompatActivity {
                 });
     }
 
-    private void stopComputerUpdates(boolean wait) {
+    private void stopComputerUpdates() {
         if (managerBinder == null || !runningPolling) return;
         freezeUpdates = true;
         managerBinder.stopPolling();
-        if (wait) managerBinder.waitForPollingStopped();
         runningPolling = false;
     }
 
@@ -271,7 +270,7 @@ public class PcView extends AppCompatActivity {
         if(homePortal!=null && homeRoot!=null){homeRoot.removeView(homePortal);homePortal=null;}
         if (homeView != null && homeView.selectedId() != null)
             getSharedPreferences("porta_home", MODE_PRIVATE).edit().putString("selected", homeView.selectedId()).apply();
-        stopComputerUpdates(false);
+        stopComputerUpdates();
         super.onPause();
     }
 
@@ -549,7 +548,7 @@ public class PcView extends AppCompatActivity {
             pairing = true;
             pairingCancelled = false;
         }
-        new Thread(
+        final Thread worker = new Thread(
                         new Runnable() {
                             @Override
                             public void run() {
@@ -558,8 +557,10 @@ public class PcView extends AppCompatActivity {
                                 boolean success = false;
                                 java.security.cert.X509Certificate pairedCert = null;
                                 try {
-                                    // Stop updates and wait while pairing
-                                    stopComputerUpdates(true);
+                                    if (generation != pairGeneration) return;
+                                    // Waiting may block; only the UI thread may stop/start discovery.
+                                    binder.waitForPollingStopped();
+                                    if (generation != pairGeneration) return;
 
                                     httpConn =
                                             new NvHTTP(
@@ -671,8 +672,14 @@ public class PcView extends AppCompatActivity {
                                             }
                                         });
                             }
-                        })
-                .start();
+                        });
+        // A startPolling() callback can re-enter doPair(). Let startup finish creating its
+        // threads before stopping discovery, and discard cancelled generations on the UI thread.
+        new Handler(Looper.getMainLooper()).post(() -> {
+            if (generation != pairGeneration) return;
+            stopComputerUpdates();
+            worker.start();
+        });
     }
 
     public void doWakeOnLan(final ComputerDetails computer) {

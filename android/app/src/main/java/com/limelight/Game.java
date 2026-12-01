@@ -357,19 +357,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         recordComputerUsed();
         tombstonePrefs = Game.this.getSharedPreferences("DecoderTombstone", 0);
 
-        nativeResolution = prefConfig.nativeResolution || PreferenceConfiguration.isNativeResolution(prefConfig.width, prefConfig.height);
-        if (nativeResolution) {
-            android.graphics.Point pixels = NativeDisplayPolicy.fullscreenPixels(getWindowManager().getDefaultDisplay());
-            int width = prefConfig.width;
-            int height = prefConfig.height;
-            if ((long) pixels.x * pixels.y >= (long) width * height) {
-                width = pixels.x;
-                height = pixels.y;
-            }
-            boolean portrait = getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
-            prefConfig.width = NativeDisplayPolicy.width(width, height, portrait);
-            prefConfig.height = NativeDisplayPolicy.height(width, height, portrait);
-        }
+        configureNativeResolution();
 
         // Native fullscreen follows the device; fixed resolutions retain upstream behavior.
         setPreferredOrientationForCurrentDisplay();
@@ -764,6 +752,25 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 }
             });
         }, "PortaRetry").start();
+    }
+
+    private void configureNativeResolution() {
+        nativeResolution = prefConfig.nativeResolution || PreferenceConfiguration.isNativeResolution(prefConfig.width, prefConfig.height);
+        if (nativeResolution) {
+            int width = prefConfig.width;
+            int height = prefConfig.height;
+            // Saved inset-safe native sizes must retain their dimensions.
+            if (prefConfig.nativeResolution) {
+                Point pixels = NativeDisplayPolicy.fullscreenPixels(getWindowManager().getDefaultDisplay());
+                if ((long) pixels.x * pixels.y >= (long) width * height) {
+                    width = pixels.x;
+                    height = pixels.y;
+                }
+            }
+            boolean portrait = getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
+            prefConfig.width = NativeDisplayPolicy.width(width, height, portrait);
+            prefConfig.height = NativeDisplayPolicy.height(width, height, portrait);
+        }
     }
 
     protected void setPreferredOrientationForCurrentDisplay() {
