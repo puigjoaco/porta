@@ -4,7 +4,7 @@
 Usage: python3 tests/microphone_pipewire_smoke.py /absolute/path/microphone_mute_test
 Requires PipeWire, pipewire-pulse, WirePlumber, pactl and dbus-run-session.
 No real devices are discovered or modified. Logs stay under
-~/.cache/agent-scratch/porta/microphone-pipewire-smoke/.
+~/.cache/porta/microphone-pipewire-smoke/.
 """
 import json
 import os
@@ -18,7 +18,7 @@ import time
 
 
 def smoke(binary, native_pipewire=False):
-    scratch = Path.home() / ".cache/agent-scratch/porta/microphone-pipewire-smoke"
+    scratch = Path.home() / ".cache/porta/microphone-pipewire-smoke"
     scratch.mkdir(parents=True, exist_ok=True)
     # AF_UNIX paths (including PipeWire's manager suffix) must fit 108 bytes.
     with tempfile.TemporaryDirectory(prefix="mic-", dir=scratch.parent) as temporary:

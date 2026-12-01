@@ -32,26 +32,27 @@ make -j8
 # Result: app/porta
 ```
 
-Use `git submodule update --init --recursive` from the repository root. The root
-`.gitmodules` registers the prefixed paths. The unchanged manifests inside each
-subtree remain for upstream history and are not used by Git in this checkout.
+Build the single Debian package (desktop client and optional Linux host) from
+this checkout with `packaging/deb/build-deb.sh`. See
+[packaging/deb/README.md](packaging/deb/README.md) for prerequisites, toolchain
+locations and verification. It does not require another Porta checkout.
+
+The clients share one source tree at [`common/moonlight-common-c`](common/moonlight-common-c).
+Their original native build paths are relative symlinks to that directory, so
+Android and desktop always compile the same protocol implementation. Linux
+supports these symlinks directly. The host keeps its separate upstream protocol
+revision for compatibility.
+
+Use `git submodule update --init --recursive` from the repository root.
+The root `.gitmodules` is the only active manifest, including dependencies
+inside imported source trees. Remaining submodules belong to upstream authors;
+Porta's own host, clients and modified libraries are all stored here with history.
+All Porta development and pull requests belong in this repository.
 
 ## Updating upstream code
 
-All three subtrees retain full upstream history. From a clean root checkout:
-
-```sh
-git subtree pull --prefix=android https://github.com/moonlight-stream/moonlight-android.git master
-git subtree pull --prefix=linux https://github.com/LizardByte/Sunshine.git master
-git subtree pull --prefix=desktop https://github.com/moonlight-stream/moonlight-qt.git master
-```
-
-Resolve integration conflicts, mirror any changed subtree submodule declarations
-into the root `.gitmodules` with the appropriate prefix, and preserve the fork's
-Android `moonlight-common-c` URL and reviewed camera commit when merging upstream.
-Then run `git submodule sync --recursive` and `git submodule update --init --recursive`,
-review dependency changes, and rebuild the affected components. These commands do
-not use `--squash`.
+See [docs/UPSTREAM.md](docs/UPSTREAM.md) for the upstream remotes, import revisions,
+`git subtree pull` commands and conflict handling. No personal fork is needed.
 
 ## License and attribution
 

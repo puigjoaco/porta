@@ -86,7 +86,7 @@ public class PortaRedesignTest {
         Bitmap image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         view.draw(new Canvas(image));
         File directory = new File(
-                System.getProperty("user.home"), ".cache/agent-scratch/porta/android-v3/shots");
+                System.getProperty("user.home"), ".cache/porta/android-v3/shots");
         assertTrue(directory.isDirectory() || directory.mkdirs());
         try (FileOutputStream out = new FileOutputStream(new File(directory, name + ".png"))) {
             assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, out));

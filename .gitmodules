@@ -63,3 +63,17 @@
 [submodule "desktop/app/SDL_GameControllerDB"]
 	path = desktop/app/SDL_GameControllerDB
 	url = https://github.com/gabomdq/SDL_GameControllerDB.git
+[submodule "common/moonlight-common-c/enet"]
+	path = common/moonlight-common-c/enet
+	url = https://github.com/cgutman/enet.git
+[submodule "common/moonlight-common-c/nanors"]
+	path = common/moonlight-common-c/nanors
+	url = https://github.com/sleepybishop/nanors.git
+[submodule "linux/third-party/libvirtualhid/third-party/doxyconfig"]
+	path = linux/third-party/libvirtualhid/third-party/doxyconfig
+	url = https://github.com/LizardByte/doxyconfig.git
+	branch = master
+[submodule "linux/third-party/libvirtualhid/third-party/lizardbyte-common"]
+	path = linux/third-party/libvirtualhid/third-party/lizardbyte-common
+	url = https://github.com/LizardByte/lizardbyte-common.git
+	branch = master

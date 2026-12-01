@@ -20,9 +20,9 @@ You can follow development on our [Discord server](https://moonlight-stream.org/
 
 ## Building
 * Install Android Studio and the Android NDK
-* Run ‘git submodule update --init --recursive’ from within moonlight-android/
-* In moonlight-android/, create a file called ‘local.properties’. Add an ‘ndk.dir=’ property to the local.properties file and set it equal to your NDK directory.
-* Build the APK using Android Studio or gradle
+* Run `git submodule update --init --recursive` from the Porta repository root.
+* Set `ANDROID_HOME` to your Android SDK directory (the pinned NDK version is in `app/build.gradle`).
+* Build from `android/` using Android Studio or Gradle; see the Porta signing instructions below.
 
 ## Authors
 
@@ -89,3 +89,25 @@ scale 1, expecting 100 logical pixels. Keep the cursor away from desktop edges.
 Then manually check one/two-finger taps, drag, two-finger scroll and direct-touch
 tap placement. The script does not measure visual latency, cursor rendering or
 absolute-touch taps.
+
+## Porta monorepo build and signing
+
+Clone Porta recursively and run Gradle from `android/`. Both clients use the
+shared `../common/moonlight-common-c` source through the existing native path's
+relative symlink. The root `.gitmodules` manages its upstream dependencies.
+
+The validated development APK is built with JDK 17, Android SDK 37 and NDK
+29.0.14206865 (see `app/build.gradle`):
+
+```sh
+ANDROID_HOME="$HOME/Android/Sdk" ./gradlew assembleNonRootDebug --no-daemon --max-workers=6
+```
+
+If installed, wrap this finite build with `heavy`. The result is
+`app/build/outputs/apk/nonRoot/debug/app-nonRoot-debug.apk` with application ID
+`app.porta`. Gradle's debug configuration uses `$HOME/.android/debug.keystore`.
+Keep that existing keystore to update previously installed development builds;
+recreating it produces a different signing identity. Do not commit the keystore
+or passwords. Check both APKs with the SDK's `apksigner verify --print-certs`
+and compare their signer SHA-256 digests before installing an update. Release
+signing is separate and is not configured by this development build.

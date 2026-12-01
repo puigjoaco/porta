@@ -6,7 +6,7 @@ Requires PipeWire's videotestsrc SPA plugin, WirePlumber, dbus-run-session,
 and /usr/bin/python3 with dbus-python and PyGObject. A private mocked camera
 portal grants only a socket to the private server. The negotiated input is
 asserted to be 1080p; the forwarded H264 remains 720p.
-Logs stay under ~/.cache/agent-scratch/porta/camera-pipewire-smoke/.
+Logs stay under ~/.cache/porta/camera-pipewire-smoke/.
 """
 import json
 import os
@@ -18,7 +18,7 @@ import time
 
 
 def smoke(binary):
-    scratch = Path.home() / ".cache/agent-scratch/porta/camera-pipewire-smoke"
+    scratch = Path.home() / ".cache/porta/camera-pipewire-smoke"
     scratch.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="runtime-", dir=scratch) as temporary:
         root = Path(temporary)

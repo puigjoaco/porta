@@ -22,33 +22,46 @@ supported build environment. Use `lintian` for the verification below.
 packaging/deb/build-deb.sh
 ```
 
-The default output directory is `$HOME/.cache/agent-scratch/porta/deb-build`.
+The default output directory is `$HOME/.cache/porta/deb-build`.
 `--build-dir /absolute/scratch/path` selects another directory outside the
 checkout. `--jobs 6` controls build parallelism. If installed, `heavy` wraps the
 entire finite build. Nothing runs as root.
 
-The builder exports committed `linux/` and `desktop/` sources at `HEAD`, resolves
-their nested `.gitmodules` at the recorded gitlink revisions, and builds both
-components out of tree. Packaging files are read from this working tree, so they
-can be reviewed and tested before committing. A changed source revision requires
-a new build directory. Never edit the scratch source snapshot to make a fix;
-change the repository, review it, and rebuild from the resulting revision.
+The builder exports committed `linux/`, `desktop/`, `common/` and the root
+`.gitmodules` at `HEAD`, then resolves upstream dependencies at their recorded
+gitlink revisions. It automatically reuses initialized dependencies from this
+checkout as a read-only object cache; no other host/client checkout is needed.
+Packaging files are read from the working tree for review before committing.
+Source edits must be committed before building; a changed source revision
+requires a new build directory. Never edit the exported source snapshot.
 
-Downloads require network access on a first build. Optional
-`--host-reference /path/to/initialized/host` and
-`--client-reference /path/to/initialized/client` reuse read-only local Git object
-caches, still checking each pinned revision. Only dependency Git data is reused;
-the host/client application source always comes from this monorepo's `HEAD`.
-`--ffmpeg-bundle /path/to/prepared/ffmpeg` can reuse an upstream FFmpeg bundle
-matching the pinned build-deps release. Otherwise CMake obtains that release's
-bundle. `--cuda-compiler /path/to/nvcc` and `--npm /path/to/npm` override the
-discovered build tools. `--nasm /path/to/nasm` accepts a scratch-built assembler
-without installing it system-wide.
+Downloads require network access on a first build. CMake downloads the FFmpeg
+release selected by the pinned `linux/third-party/build-deps` revision from
+`LizardByte/build-deps`. A prepared bundle can instead live at
+`$HOME/.local/share/porta-build/ffmpeg` (automatically detected), or be supplied
+with `--ffmpeg-bundle /path/to/prepared/ffmpeg`. This must match the pinned
+build-deps release; the build manifest records every static archive's SHA-256.
+The builder copies the bundle into the build directory before rebuilding SVT,
+so the persistent toolchain bundle is never changed.
 
-The Debian version is `0.1.0~git<commit-date>.<short-sha>`. Build output and
-dependencies stay in scratch space. Re-running the command reuses object files
-and reconstructs the package stage. Concurrent builds in the same directory are
-rejected.
+NASM is discovered at `$HOME/.local/share/porta-build/bin/nasm`, then on `PATH`.
+Install NASM 2.14+ with the distribution, or build NASM from https://www.nasm.us/
+and install it with `./configure --prefix="$HOME/.local/share/porta-build"`,
+`make`, `make install`. `--nasm /path/to/nasm` overrides discovery. The validated
+local toolchain uses NASM 3.01 at that stable location. CUDA defaults to `nvcc`
+on `PATH`, then `/usr/local/cuda/bin/nvcc`; npm defaults to `npm` on `PATH`.
+`--cuda-compiler` and `--npm` override them. For the npm installation used on
+this machine:
+
+```sh
+packaging/deb/build-deb.sh --build-dir "$HOME/.cache/porta/deb-build" \
+  --npm "$HOME/.local/share/vite-plus/package_manager/npm/11.21.3/npm/bin/npm"
+```
+
+The Debian version is `0.1.0~git<commit-date>.<commit-count>.g<short-sha>`.
+Build output and dependencies stay in the selected build directory. Re-running
+the command reuses object files and reconstructs the package stage. Concurrent
+builds in the same directory are rejected.
 
 ## Contents and runtime dependencies
 

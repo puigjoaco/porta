@@ -20,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 REQUIRED_HOST_MODULES = {
     'third-party/build-deps', 'third-party/glad', 'third-party/libdisplaydevice',
-    'third-party/lizardbyte-common', 'third-party/moonlight-common-c', 'third-party/libvirtualhid',
+    'third-party/lizardbyte-common', 'third-party/moonlight-common-c',
     'third-party/plasma-wayland-protocols', 'third-party/Simple-Web-Server',
     'third-party/wayland-protocols', 'third-party/wlr-protocols',
 }
@@ -38,19 +38,22 @@ def git(directory, *args):
 
 
 def populate_modules(source, tree_repo, treeish, prefix='', reference=None, records=None):
-    """Honor subtree gitlinks, even though their .gitmodules live below repo root."""
+    """Resolve root gitlinks and recursively honor upstream dependency manifests."""
     config = configparser.ConfigParser(interpolation=None)
     config.read(source / '.gitmodules')
     for section in config.sections():
         relative = config[section]['path']
-        if prefix == 'linux' and relative not in REQUIRED_HOST_MODULES:
+        path = f'{prefix}/{relative}'.lstrip('/')
+        if not prefix and relative.startswith('linux/') and relative.removeprefix('linux/') not in REQUIRED_HOST_MODULES:
+            continue
+        if not prefix and not relative.startswith(('linux/', 'desktop/', 'common/')):
             continue
         if prefix.endswith('/build-deps') and relative.rsplit('/', 1)[-1] in {
                 'AMF', 'Vulkan-Headers', 'Vulkan-Loader'}:
             continue  # Windows AMF and disabled Vulkan are not part of this build.
         entry = git(tree_repo, 'ls-tree', treeish, '--', relative)
         if not entry.startswith('160000 '):
-            raise RuntimeError(f'Missing pinned gitlink: {prefix}/{relative}')
+            raise RuntimeError(f'Missing pinned gitlink: {path}')
         sha = entry.split()[2]
         target = source / relative
         url = config[section]['url']
@@ -73,9 +76,9 @@ def populate_modules(source, tree_repo, treeish, prefix='', reference=None, reco
             run('git', '-C', target, 'checkout', '--detach', sha)
         if git(target, 'rev-parse', 'HEAD') != sha:
             raise RuntimeError(f'Dependency cache has unexpected revision: {target}')
-        records.append({'path': f'{prefix}/{relative}', 'url': url, 'revision': sha})
+        records.append({'path': path, 'url': url, 'revision': sha})
         if (target / '.gitmodules').exists():
-            populate_modules(target, target, 'HEAD', f'{prefix}/{relative}', local, records)
+            populate_modules(target, target, 'HEAD', path, local, records)
 
 
 def copy_file(source, target, executable=False):
@@ -115,18 +118,16 @@ def system_notice(library, target):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build-dir', type=Path,
-                        default=Path.home() / '.cache/agent-scratch/porta/deb-build')
+                        default=Path.home() / '.cache/porta/deb-build')
     parser.add_argument('--jobs', type=int, default=6)
-    parser.add_argument('--host-reference', type=Path,
-                        help='Optional initialized host checkout used only as a read-only dependency cache')
-    parser.add_argument('--client-reference', type=Path,
-                        help='Optional initialized client checkout used only as a read-only dependency cache')
+    toolchain = Path.home() / '.local/share/porta-build'
     parser.add_argument('--ffmpeg-bundle', type=Path,
+                        default=toolchain / 'ffmpeg' if (toolchain / 'ffmpeg').is_dir() else None,
                         help='Optional prepared FFmpeg bundle matching the pinned build-deps release')
     parser.add_argument('--cuda-compiler', type=Path,
                         default=Path(shutil.which('nvcc') or '/usr/local/cuda/bin/nvcc'))
     parser.add_argument('--npm', type=Path, default=Path(shutil.which('npm') or '/usr/bin/npm'))
-    parser.add_argument('--nasm', type=Path, default=Path(shutil.which('nasm') or '/usr/bin/nasm'))
+    parser.add_argument('--nasm', type=Path, default=toolchain / 'bin/nasm' if (toolchain / 'bin/nasm').is_file() else Path(shutil.which('nasm') or '/usr/bin/nasm'))
     args = parser.parse_args()
     build = args.build_dir.expanduser().resolve()
     if build == REPO or REPO in build.parents or build in REPO.parents:
@@ -162,15 +163,13 @@ def main():
     if not source.exists():
         source.mkdir()
         archive = build / 'source.tar'
-        run('git', '-C', REPO, 'archive', '--format=tar', f'--output={archive}', 'HEAD', 'linux', 'desktop')
+        run('git', '-C', REPO, 'archive', '--format=tar', f'--output={archive}', 'HEAD', '.gitmodules', 'linux', 'desktop', 'common')
         with tarfile.open(archive) as tar:
             tar.extractall(source, filter='tar')
         archive.unlink()
         identity.write_text(sha + '\n')
     records = [{'path': '.', 'url': 'https://github.com/puigjoaco/porta', 'revision': sha}]
-    for component, reference in [('linux', args.host_reference), ('desktop', args.client_reference)]:
-        populate_modules(source / component, REPO, f'{sha}:{component}', component,
-                         reference.resolve() if reference else None, records)
+    populate_modules(source, REPO, sha, reference=REPO, records=records)
     (build / 'build-inputs.json').write_text(json.dumps(records, indent=2) + '\n')
     host = build / 'cmake-build-host'
     client = build / 'client'
@@ -252,7 +251,7 @@ def main():
     doc = stage / 'usr/share/doc/porta'
     doc.mkdir(parents=True)
     copy_file(HERE / 'debian/copyright', doc / 'copyright')
-    for component in ('linux', 'desktop'):
+    for component in ('linux', 'desktop', 'common'):
         notices(source / component, doc / 'third-party-notices' / component)
     # CMake-fetched dependencies also contribute statically linked code.
     notices(host / '_deps', doc / 'third-party-notices/build-dependencies')

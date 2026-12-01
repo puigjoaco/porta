@@ -8,7 +8,7 @@ The UI follows the system light/dark scheme and locale; Spanish ships as a trans
 
 Defaults use the primary display’s native pixel size and refresh rate, approximately 80 Mbps for 2880×1800 at 120 Hz, automatic hardware AV1/HEVC negotiation, no V-Sync or frame pacing, absolute mouse input, fullscreen system-key capture, and audio on the client. Settings override these defaults. LAN is tried before the last active/remote addresses; unreachable LAN connections fall back to the saved remote/manual address.
 
-On Linux, **Settings › Sound › Microphone** forwards the default audio input to a compatible Porta Sunshine host (enabled by default). **Camera** is off by default; enable it before connecting to forward the default PipeWire camera, including MIPI cameras exposed through libcamera. Without a default, the available video source with the highest session priority is selected. PipeWire capture uses raw NV12, YUV or RGB frames and FFmpeg’s `libx264` encoder for up to 720p30 H.264. If PipeWire is unavailable or has no camera, Porta falls back to a V4L2 webcam supporting MJPEG or YUYV, skipping raw ISP/ISYS nodes. A busy or denied PipeWire camera does not trigger that fallback. Both devices run only during a negotiated streaming session, including while minimized, and close on disconnect. Missing or busy devices leave the desktop stream running. No microphone audio or camera frames are recorded to disk. These extensions require the pinned `puigjoaco/moonlight-common-c` fork; official hosts continue without them. Build with `libpipewire-0.3-dev` installed to enable PipeWire camera support.
+On Linux, **Settings › Sound › Microphone** forwards the default audio input to a compatible Porta Sunshine host (enabled by default). **Camera** is off by default; enable it before connecting to forward the default PipeWire camera, including MIPI cameras exposed through libcamera. Without a default, the available video source with the highest session priority is selected. PipeWire capture uses raw NV12, YUV or RGB frames and FFmpeg’s `libx264` encoder for up to 720p30 H.264. If PipeWire is unavailable or has no camera, Porta falls back to a V4L2 webcam supporting MJPEG or YUYV, skipping raw ISP/ISYS nodes. A busy or denied PipeWire camera does not trigger that fallback. Both devices run only during a negotiated streaming session, including while minimized, and close on disconnect. Missing or busy devices leave the desktop stream running. No microphone audio or camera frames are recorded to disk. These extensions require the shared `common/moonlight-common-c` source included in this repository; official hosts continue without them. Build with `libpipewire-0.3-dev` installed to enable PipeWire camera support.
 
 On Linux, first launch copies an existing Moonlight configuration into `~/.config/Porta/Porta.conf`, retaining pairing and host records. The original is preserved. The migrated client starts with Porta’s desktop streaming defaults; subsequent settings changes are retained.
 
@@ -19,12 +19,12 @@ Build out of tree with Qt 6, SDL2/SDL2_ttf, FFmpeg, OpenSSL, Opus, VAAPI, EGL, D
 ```sh
 mkdir -p build
 cd build
-qmake6 /path/to/moonlight-qt/moonlight-qt.pro CONFIG+=release CONFIG+=disable-libplacebo
+qmake6 /path/to/porta/desktop/moonlight-qt.pro CONFIG+=release CONFIG+=disable-libplacebo
 make -j8
 # Result: app/porta
 ```
 
-The Linux desktop entry uses app ID `app.porta` and the dark Porta launcher icon in both system themes. In a Wayland session, run with `QT_QPA_PLATFORM=wayland` to select native Wayland; SDL follows Qt’s video platform. The VAAPI/EGL renderer provides hardware decoding without a frame-pacing queue. Fork updates are distributed separately; the upstream binary update prompt is disabled.
+The Linux desktop entry uses app ID `app.porta` and the dark Porta launcher icon in both system themes. In a Wayland session, run with `QT_QPA_PLATFORM=wayland` to select native Wayland; SDL follows Qt’s video platform. The VAAPI/EGL renderer provides hardware decoding without a frame-pacing queue. Porta updates are distributed through the combined Debian package; the upstream binary update prompt is disabled.
 
 The gesture recognizer can be tested without a desktop:
 
@@ -140,7 +140,7 @@ for different architectures, which handle building deps and extra linking for yo
     * You may also use your Linux distro's package manager for the Qt SDK as long as the packages are Qt 5.12 or later.
     * This step is not required for building on Steam Link, because the Steam Link SDK includes Qt 5.14.
 2. Download submodules and dependencies
-    * Run `git submodule update --init --recursive` from within `moonlight-qt/`.
+    * Run `git submodule update --init --recursive` from the Porta repository root, including the shared client library dependencies.
     * On Windows and macOS, you must also run `setup-deps.ps1` (Windows) or `setup-deps.py` (macOS).
     * Perform these steps each time you pull new changes from the Git repository.
 3. Open the project in Qt Creator or build from qmake on the command line.

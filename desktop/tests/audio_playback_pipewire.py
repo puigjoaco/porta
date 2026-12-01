@@ -4,7 +4,7 @@
 python3 tests/audio_playback_pipewire.py /abs/probe_before /abs/probe_after [steady|jitter]
 Use --driver pipewire for native SDL PipeWire playback.
 The probes must be built from audio_playback_probe.cpp. Each run writes JSON and
-server logs below ~/.cache/agent-scratch/porta/playback-latency/.
+server logs below ~/.cache/porta/playback-latency/.
 """
 import json
 import os
@@ -16,7 +16,7 @@ import time
 
 
 def run(before, after, scenario, selected, driver):
-    scratch = Path.home() / '.cache/agent-scratch/porta/playback-latency'
+    scratch = Path.home() / '.cache/porta/playback-latency'
     scratch.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='pa-', dir=scratch.parent) as temporary:
         root = Path(temporary)
