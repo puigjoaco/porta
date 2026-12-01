@@ -370,6 +370,12 @@ signals:
     void connectionTestCompleted(int result, QString blockedPorts);
 };
 
+void ComputerModel::quitRunningApp(QString uuid)
+{
+    const int index = indexOfUuid(uuid);
+    if (index >= 0) m_ComputerManager->quitRunningApp(m_Computers[index]);
+}
+
 void ComputerModel::testConnectionForComputer(int)
 {
     DeferredTestConnectionTask* testConnectionTask = new DeferredTestConnectionTask();

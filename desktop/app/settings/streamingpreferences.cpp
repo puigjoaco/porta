@@ -441,13 +441,12 @@ void StreamingPreferences::save()
 // Qt may round Wayland's fractional output scale up to an integer DPR.
 // SDL's first mode is the unscaled output mode (also used for stream windows).
 // Query without creating a window and balance our video subsystem reference.
-static bool waylandNativeMode(SDL_DisplayMode& mode)
+static bool waylandNativeMode(SDL_DisplayMode& mode, const QScreen* screen)
 {
     if (!WMUtils::isRunningWayland() || SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) return false;
     bool found = false;
     if (qstrcmp(SDL_GetCurrentVideoDriver(), "wayland") == 0) {
-        int display = 0;
-        const QScreen* screen = QGuiApplication::primaryScreen();
+        int display = screen ? -1 : 0;
         if (screen) {
             for (int i = 0; i < SDL_GetNumVideoDisplays(); i++) {
                 const QString name = QString::fromUtf8(SDL_GetDisplayName(i));
@@ -458,22 +457,22 @@ static bool waylandNativeMode(SDL_DisplayMode& mode)
             }
         }
         SDL_Rect safeArea;
-        found = StreamUtils::getNativeDesktopMode(display, &mode, &safeArea);
+        found = display >= 0 && StreamUtils::getNativeDesktopMode(display, &mode, &safeArea);
     }
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
     return found && mode.w > 0 && mode.h > 0;
 }
 
-void StreamingPreferences::refreshAutomaticSettings()
+void StreamingPreferences::refreshAutomaticSettings(const QScreen* screen)
 {
     const QSize oldSize(width, height);
     const int oldFps = fps, oldBitrate = bitrateKbps;
     if (autoResolution) {
-        const QSize size = nativeResolution();
+        const QSize size = nativeResolution(screen);
         width = size.width();
         height = size.height();
     }
-    if (autoFps) fps = nativeRefreshRate();
+    if (autoFps) fps = nativeRefreshRate(screen);
     if (autoAdjustBitrate) bitrateKbps = recommendedBitrate(width, height, fps, enableYUV444);
     if (oldSize != QSize(width, height) || oldFps != fps) emit displayModeChanged();
     if (oldBitrate != bitrateKbps) emit bitrateChanged();
@@ -481,11 +480,16 @@ void StreamingPreferences::refreshAutomaticSettings()
 
 QSize StreamingPreferences::nativeResolution()
 {
+    return nativeResolution(QGuiApplication::primaryScreen());
+}
+
+QSize StreamingPreferences::nativeResolution(const QScreen* screen)
+{
+    if (!screen) screen = QGuiApplication::primaryScreen();
     SDL_DisplayMode mode;
-    if (waylandNativeMode(mode)) {
+    if (waylandNativeMode(mode, screen)) {
         return QSize(mode.w & ~1, mode.h & ~1);
     }
-    const QScreen* screen = QGuiApplication::primaryScreen();
     if (screen == nullptr) {
         return QSize(1920, 1080);
     }
@@ -497,9 +501,14 @@ QSize StreamingPreferences::nativeResolution()
 
 int StreamingPreferences::nativeRefreshRate()
 {
+    return nativeRefreshRate(QGuiApplication::primaryScreen());
+}
+
+int StreamingPreferences::nativeRefreshRate(const QScreen* screen)
+{
+    if (!screen) screen = QGuiApplication::primaryScreen();
     SDL_DisplayMode mode;
-    if (waylandNativeMode(mode) && mode.refresh_rate > 1) return mode.refresh_rate;
-    const QScreen* screen = QGuiApplication::primaryScreen();
+    if (waylandNativeMode(mode, screen) && mode.refresh_rate > 1) return mode.refresh_rate;
     return screen && screen->refreshRate() > 1 ? qRound(screen->refreshRate()) : 60;
 }
 

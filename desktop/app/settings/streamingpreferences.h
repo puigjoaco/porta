@@ -5,6 +5,8 @@
 #include <QSize>
 #include <QQmlEngine>
 
+class QScreen;
+
 class StreamingPreferences : public QObject
 {
     Q_OBJECT
@@ -16,11 +18,13 @@ public:
     getDefaultBitrate(int width, int height, int fps, bool yuv444);
 
     Q_INVOKABLE void save();
-    void refreshAutomaticSettings();
+    void refreshAutomaticSettings(const QScreen* screen = nullptr);
 
     // Porta: the display this client is shown on (physical pixels and refresh rate).
     Q_INVOKABLE static QSize nativeResolution();
     Q_INVOKABLE static int nativeRefreshRate();
+    static QSize nativeResolution(const QScreen* screen);
+    static int nativeRefreshRate(const QScreen* screen);
 
     // Porta: the default bitrate rounded to the values shown in Settings.
     Q_INVOKABLE static int recommendedBitrate(int width, int height, int fps, bool yuv444);

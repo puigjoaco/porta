@@ -203,7 +203,11 @@ int main(int argc, char** argv)
     assert(cameraSelectNode(nodes, "porta-camera") == 0);
     assert(cameraSelectNode({nodes[2], nodes[3]}, "") == -1);
     nodes.push_back({5, "105", "v4l2-input-50", "Samsung Intel Camera", 1, {}});
-    assert(cameraSelectNode(nodes, "porta-camera") == 4);
+    assert(cameraSelectNode(nodes, "porta-camera") == 0); // Priority fallback, no relay override.
+    assert(cameraSelectNode(nodes, "usb") == 0); // OS default beats the Samsung relay.
+    nodes.back().priority = nodes[0].priority;
+    assert(cameraSelectNode(nodes, "missing") == 4); // Relay only breaks priority ties.
+    assert(cameraSelectNode(nodes, "usb") == 0);
     assert(cameraSelectNode(nodes, "usb", "description:Samsung Intel Camera") == 4);
     assert(cameraSelectNode(nodes, "usb", "description:missing") == -1);
     assert(cameraSelectNode(nodes, "usb", "description:Sunshine Camera") == 2);
@@ -211,6 +215,31 @@ int main(int argc, char** argv)
     std::vector<unsigned char> hd(1920 * 1080 * 2, 128);
     expectKey = true;
     assert(encoder.encode(hd.data(), hd.size(), 1920, 1080, 3840, false, 999999, true, sink));
+    // Reproduce the high-entropy 720p IDR that previously exceeded MaxFrame.
+    std::vector<unsigned char> noise(1280 * 720 * 3 / 2);
+    uint32_t random = 1;
+    for (auto& byte : noise) {
+        random ^= random << 13; random ^= random >> 17; random ^= random << 5;
+        byte = random;
+    }
+    CameraPlane noisePlane{noise.data(), noise.size(), 1280};
+    CameraRawFrame noisy;
+    assert(cameraRawFrame(1280, 720, AV_PIX_FMT_YUV420P, &noisePlane, 1, noisy));
+    for (int i = 0; i < 4; ++i) {
+        expectKey = true;
+        const auto before = decodedCount;
+        assert(encoder.encodeRaw(noisy, 1100000 + i * 33333, true, sink));
+        assert(decodedCount == before + 1); // VBV keeps the noisy frame transportable.
+    }
+    // Exercise the recovery path independently of x264's current rate control.
+    const auto beforeDrop = encoder.sequence();
+    assert(encoder.sendFrame(frame.data(), CameraPacketizer::MaxFrame + 1, true, 1300000, sink));
+    assert(encoder.sequence() == beforeDrop); // No fragment of the bad frame escaped.
+    assert(encoder.sendFrame(frame.data(), 10, false, 1333333, sink));
+    assert(encoder.sequence() == beforeDrop); // Suppress dependent P frames.
+    expectKey = true;
+    assert(encoder.encode(yuyv.data(), yuyv.size(), 640, 480, 1280, false, 1366666, false, sink));
+    assert(encoder.sequence() == beforeDrop + 1); // Recovery is an independently decodable IDR.
     encoder.stop(sink);
     // An in-stream restart continues after the STOP, which the host keeps as its replay boundary.
     uint32_t afterStop = encoder.sequence(), resumedStop = 0;

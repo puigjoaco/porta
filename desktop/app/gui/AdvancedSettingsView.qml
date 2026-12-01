@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 
 import StreamingPreferences 1.0
 import ComputerManager 1.0
@@ -32,7 +33,7 @@ Flickable {
     LicensesDialog { id: licensesDialog }
 
     function ensureFocusVisible() {
-        var item = window.activeFocusItem
+        var item = settingsPage.Window.window ? settingsPage.Window.window.activeFocusItem : null
         if (!item) return
         var ancestor = item
         while (ancestor && ancestor !== column) ancestor = ancestor.parent
@@ -43,7 +44,7 @@ Flickable {
             contentY = Math.min(Math.max(0, contentHeight - height), rect.y + item.height - height + 8)
     }
     Connections {
-        target: window
+        target: settingsPage.Window.window
         function onActiveFocusItemChanged() { settingsPage.ensureFocusVisible() }
     }
 
@@ -80,7 +81,9 @@ Flickable {
         "framePacing", "connectionWarnings", "showPerformanceOverlay", "audioConfig",
         "videoCodecConfig", "enableHdr", "enableYUV444", "videoDecoderSelection",
         "rendererSelection", "windowMode", "muteOnFocusLoss", "keepAwake",
-        "captureSysKeysMode", "language", "desktopGestures"
+        "captureSysKeysMode", "language", "desktopGestures", "swapMouseButtons",
+        "reverseScrollDirection", "swapFaceButtons", "gamepadMouse", "backgroundGamepad",
+        "configurationWarnings", "detectNetworkBlocking", "richPresence", "uiDisplayMode"
     ]
 
     // Discovery reads enableMdns only when polling starts.
@@ -114,6 +117,70 @@ Flickable {
             }
             settingsPage.restartDiscoveryIfChanged(mdnsBeforeUndo)
         })
+    }
+
+    PortaDialog {
+        id: customResolution
+        objectName: "customResolutionDialog"
+        titleText: qsTr("Custom resolution")
+        readonly property bool valid: customWidth.input.acceptableInput && customHeight.input.acceptableInput
+        onOpened: {
+            customWidth.text = "" + StreamingPreferences.width
+            customHeight.text = "" + StreamingPreferences.height
+            customWidth.forceInputFocus()
+            customWidth.selectAll()
+        }
+        ColumnLayout {
+            width: customResolution.availableWidth
+            spacing: 20
+            PortaTextField {
+                id: customWidth; objectName: "customWidth"; Layout.fillWidth: true
+                label: qsTr("Width"); input.validator: IntValidator { bottom: 256; top: 8192 }
+                input.inputMethodHints: Qt.ImhDigitsOnly
+                onAccepted: if (customResolution.valid) customResolution.accept()
+            }
+            PortaTextField {
+                id: customHeight; objectName: "customHeight"; Layout.fillWidth: true
+                label: qsTr("Height"); input.validator: IntValidator { bottom: 256; top: 8192 }
+                input.inputMethodHints: Qt.ImhDigitsOnly
+                onAccepted: if (customResolution.valid) customResolution.accept()
+            }
+        }
+        actions: [
+            PortaButton { text: qsTr("Cancel"); kind: "text"; onClicked: customResolution.reject() },
+            PortaButton { objectName: "saveCustomResolution"; text: qsTr("Save"); enabled: customResolution.valid; onClicked: customResolution.accept() }
+        ]
+        onAccepted: {
+            if (!valid) return
+            StreamingPreferences.autoResolution = false
+            StreamingPreferences.width = Number(customWidth.text)
+            StreamingPreferences.height = Number(customHeight.text)
+            settingsPage.applyRecommendedBitrate()
+            settingsPage.save()
+        }
+    }
+    PortaDialog {
+        id: customFps
+        objectName: "customFpsDialog"
+        titleText: qsTr("Custom frame rate")
+        onOpened: { customRate.text = "" + StreamingPreferences.fps; customRate.forceInputFocus(); customRate.selectAll() }
+        PortaTextField {
+            id: customRate; objectName: "customFps"; width: customFps.availableWidth
+            label: qsTr("Frames per second"); input.validator: IntValidator { bottom: 10; top: 9999 }
+            input.inputMethodHints: Qt.ImhDigitsOnly
+            onAccepted: if (input.acceptableInput) customFps.accept()
+        }
+        actions: [
+            PortaButton { text: qsTr("Cancel"); kind: "text"; onClicked: customFps.reject() },
+            PortaButton { objectName: "saveCustomFps"; text: qsTr("Save"); enabled: customRate.input.acceptableInput; onClicked: customFps.accept() }
+        ]
+        onAccepted: {
+            if (!customRate.input.acceptableInput) return
+            StreamingPreferences.autoFps = false
+            StreamingPreferences.fps = Number(customRate.text)
+            settingsPage.applyRecommendedBitrate()
+            settingsPage.save()
+        }
     }
 
     ColumnLayout {
@@ -158,6 +225,7 @@ Flickable {
             first: true
 
             PortaSelect {
+                objectName: "resolutionSelect"
                 readonly property size nativeSize: StreamingPreferences.nativeResolution()
                 options: {
                     var list = [{ "text": qsTr("Automatic (%1 × %2)").arg(nativeSize.width).arg(nativeSize.height), "value": "auto" }]
@@ -172,10 +240,12 @@ Flickable {
                     if (!StreamingPreferences.autoResolution && !found) {
                         list.push({ "text": StreamingPreferences.width + " × " + StreamingPreferences.height, "value": current })
                     }
+                    list.push({text: qsTr("Custom…"), value: "custom"})
                     return list
                 }
                 currentValue: StreamingPreferences.autoResolution ? "auto" : StreamingPreferences.width + "x" + StreamingPreferences.height
                 onActivated: (value) => {
+                    if (value === "custom") { customResolution.open(); return }
                     if (value === "auto") {
                         StreamingPreferences.autoResolution = true
                         StreamingPreferences.width = nativeSize.width
@@ -197,6 +267,7 @@ Flickable {
             label: qsTr("Frames per second")
 
             PortaSelect {
+                objectName: "fpsSelect"
                 readonly property int nativeFps: StreamingPreferences.nativeRefreshRate()
                 options: {
                     var list = [{ "text": qsTr("Automatic (%1)").arg(nativeFps), "value": 0 }]
@@ -207,10 +278,12 @@ Flickable {
                     for (var i = 0; i < rates.length; i++) {
                         list.push({ "text": "" + rates[i], "value": rates[i] })
                     }
+                    list.push({text: qsTr("Custom…"), value: -1})
                     return list
                 }
                 currentValue: StreamingPreferences.autoFps ? 0 : StreamingPreferences.fps
                 onActivated: (value) => {
+                    if (value === -1) { customFps.open(); return }
                     StreamingPreferences.autoFps = value === 0
                     StreamingPreferences.fps = value === 0 ? nativeFps : value
                     settingsPage.applyRecommendedBitrate()
@@ -281,7 +354,7 @@ Flickable {
                 y: 44
                 height: 24
                 from: 5000
-                to: 150000
+                to: StreamingPreferences.unlockBitrate ? 500000 : 150000
                 stepSize: 1000
                 snapMode: Slider.SnapAlways
                 value: StreamingPreferences.bitrateKbps
@@ -470,6 +543,68 @@ Flickable {
             }
         }
 
+        SectionLabel { text: qsTr("Input and behavior") }
+        Repeater {
+            model: [
+                {key:"absoluteTouchMode", text:qsTr("Direct touchscreen control")},
+                {key:"swapMouseButtons", text:qsTr("Swap mouse buttons")},
+                {key:"reverseScrollDirection", text:qsTr("Reverse scrolling")},
+                {key:"swapFaceButtons", text:qsTr("Swap A/B and X/Y gamepad buttons")},
+                {key:"multiController", text:qsTr("Use multiple gamepads")},
+                {key:"gamepadMouse", text:qsTr("Control the mouse with a gamepad")},
+                {key:"backgroundGamepad", text:qsTr("Gamepad input while Porta is in the background")},
+                {key:"quitAppAfter", text:qsTr("Close the remote app after streaming")},
+                {key:"gameOptimizations", text:qsTr("Optimize game settings")},
+                {key:"configurationWarnings", text:qsTr("Show configuration warnings")},
+                {key:"detectNetworkBlocking", text:qsTr("Detect blocked connections")},
+                {key:"richPresence", text:qsTr("Share activity with Discord")},
+                {key:"unlockBitrate", text:qsTr("Allow higher bitrates")}
+            ]
+            SettingsRow {
+                required property var modelData
+                required property int index
+                label: modelData.text
+                first: index === 0
+                last: index === 12
+                PortaSwitch {
+                    objectName: "preference_" + modelData.key
+                    checked: StreamingPreferences[modelData.key]
+                    Accessible.name: modelData.text
+                    onToggled: { StreamingPreferences[modelData.key] = checked; settingsPage.save() }
+                }
+            }
+        }
+        SettingsRow {
+            label: qsTr("Porta window")
+            first: true
+            last: true
+            PortaSelect {
+                objectName: "uiDisplayModeSelect"
+                options: [
+                    {text:qsTr("Window"), value:StreamingPreferences.UI_WINDOWED},
+                    {text:qsTr("Maximized"), value:StreamingPreferences.UI_MAXIMIZED},
+                    {text:qsTr("Full screen"), value:StreamingPreferences.UI_FULLSCREEN}
+                ]
+                currentValue: StreamingPreferences.uiDisplayMode
+                onActivated: function(value) { StreamingPreferences.uiDisplayMode = value; settingsPage.save() }
+            }
+        }
+        SettingsRow {
+            visible: Qt.platform.os === "osx"
+            label: qsTr("Renderer")
+            first: true
+            last: true
+            PortaSelect {
+                options: [
+                    {text:qsTr("Automatic"), value:StreamingPreferences.RS_AUTO},
+                    {text:"Vulkan", value:StreamingPreferences.RS_VULKAN},
+                    {text:"Metal", value:StreamingPreferences.RS_METAL},
+                    {text:"AVSampleBufferDisplayLayer", value:StreamingPreferences.RS_AVSBDL}
+                ]
+                currentValue: StreamingPreferences.rendererSelection
+                onActivated: function(value) { StreamingPreferences.rendererSelection = value; settingsPage.save() }
+            }
+        }
         // ---- Avanzado (collapsed) -----------------------------------------
         ItemDelegate {
             id: advancedToggle

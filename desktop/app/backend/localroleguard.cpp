@@ -1,11 +1,18 @@
 #include "localroleguard.h"
 
 #include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QNetworkInterface>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QVariantMap>
+#ifdef Q_OS_LINUX
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
 
 bool isLocalComputer(const QStringList& candidates, const QList<QHostAddress>& localAddresses)
 {
@@ -60,12 +67,23 @@ std::unique_ptr<OutgoingRoleLease> OutgoingRoleLease::acquire(QString* error)
         *error = QObject::tr("This computer already has an outgoing Porta stream, or its role lock cannot be acquired.");
         return nullptr;
     }
-    // Check after acquiring the outgoing lock. The host must check the client
-    // query before accepting incoming streams; see docs/phone-backend.md.
-    if (LocalRoleGuard::hostBusy(LocalRoleGuard::hostStatus())) {
+#ifdef Q_OS_LINUX
+    // Hold our reservation while testing the host's reservation. The host does
+    // the inverse, so concurrent admission can refuse both but cannot admit both.
+    const QByteArray incoming = QFile::encodeName(QFileInfo(lockPath()).dir().filePath("porta-incoming.lock"));
+    const int fd = ::open(incoming.constData(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) {
+        *error = QObject::tr("The local Porta role lock cannot be checked.");
+        return nullptr;
+    }
+    const bool busy = ::flock(fd, LOCK_EX | LOCK_NB) != 0;
+    if (!busy) ::flock(fd, LOCK_UN);
+    ::close(fd);
+    if (busy) {
         *error = QObject::tr("This computer is being controlled by another device. End the incoming stream before connecting to another device.");
         return nullptr;
     }
+#endif
     return lease;
 }
 

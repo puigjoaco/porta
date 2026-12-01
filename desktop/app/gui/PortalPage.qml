@@ -102,7 +102,7 @@ FocusScope {
         PText { Layout.fillWidth:true; Layout.topMargin:14; visible:page.detail!==""; text:page.detail;color:page.lit?Porta.accInk:Porta.ink2;size:15;horizontalAlignment:Text.AlignHCenter;wrapMode:Text.Wrap }
         Rectangle {
             visible:page.lit; Layout.alignment:Qt.AlignHCenter; Layout.topMargin:28; Layout.preferredWidth:page.narrow?180:220;Layout.preferredHeight:3;radius:2;color:Porta.alpha(Porta.accInk,0.2);clip:true
-            Rectangle { width:parent.width*0.4;height:3;color:Porta.accInk;radius:2; NumberAnimation on x { from:-parent.width; to:parent.width*2.5;duration:1300;loops:Animation.Infinite;running:page.phase==="waiting"&&!Porta.reducedMotion;easing.type:Easing.InOutCubic } }
+            Rectangle { width:(page.narrow?180:220)*0.4;height:3;color:Porta.accInk;radius:2; NumberAnimation on x { from:-(page.narrow?180:220); to:(page.narrow?180:220)*2.5;duration:1300;loops:Animation.Infinite;running:page.phase==="waiting"&&!Porta.reducedMotion;easing.type:Easing.InOutCubic } }
         }
         RowLayout {
             Layout.alignment:Qt.AlignHCenter;Layout.topMargin:36;spacing:10

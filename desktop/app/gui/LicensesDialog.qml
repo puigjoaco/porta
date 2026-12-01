@@ -7,7 +7,7 @@ PortaDialog {
     id: dialog
     titleText: qsTr("Licenses")
     dialogWidth: 760
-    height: Math.min(600, Overlay.overlay.height - 48)
+    height: Math.min(600, (Overlay.overlay ? Overlay.overlay.height : 648) - 48)
 
     onOpened: notices.forceActiveFocus()
 

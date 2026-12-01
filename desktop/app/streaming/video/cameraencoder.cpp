@@ -20,6 +20,10 @@ CameraEncoder::CameraEncoder()
     m_Encoder->time_base = AVRational{1, 30};
     m_Encoder->framerate = AVRational{30, 1};
     m_Encoder->bit_rate = 2000000;
+    // One VBV bucket is safely below the transport's per-frame limit, including
+    // Annex-B headers. Bound bursts as well as the average camera bitrate.
+    m_Encoder->rc_max_rate = m_Encoder->bit_rate;
+    m_Encoder->rc_buffer_size = (CameraPacketizer::MaxFrame / 2) * 8;
     m_Encoder->gop_size = 30;
     m_Encoder->max_b_frames = 0;
     m_Encoder->thread_count = 2;
@@ -27,6 +31,7 @@ CameraEncoder::CameraEncoder()
     av_opt_set(m_Encoder->priv_data, "preset", "ultrafast", 0);
     av_opt_set(m_Encoder->priv_data, "tune", "zerolatency", 0);
     av_opt_set(m_Encoder->priv_data, "profile", "baseline", 0);
+    av_opt_set(m_Encoder->priv_data, "forced-idr", "1", 0);
     av_opt_set(m_Encoder->priv_data, "x264-params", "repeat-headers=1:annexb=1:scenecut=0", 0);
     if (avcodec_open2(m_Encoder, codec, nullptr) < 0) return;
     m_Frame = av_frame_alloc();
@@ -106,7 +111,7 @@ bool CameraEncoder::encodeRaw(const CameraRawFrame& frame, uint64_t timestamp, b
                                 sws_getCoefficients(SWS_CS_DEFAULT), 0, 0, 1 << 16, 1 << 16) < 0 ||
         sws_scale(m_Scale, frame.data, frame.strides, 0, frame.height, m_Frame->data, m_Frame->linesize) != 720) return false;
     m_Frame->pts = m_FrameNumber++;
-    m_Frame->pict_type = forceKey ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
+    m_Frame->pict_type = (forceKey || m_NeedsIdr) ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
     if (avcodec_send_frame(m_Encoder, m_Frame) < 0) return false;
     AVPacket* packet = av_packet_alloc();
     if (!packet) return false;
@@ -114,15 +119,29 @@ bool CameraEncoder::encodeRaw(const CameraRawFrame& frame, uint64_t timestamp, b
     int result;
     while ((result = avcodec_receive_packet(m_Encoder, packet)) >= 0) {
         bool key = CameraPacketizer::hasNal(packet->data, packet->size, 5);
-        if (key && !(CameraPacketizer::hasNal(packet->data, packet->size, 7) &&
-                     CameraPacketizer::hasNal(packet->data, packet->size, 8))) ok = false;
-        if (ok) ok = m_Packetizer.send(packet->data, packet->size, key, timestamp, send);
+        ok = sendFrame(packet->data, packet->size, key, timestamp, send);
         av_packet_unref(packet);
         if (!ok) break;
     }
     av_packet_free(&packet);
     m_LastTimestamp = timestamp;
     return ok && (result == AVERROR(EAGAIN) || result == AVERROR_EOF);
+}
+
+bool CameraEncoder::sendFrame(const unsigned char* data, int size, bool key, uint64_t timestamp,
+                              const CameraPacketizer::Sender& send)
+{
+    if (size > CameraPacketizer::MaxFrame) {
+        // Drop before sending any fragments. P frames reference this access unit,
+        // so keep capture alive and force a fresh IDR on the next input.
+        m_NeedsIdr = true;
+        return true;
+    }
+    if (m_NeedsIdr && !key) return true;
+    if (key && !(CameraPacketizer::hasNal(data, size, 7) && CameraPacketizer::hasNal(data, size, 8))) return false;
+    const bool ok = m_Packetizer.send(data, size, key, timestamp, send);
+    if (ok && key) m_NeedsIdr = false;
+    return ok;
 }
 
 void CameraEncoder::stop(const CameraPacketizer::Sender& send)

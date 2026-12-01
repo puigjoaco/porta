@@ -228,7 +228,7 @@ void AppModel::updateAppList(QVector<NvApp> newList)
 
 void AppModel::setAppHidden(int appIndex, bool hidden)
 {
-    Q_ASSERT(appIndex >= 0 && appIndex < m_VisibleApps.count());
+    if (appIndex < 0 || appIndex >= m_VisibleApps.count()) return;
     int appId = m_VisibleApps.at(appIndex).id;
 
     {
@@ -236,6 +236,7 @@ void AppModel::setAppHidden(int appIndex, bool hidden)
 
         for (NvApp& app : m_Computer->appList) {
             if (app.id == appId) {
+                if (hidden && (app.directLaunch || m_Computer->currentGameId == app.id)) return;
                 app.hidden = hidden;
                 break;
             }

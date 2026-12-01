@@ -12,6 +12,7 @@ import PortaTheme 1.0
 PortalPage {
     id: segue
 
+    property string computerUuid: ""
     property int computerIndex
     property string computerName
     property ComputerModel computerModel
@@ -41,9 +42,18 @@ PortalPage {
     }
     secondaryText: failureKind === 0 ? qsTr("Cancel") : qsTr("Back")
 
+    function currentComputerIndex() {
+        return computerModel && computerUuid !== "" ? computerModel.indexOfUuid(computerUuid) : -1
+    }
+
+    function retryProperties() {
+        return {computerIndex: currentComputerIndex(), computerUuid: computerUuid,
+                computerName: computerName, computerModel: computerModel}
+    }
+
     function rowData() {
         var home = window.homeView()
-        return home && home.dataAt ? home.dataAt(computerIndex) : null
+        return home && home.dataAt ? home.dataAt(currentComputerIndex()) : null
     }
 
     function showFailure(kind) {
@@ -59,17 +69,18 @@ PortalPage {
         failureKind = 0
         finished = false
         attemptStart = Date.now()
+        deadline.interval = 15000
         deadline.restart()
         poll.restart()
     }
 
     onPrimaryClicked: {
         if (failureKind === "desktopMissing") {
-            var component = Qt.createComponent("AppView.qml")
-            stackView.replace(segue, component.createObject(stackView, {
-                "computerIndex": computerIndex, "computerName": computerName,
+            if (currentComputerIndex() < 0) return
+            stackView.replace(segue, "qrc:/gui/AppView.qml", {
+                "computerIndex": currentComputerIndex(), "computerName": computerName,
                 "objectName": qsTr("Applications on %1").arg(computerName), "showHiddenGames": true
-            }))
+            })
         }
         else {
             retry()
@@ -87,20 +98,31 @@ PortalPage {
 
     AppModel {
         id: apps
+        objectName: "desktopApps"
         // Polling below handles offline and unpaired results in place.
     }
 
     Component.onCompleted: {
-        apps.initialize(ComputerManager, computerIndex, true)
+        if (computerUuid === "") {
+            var home = window.homeView()
+            var data = home && home.dataAt ? home.dataAt(computerIndex) : null
+            if (data) computerUuid = data.uuid
+        }
+        var index = currentComputerIndex()
+        if (index < 0) { showFailure(Session.FK_NO_RESPONSE); return }
+        apps.initialize(ComputerManager, index, true)
         if (initialFailure === "noResponse") {
             showFailure(Session.FK_NO_RESPONSE)
         }
     }
 
     StackView.onActivated: {
-        if (!started && failureKind === 0) {
-            started = true
-            attemptStart = Date.now()
+        if (!finished && failureKind === 0) {
+            if (!started) {
+                started = true
+                attemptStart = Date.now()
+            }
+            deadline.interval = Math.max(1, 15000 - (Date.now() - attemptStart))
             deadline.start()
             poll.start()
         }
@@ -115,6 +137,7 @@ PortalPage {
     // polls. Wait for both instead of briefly showing anything else.
     Timer {
         id: poll
+        objectName: "desktopPoll"
         interval: 200
         repeat: true
         triggeredOnStart: true
@@ -133,11 +156,10 @@ PortalPage {
                 segue.finished = true
                 poll.stop()
                 deadline.stop()
-                var pairing = Qt.createComponent("PairingView.qml")
-                stackView.replace(segue, pairing.createObject(stackView, {
-                    "computerIndex": computerIndex, "computerName": computerName,
-                    "computerUuid": data.uuid, "computerModel": computerModel
-                }), StackView.Immediate)
+                stackView.replace(segue, "qrc:/gui/PairingView.qml", {
+                    "computerIndex": currentComputerIndex(), "computerName": computerName,
+                    "computerUuid": computerUuid, "computerModel": computerModel
+                }, StackView.Immediate)
                 return
             }
 
@@ -160,6 +182,7 @@ PortalPage {
 
     Timer {
         id: deadline
+        objectName: "desktopDeadline"
         interval: 15000
         onTriggered: {
             var data = segue.rowData()
@@ -172,25 +195,17 @@ PortalPage {
         }
     }
 
-    function retryFn(currentIndex) {
-        var component = Qt.createComponent("DesktopSegue.qml")
-        return component.createObject(stackView, {
-            "computerIndex": currentIndex === undefined ? computerIndex : currentIndex,
-            "computerName": computerName, "computerModel": computerModel
-        })
-    }
-
     function startStream(isResume) {
-        var component = Qt.createComponent("StreamSegue.qml")
-        stackView.replace(segue, component.createObject(stackView, {
+        if (currentComputerIndex() < 0) { showFailure(Session.FK_NO_RESPONSE); return }
+        stackView.replace(segue, "qrc:/gui/StreamSegue.qml", {
             "skipOpening": segue.phase !== "opening", "progress": segue.progress,
             "backdrop": segue.backdrop, "angle": segue.angle, "startRect": segue.startRect,
             "openingDuration": Math.max(0,segue.openingDuration-(Date.now()-segue.openingStarted)),
             "session": apps.createDesktopSession(), "appName": qsTr("Desktop"),
-            "computerName": computerName, "computerIndex": computerIndex,
+            "computerName": computerName, "computerIndex": currentComputerIndex(), "computerUuid": computerUuid,
             "computerModel": computerModel, "isResume": isResume,
-            "retryFactory": segue.retryFn
-        }), StackView.Immediate)
+            "retryUrl": "qrc:/gui/DesktopSegue.qml", "retryProperties": retryProperties()
+        }, StackView.Immediate)
     }
 
     PortaDialog {
@@ -214,16 +229,17 @@ PortalPage {
 
         onRejected: segue.leave()
         onAccepted: {
-            var component = Qt.createComponent("QuitSegue.qml")
-            stackView.replace(segue, component.createObject(stackView, {
+            if (currentComputerIndex() < 0) { showFailure(Session.FK_NO_RESPONSE); return }
+            stackView.replace(segue, "qrc:/gui/QuitSegue.qml", {
                 "appName": appName, "computerName": segue.computerName,
-                "quitRunningAppFn": function() { apps.quitRunningApp() },
+                "quitComputerModel": computerModel, "quitComputerUuid": computerUuid,
                 "nextSession": apps.createDesktopSession(), "nextAppName": qsTr("Desktop"),
                 "nextStreamProperties": {
-                    "computerName": segue.computerName, "computerIndex": segue.computerIndex,
-                    "computerModel": segue.computerModel, "retryFactory": segue.retryFn
+                    "computerName": segue.computerName, "computerIndex": currentComputerIndex(),
+                    "computerUuid": computerUuid, "computerModel": computerModel,
+                    "retryUrl": "qrc:/gui/DesktopSegue.qml", "retryProperties": retryProperties()
                 }
-            }), StackView.Immediate)
+            }, StackView.Immediate)
         }
     }
 }

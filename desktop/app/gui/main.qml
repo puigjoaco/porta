@@ -20,6 +20,9 @@ ApplicationWindow {
     readonly property var hostController: HostController
     property var portalOrigin: ({x:width/2-96,y:height/2-180,width:192,height:254})
 
+    Component { id: sessionLeaseComponent; SessionLease {} }
+    function holdSession(session) { return sessionLeaseComponent.createObject(window, {session: session}) }
+
     // Set by SettingsView to force the back operation to pop all
     // pages except the initial view. This is required when doing
     // a retranslate() because AppView breaks for some reason.

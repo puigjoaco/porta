@@ -28,8 +28,13 @@ PortalPage {
     function currentComputerIndex() {
         return computerModel && computerUuid !== "" ? computerModel.indexOfUuid(computerUuid) : computerIndex
     }
-    // Returns a new page that retries this launch (null hides Retry).
+    // Returns properties for a new StreamSegue (null hides Retry).
     property var retryFactory: null
+    property url retryUrl: ""
+    property var retryProperties: ({})
+    property bool abandoned: false
+    property bool initialized: false
+    property var sessionLease: null
     property bool isResume : false
     property bool quitAfter : false
 
@@ -38,6 +43,7 @@ PortalPage {
     property bool cancelling: false
     property bool quitAfterCancel: false
     property bool sessionRunning: false
+    property bool sessionNeedsCleanup: false
     property bool streamStarted: false
     property var failureKind: 0
     property string failureDetail: ""
@@ -57,7 +63,7 @@ PortalPage {
     primaryText: {
         if (!showingFailure) return ""
         if (failureKind === Session.FK_REVOKED) return computerModel ? qsTr("Pair again") : ""
-        return retryFactory ? qsTr("Retry") : ""
+        return retryFactory || retryUrl.toString() !== "" ? qsTr("Retry") : ""
     }
     secondaryText: showingFailure ? qsTr("Back") : (cancelling ? "" : qsTr("Cancel"))
 
@@ -76,14 +82,17 @@ PortalPage {
         if (index < 0) { leaveAfterFailure(); return }
         if (failureKind === Session.FK_REVOKED) {
             var data = rowData()
-            var pairing = Qt.createComponent("PairingView.qml")
-            stackView.replace(segue, pairing.createObject(stackView, {
+            stackView.replace(segue, "qrc:/gui/PairingView.qml", {
                 "computerIndex": index, "computerName": computerName,
                 "computerUuid": data ? data.uuid : "", "computerModel": computerModel
-            }))
+            })
+        }
+        else if (retryUrl.toString() !== "") {
+            stackView.replace(segue, retryUrl, Object.assign({}, retryProperties, {computerIndex: index}), StackView.Immediate)
         }
         else if (retryFactory) {
-            stackView.replace(segue, retryFactory(index), StackView.Immediate)
+            var retry = retryFactory(index)
+            stackView.replace(segue, "qrc:/gui/StreamSegue.qml", retry, StackView.Immediate)
         }
     }
     onSecondaryClicked: {
@@ -120,7 +129,7 @@ PortalPage {
             session.interrupt()
         }
         else {
-            if (session) session.discard()
+            discardPendingSession()
             finishCancel()
         }
     }
@@ -187,11 +196,15 @@ PortalPage {
 
     function quitStarting()
     {
+        if (abandoned) return
+        // Streaming has ended. The replacement owns completion while the
+        // window's SessionLease retains the session through deferred cleanup.
+        sessionRunning = false
         // Avoid the push transition animation
-        var component = Qt.createComponent("QuitSegue.qml")
-        stackView.replace(stackView.currentItem, component.createObject(stackView, {
-            "appName": appName, "computerName": computerName
-        }), StackView.Immediate)
+        stackView.replace(segue, "qrc:/gui/QuitSegue.qml", {
+            "appName": appName, "computerName": computerName,
+            "closingSession": session, "quitAfter": quitAfter
+        }, StackView.Immediate)
 
         // Show the Qt window again to show quit segue
         window.visible = true
@@ -200,6 +213,7 @@ PortalPage {
     function sessionFinished(portTestResult)
     {
         sessionRunning = false
+        if (abandoned) return
 
         // Re-enable GUI gamepad usage now
         SdlGamepadKeyNavigation.enable()
@@ -239,13 +253,42 @@ PortalPage {
 
     function sessionReadyForDeletion()
     {
+        sessionNeedsCleanup = false
         // Garbage collect the Session object since it's pretty heavyweight
         // and keeps other libraries (like SDL_TTF) around until it is deleted.
         session = null
         gc()
     }
 
+    Connections {
+        target: segue.session
+        function onInitializationFinished(success) { segue.initializationFinished(success) }
+        function onStageStarting(stage) { segue.stageStarting(stage) }
+        function onStageFailed(stage, code, ports) { segue.stageFailed(stage, code, ports) }
+        function onLaunchFailure(kind, detail) { segue.launchFailure(kind, detail) }
+        function onConnectionStarted() { segue.connectionStarted() }
+        function onDisplayLaunchError(text) { segue.displayLaunchError(text) }
+        function onQuitStarting() { segue.quitStarting() }
+        function onSessionFinished(result) { segue.sessionFinished(result) }
+        function onReadyForDeletion() { segue.sessionReadyForDeletion() }
+    }
+
+    function discardPendingSession() {
+        if (session) session.discard()
+        if (sessionLease) { sessionLease.release(); sessionLease = null }
+    }
+    function abandon() {
+        if (abandoned) return
+        abandoned = true
+        startSessionTimer.stop()
+        if (sessionNeedsCleanup) { if (sessionRunning && session) session.interrupt() }
+        else discardPendingSession()
+    }
+    StackView.onRemoved: abandon()
+    Component.onDestruction: abandon()
+
     StackView.onDeactivating: {
+        startSessionTimer.stop()
         // Re-enable GUI gamepad usage now
         SdlGamepadKeyNavigation.enable()
     }
@@ -254,6 +297,7 @@ PortalPage {
     StackView.onActivated: {
         focusDefault()
         if (activatedOnce) {
+            if (initialized && !streamStarted && !sessionRunning && !cancelling && !showingFailure) startSessionTimer.start()
             return
         }
         activatedOnce = true
@@ -265,15 +309,8 @@ PortalPage {
             return
         }
 
-        // Hook up our signals
-        session.stageStarting.connect(stageStarting)
-        session.stageFailed.connect(stageFailed)
-        session.launchFailure.connect(launchFailure)
-        session.connectionStarted.connect(connectionStarted)
-        session.displayLaunchError.connect(displayLaunchError)
-        session.quitStarting.connect(quitStarting)
-        session.sessionFinished.connect(sessionFinished)
-        session.readyForDeletion.connect(sessionReadyForDeletion)
+        // Keep the Session alive if this page is removed during worker cleanup.
+        sessionLease = window.holdSession(session)
 
         // Ensure the SystemProperties async thread is finished,
         // since it may currently be using the SDL video subsystem
@@ -286,7 +323,7 @@ PortalPage {
     Timer {
         id: startSessionTimer
         onTriggered: {
-            if (segue.cancelling) {
+            if (segue.cancelling || segue.abandoned || !segue.initialized || stackView.currentItem !== segue) {
                 return
             }
 
@@ -296,10 +333,30 @@ PortalPage {
             gc()
 
             // Run the streaming session to completion
+            segue.sessionNeedsCleanup = true
             segue.sessionRunning = true
             session.presentationDelay = isGuiLaunch && !Porta.reducedMotion ? 950 : 0
             session.start()
         }
+    }
+
+    function initializationFinished(success) {
+        if (abandoned || cancelling) return
+        if (!success) {
+            if (launchErrorText === "" && failureKind === 0) launchErrorText = qsTr("The app could not be started.")
+            sessionFinished(0)
+            discardPendingSession()
+            sessionReadyForDeletion()
+            return
+        }
+        initialized = true
+        startSessionTimer.interval = 0
+        if (session.launchWarnings.length > 0) {
+            for (var i = 0; i < session.launchWarnings.length; i++) console.warn(session.launchWarnings[i])
+            warningText = session.launchWarnings.join("\n")
+            startSessionTimer.interval = 3000
+        }
+        if (stackView.currentItem === segue) startSessionTimer.start()
     }
 
     Loader {
@@ -308,33 +365,13 @@ PortalPage {
         asynchronous: true
 
         onLoaded: {
-            if (segue.cancelling) {
-                segue.finishCancel()
-                return
-            }
+            if (segue.cancelling || segue.abandoned) return
 
             // Stop GUI gamepad usage now
             SdlGamepadKeyNavigation.disable()
 
-            // Initialize the session and probe for host/client capabilities
-            if (!session.initialize(window)) {
-                sessionFinished(0);
-                sessionReadyForDeletion();
-                return;
-            }
-
-            // Launch warnings show under the title for a moment before starting.
-            startSessionTimer.interval = 0
-            if (session.launchWarnings.length > 0) {
-                for (var i = 0; i < session.launchWarnings.length; i++) {
-                    console.warn(session.launchWarnings[i])
-                }
-                segue.warningText = session.launchWarnings.join("\n")
-                startSessionTimer.interval = 3000
-            }
-
-            // Start the timer to wait for warnings (or start the session immediately)
-            startSessionTimer.start()
+            // Admission can wait on the local host without blocking the GUI.
+            session.initializeAsync(window)
         }
 
         sourceComponent: Item {}

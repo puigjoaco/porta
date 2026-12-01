@@ -32,13 +32,6 @@ inline bool cameraForwardedSource(const CameraNode& node)
 
 inline int cameraSelectNode(const std::vector<CameraNode>& nodes, const QString& defaultName, const QString& preference = {})
 {
-    // The Galaxy Book's usable camera is its named relay, not the raw IPU
-    // capture nodes. Do not exclude loopback drivers: some provide real cameras.
-    if (preference.isEmpty()) {
-        for (size_t i = 0; i < nodes.size(); ++i) {
-            if (!cameraForwardedSource(nodes[i]) && (nodes[i].description == "Samsung Intel Camera" || nodes[i].label == "Samsung Intel Camera")) return static_cast<int>(i);
-        }
-    }
     int best = -1;
     for (size_t i = 0; i < nodes.size(); ++i) {
         if (!preference.isEmpty()) {
@@ -47,7 +40,10 @@ inline int cameraSelectNode(const std::vector<CameraNode>& nodes, const QString&
         }
         if (cameraForwardedSource(nodes[i])) continue;
         if (!defaultName.isEmpty() && nodes[i].name == defaultName) return static_cast<int>(i);
-        if (best < 0 || nodes[i].priority > nodes[best].priority) best = static_cast<int>(i);
+        if (best < 0 || nodes[i].priority > nodes[best].priority ||
+            (nodes[i].priority == nodes[best].priority &&
+             (nodes[i].description == "Samsung Intel Camera" || nodes[i].label == "Samsung Intel Camera")))
+            best = static_cast<int>(i);
     }
     return best;
 }

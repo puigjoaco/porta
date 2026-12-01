@@ -99,6 +99,8 @@ public:
     }
 };
 
+class DesktopGestures;
+
 class Session : public QObject
 {
     Q_OBJECT
@@ -129,6 +131,7 @@ public:
     { m_LatencyRenderer = renderer; m_LatencyBackend = backend; }
 
     Q_INVOKABLE bool initialize(QQuickWindow* qtWindow);
+    Q_INVOKABLE void initializeAsync(QQuickWindow* qtWindow);
     Q_INVOKABLE void start();
     Q_INVOKABLE void interrupt();
     // Release our SDL video reference before start, or after streaming ends.
@@ -158,6 +161,7 @@ public:
     void setShouldExit(bool quitHostApp = false);
 
 signals:
+    void initializationFinished(bool success);
     void interruptRequested();
     void stageStarting(QString stage);
 
@@ -317,6 +321,10 @@ private:
     bool m_ShouldExit;
     bool m_VideoInitialized = false;
     std::unique_ptr<OutgoingRoleLease> m_OutgoingRole;
+    std::shared_ptr<std::atomic_bool> m_InitializationCancelled;
+#ifdef Q_OS_LINUX
+    std::unique_ptr<DesktopGestures> m_DesktopGestures;
+#endif
 
     bool m_AsyncConnectionSuccess;
     int m_PortTestResults;
