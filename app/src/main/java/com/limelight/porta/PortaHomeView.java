@@ -432,23 +432,29 @@ public final class PortaHomeView extends LinearLayout {
     }
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
-        if (e.getAction() == KeyEvent.ACTION_DOWN) {
-            if (e.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
-                primary.performClick();
-                return true;
-            }
-            int delta = e.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN ? 1
-                    : e.getKeyCode() == KeyEvent.KEYCODE_DPAD_UP     ? -1
-                                                                     : 0;
-            if (delta != 0) {
-                List<ComputerDetails> shown =
-                        HomeState.filter(hosts, search.getText().toString(), actions::name);
-                if (!shown.isEmpty()) {
-                    int at = -1;
-                    for (int i = 0; i < shown.size(); i++)
-                        if (Objects.equals(shown.get(i).uuid, state.selectedId()))
-                            at = i;
-                    select(shown.get(Math.max(0, Math.min(shown.size() - 1, at + delta))));
+        // Buttons and the search field own their keys. Shortcuts apply only to a focused row.
+        View focused = findFocus();
+        if (focused instanceof HostRow) {
+            HostRow row = (HostRow) focused;
+            int key = e.getKeyCode();
+            int delta = key == KeyEvent.KEYCODE_DPAD_DOWN ? 1
+                    : key == KeyEvent.KEYCODE_DPAD_UP ? -1 : 0;
+            if (key == KeyEvent.KEYCODE_ENTER || delta != 0) {
+                if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                    if (key == KeyEvent.KEYCODE_ENTER) {
+                        if (e.getRepeatCount() == 0 && row.action.isEnabled())
+                            row.action.performClick();
+                    } else {
+                        List<ComputerDetails> shown =
+                                HomeState.filter(hosts, search.getText().toString(), actions::name);
+                        int at = shown.indexOf(row.host);
+                        if (at >= 0) {
+                            ComputerDetails next = shown.get(
+                                    Math.max(0, Math.min(shown.size() - 1, at + delta)));
+                            select(next);
+                            hostRows.get(next.uuid).requestFocus();
+                        }
+                    }
                 }
                 return true;
             }
