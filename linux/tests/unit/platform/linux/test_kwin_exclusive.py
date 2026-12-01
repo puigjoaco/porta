@@ -224,18 +224,87 @@ class ExclusiveTest(unittest.TestCase):
             doctor.assert_not_called()
             self.assertFalse(path.exists())
 
-    def test_interrupted_output_transaction_is_not_replayed(self):
+    def test_interrupted_output_transaction_reconciles_successful_live_readback(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "state.json"
             state = recovery_state()
             state["output_recovery"] = "restoring"
             exclusive.atomic_save(path, state)
             guardian = exclusive.Guardian(path, None)
-            with patch.object(guardian, "unload"), patch.object(guardian, "recover_desktop") as desktop, patch.object(exclusive, "outputs", return_value=[output()]), patch.object(exclusive, "doctor") as doctor:
-                with self.assertRaisesRegex(RuntimeError, "snapshot retained"):
-                    guardian.restore()
+            with patch.object(guardian, "unload"), patch.object(exclusive, "outputs", return_value=[output()]), patch.object(exclusive, "doctor") as doctor, patch.object(guardian, "script", return_value=True):
+                guardian.recover_previous()
             doctor.assert_not_called()
-            desktop.assert_called_once()
+            self.assertFalse(path.exists())
+
+    def test_interrupted_or_degraded_output_restore_retries_in_same_session(self):
+        for marker in ("restoring", "degraded"):
+            with self.subTest(marker=marker), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "state.json"
+                state = recovery_state()
+                state["output_recovery"] = marker
+                exclusive.atomic_save(path, state)
+                guardian = exclusive.Guardian(path, None)
+                wrong = output()
+                wrong["pos"] = {"x": 0, "y": 0}
+                live = [wrong]
+                def apply(args):
+                    live[:] = [output()]
+                with patch.object(guardian, "unload"), patch.object(exclusive, "outputs", side_effect=lambda: live), patch.object(exclusive, "doctor", side_effect=apply) as doctor, patch.object(guardian, "script", return_value=True):
+                    guardian.recover_previous()
+                doctor.assert_called_once()
+                self.assertFalse(path.exists())
+
+    def test_interrupted_or_degraded_recovery_with_unplugged_replication_source(self):
+        """An unplugged saved source must not bypass physical fallback recovery."""
+        for marker in ("restoring", "degraded"):
+            with self.subTest(marker=marker), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "state.json"
+                physical, source = output(), output("HDMI-A-1", priority=2)
+                source["id"] = 2
+                physical["replicationSource"] = source["id"]
+                state = recovery_state()
+                state["outputs"] = exclusive.snapshot_outputs([physical, source])
+                state["output_recovery"] = marker
+                exclusive.atomic_save(path, state)
+                guardian = exclusive.Guardian(path, None)
+                live = [output()]
+                self.assertFalse(exclusive.restored(state["outputs"], live))
+                with patch.object(guardian, "unload"), patch.object(guardian, "recover_desktop") as desktop, \
+                        patch.object(exclusive, "outputs", return_value=live), patch.object(exclusive, "doctor") as doctor, \
+                        patch.object(exclusive, "replication"):
+                    with self.assertRaisesRegex(RuntimeError, "Degraded desktop recovery completed"):
+                        guardian.restore()
+                doctor.assert_called_once_with(exclusive.fallback_args(live))
+                self.assertIn("output.1.enable", doctor.call_args.args[0])
+                desktop.assert_called_once()
+                self.assertEqual(json.loads(path.read_text())["output_recovery"], "degraded")
+
+    def test_recovery_readback_failure_still_retries_exact_restore(self):
+        """A failed initial query or property read cannot prevent a restore attempt."""
+        for marker in ("restoring", "degraded"):
+            for failure in ("outputs", "restored"):
+                with self.subTest(marker=marker, failure=failure), tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "state.json"
+                    state = recovery_state()
+                    state["output_recovery"] = marker
+                    exclusive.atomic_save(path, state)
+                    guardian = exclusive.Guardian(path, None)
+                    calls = 0
+                    original = getattr(exclusive, failure)
+
+                    def readback(*args):
+                        nonlocal calls
+                        calls += 1
+                        if calls == 1:
+                            raise RuntimeError("readback failed")
+                        return [output()] if failure == "outputs" else original(*args)
+
+                    with patch.object(guardian, "unload"), patch.object(guardian, "script", return_value=True), \
+                            patch.object(exclusive, "outputs", return_value=[output()]), \
+                            patch.object(exclusive, failure, side_effect=readback), patch.object(exclusive, "doctor") as doctor:
+                        guardian.restore()
+                    doctor.assert_called_once()
+                    self.assertFalse(path.exists())
 
     def test_successful_deletion_syncs_directory_after_unlink(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -348,7 +417,7 @@ class ExclusiveTest(unittest.TestCase):
             self.assertEqual([call.kwargs["timeout"] for call in run.call_args_list], [5, 2])
             self.assertTrue(path.exists())
 
-    def test_connect_recovers_outputs_and_plasma_without_any_old_window_script(self):
+    def test_restart_recovers_saved_windows_and_rolls_back_pending_preparation(self):
         for pending in (False, True):
             with self.subTest(snapshot_pending=pending), tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / "state.json"
@@ -357,29 +426,27 @@ class ExclusiveTest(unittest.TestCase):
                     state["snapshot_pending"] = True
                 exclusive.atomic_save(path, state)
                 guardian = exclusive.Guardian(path, None)
-                with patch.object(guardian, "unload"), patch.object(exclusive, "outputs", return_value=[output()]), patch.object(exclusive, "doctor"), patch.object(guardian, "restore_plasma") as plasma, patch.object(guardian, "script", side_effect=AssertionError("Old windows blocked connect")), patch.object(guardian, "cursor_target", side_effect=AssertionError("Old cursor blocked connect")):
+                with patch.object(guardian, "unload"), patch.object(exclusive, "outputs", return_value=[output()]), patch.object(exclusive, "doctor"), patch.object(guardian, "restore_windows") as windows, patch.object(guardian, "rollback_snapshot") as rollback:
                     guardian.recover_previous()
-                self.assertEqual(plasma.call_count, 0 if pending else 1)
+                self.assertEqual(rollback.call_count, int(pending))
+                self.assertEqual(windows.call_count, int(not pending))
                 self.assertFalse(path.exists())
                 self.assertIsNone(guardian.state)
-                # A new prepare is accepted immediately with a fresh recovery budget.
                 with patch.object(exclusive, "outputs", return_value=[output()]), patch.object(guardian, "script", return_value=[]):
                     guardian.prepare()
                 self.assertIsNone(guardian.recovery_deadline)
 
-    def test_connect_degraded_recovery_never_attempts_old_windows(self):
+    def test_failed_pending_preparation_rollback_retains_durable_originals(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "state.json"
             state = recovery_state()
-            state["output_recovery"] = "degraded"
+            state["snapshot_pending"] = True
             exclusive.atomic_save(path, state)
             guardian = exclusive.Guardian(path, None)
-            with patch.object(guardian, "unload"), patch.object(exclusive, "outputs", return_value=[output()]), patch.object(exclusive, "replication"), patch.object(guardian, "move_plasma") as plasma, patch.object(guardian, "script") as windows:
-                with self.assertRaisesRegex(RuntimeError, "snapshot retained"):
+            with patch.object(guardian, "unload"), patch.object(guardian, "script", return_value=False):
+                with self.assertRaisesRegex(RuntimeError, "snapshot rollback incomplete"):
                     guardian.recover_previous()
-            plasma.assert_called_once()
-            windows.assert_not_called()
-            self.assertEqual(json.loads(path.read_text())["window_abandoned"], ["saved-window"])
+            self.assertEqual(json.loads(path.read_text()), state)
 
     def test_window_fast_path_never_waits_or_retries_completed_windows(self):
         with tempfile.TemporaryDirectory() as directory:

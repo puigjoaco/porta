@@ -111,6 +111,7 @@ namespace platf::testing {
 
 namespace video::testing {
   extern bool force_sync_capture;
+  extern std::atomic<int> fail_first_encode_width;
 }
 
 namespace platf {
@@ -654,14 +655,92 @@ sys.exit(result.returncode)
   EXPECT_FALSE(shutdown->peek());
   evidence << "IN_SESSION_ROLLBACK status=1 size=1440x3120 IDR=1 elapsed_ms="
            << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - failure_started).count() << std::endl;
-  client.resize->offer({6, 257, 1280});
+  // Exercise a resized encoder that constructs successfully but fails its
+  // first frame. The control loop's fatal-error mailbox must remain empty.
+  video::testing::fail_first_encode_width = 1024;
+  const auto disarm = util::fail_guard([] {
+    video::testing::fail_first_encode_width = 0;
+  });
+  client.resize->offer({6, 1024, 768});
+  const auto encoding_failure_started = std::chrono::steady_clock::now();
+  std::optional<stream_resize::result_t> encoder_rollback;
+  while (std::chrono::steady_clock::now() - encoding_failure_started < std::chrono::seconds(5)) {
+    encoder_rollback = client.resize->take_result();
+    if (encoder_rollback) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_EQ(video::testing::fail_first_encode_width.load(), 0);
+  ASSERT_TRUE(encoder_rollback);
+  EXPECT_TRUE(encoder_rollback->failed);
+  EXPECT_EQ(encoder_rollback->mode.sequence, 6);
+  EXPECT_EQ(encoder_rollback->mode.width, 1440);
+  EXPECT_EQ(encoder_rollback->mode.height, 3120);
+  EXPECT_FALSE(mailbox->event<std::uint32_t>(mail::video_error)->peek());
+  ASSERT_TRUE(next_frame(1440, 3120));
+  EXPECT_FALSE(shutdown->peek());
+  evidence << "IN_SESSION_FIRST_ENCODE_ROLLBACK control_fatal_error=0 size=1440x3120 IDR=1" << std::endl;
+  client.resize->offer({7, 257, 1280});
   const auto rejected = client.resize->take_result();
   ASSERT_TRUE(rejected);
   EXPECT_TRUE(rejected->failed);
   EXPECT_EQ(rejected->mode.width, 1440);
   EXPECT_EQ(rejected->mode.height, 3120);
 
-  client.resize->offer({7, 720, 1280});
+  auto second_client = client;
+  second_client.width = 1440;
+  second_client.height = 3120;
+  second_client.resize = std::make_shared<stream_resize::state_t>(1440, 3120);
+  const auto second_mailbox = std::make_shared<safe::mail_raw_t>();
+  const auto second_shutdown = second_mailbox->event<bool>(mail::shutdown);
+  std::jthread second([&] {
+    video::capture(second_mailbox, second_client, second_mailbox.get());
+  });
+  const auto stop_second = util::fail_guard([&] {
+    second_shutdown->raise(true);
+    if (second.joinable()) {
+      second.join();
+    }
+  });
+  bool second_frame = false;
+  const auto second_started = std::chrono::steady_clock::now();
+  while (std::chrono::steady_clock::now() - second_started < std::chrono::seconds(5)) {
+    auto packet = packets->pop(std::chrono::milliseconds(100));
+    // A fresh encoder can emit its dummy IDR before its capture context joins.
+    // Only a timestamped captured frame proves that membership was processed.
+    if (packet && packet->channel_data == second_mailbox.get() && packet->frame_timestamp) {
+      second_frame = true;
+      break;
+    }
+  }
+  ASSERT_TRUE(second_frame);
+  client.resize->offer({8, 720, 1280});
+  auto shared_rejection = client.resize->take_result();
+  ASSERT_TRUE(shared_rejection);
+  EXPECT_TRUE(shared_rejection->failed);
+  second_shutdown->raise(true);
+  second.join();
+  // One capture callback removes the stopped viewer and recomputes eligibility.
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  client.resize->offer({9, 1280, 720});
+  const auto sole_started = std::chrono::steady_clock::now();
+  std::optional<stream_resize::result_t> sole_result;
+  while (std::chrono::steady_clock::now() - sole_started < std::chrono::seconds(5)) {
+    sole_result = client.resize->take_result();
+    if (sole_result) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  ASSERT_TRUE(sole_result);
+  EXPECT_FALSE(sole_result->failed);
+  EXPECT_EQ(sole_result->mode.width, 1280);
+  EXPECT_EQ(sole_result->mode.height, 720);
+  ASSERT_TRUE(next_frame(1280, 720));
+  evidence << "IN_SESSION_SECOND_VIEWER_LEFT resize_eligible=1 IDR=1" << std::endl;
+
+  client.resize->offer({10, 720, 1280});
   const auto waiting = std::chrono::steady_clock::now();
   while (client.resize->needs_capture() && std::chrono::steady_clock::now() - waiting < std::chrono::seconds(1)) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));

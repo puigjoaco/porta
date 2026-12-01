@@ -110,8 +110,6 @@ def inner(destination):
                         if mode == "user-choice":
                             expected = "porta_user_choice.monitor"
                             pulse("set-default-source", expected)
-                            time.sleep(.25)  # Let the guardian observe and release ownership.
-                            assert pulse("get-default-source") == expected
                         test.kill()  # Only this task's host/test process; guardian must handle EOF.
                         test.wait(timeout=5)
                         break

@@ -1450,7 +1450,8 @@ namespace nvhttp {
     }
 
 #ifdef SUNSHINE_BUILD_PORTA
-    if (porta::reject_incoming_session(tree, "gamesession")) {
+    auto incoming = porta::reserve_incoming_session(tree, "gamesession");
+    if (!incoming) {
       return;
     }
 #endif
@@ -1539,6 +1540,9 @@ namespace nvhttp {
     );
     tree.put("root.gamesession", 1);
 
+#ifdef SUNSHINE_BUILD_PORTA
+    launch_session->incoming = std::move(incoming);
+#endif
     rtsp_stream::launch_session_raise(launch_session);
 
     // Stream was started successfully, we will revert the config when the app or session terminates
@@ -1575,7 +1579,8 @@ namespace nvhttp {
     }
 
 #ifdef SUNSHINE_BUILD_PORTA
-    if (porta::reject_incoming_session(tree, "resume")) {
+    auto incoming = porta::reserve_incoming_session(tree, "resume");
+    if (!incoming) {
       return;
     }
 #endif
@@ -1652,16 +1657,20 @@ namespace nvhttp {
     );
     tree.put("root.resume", 1);
 
+#ifdef SUNSHINE_BUILD_PORTA
+    launch_session->incoming = std::move(incoming);
+#endif
     rtsp_stream::launch_session_raise(launch_session);
   }
 
   /**
-   * @brief Check whether cel.
+   * @brief Cancel active and pending sessions for a currently authorized client.
    *
    * @param response HTTP response object to populate.
    * @param request HTTP request data from the client.
+   * @param client_cert Certificate of the connection submitting cancellation.
    */
-  void cancel(resp_https_t response, req_https_t request) {
+  void cancel(resp_https_t response, req_https_t request, const std::string &client_cert) {
     std::lock_guard control_lock {session_control_mutex};
     print_req<SunshineHTTPS>(request);
 
@@ -1673,6 +1682,10 @@ namespace nvhttp {
       response->write(data.str());
       response->close_connection_after_response = true;
     });
+
+    if (!authorize_session_request(client_cert, tree, "cancel")) {
+      return;
+    }
 
     tree.put("root.cancel", 1);
     tree.put("root.<xmlattr>.status_code", 200);
@@ -1755,7 +1768,7 @@ namespace nvhttp {
                                                                                               });
                                                                                             },
                                                                                             [] {
-                                                                                              rtsp_stream::terminate_sessions();
+                                                                                              end_sessions();
                                                                                             },
                                                                                             [] {
                                                                                               expire_pair_sessions(std::chrono::steady_clock::time_point::max());
@@ -1846,7 +1859,9 @@ namespace nvhttp {
     https_server.resource["^/resume$"]["GET"] = [&host_audio, &https_server](auto resp, auto req) {
       resume(host_audio, resp, req, https_server.peer_certificate(req));
     };
-    https_server.resource["^/cancel$"]["GET"] = cancel;
+    https_server.resource["^/cancel$"]["GET"] = [&https_server](auto response, auto request) {
+      cancel(response, request, https_server.peer_certificate(request));
+    };
     // A hint never stops the app or stream. The fresh launch key binds it to
     // this exact connection; another paired client cannot arm its grace period.
     https_server.resource["^/rotation-reconnect$"]["GET"] = [](resp_https_t response, req_https_t request) {
@@ -1935,6 +1950,7 @@ namespace nvhttp {
   }
 
   bool start_authorized_stream(const std::string_view cert, const std::function<void()> &start) {
+    std::lock_guard control_lock {session_control_mutex};
     std::lock_guard lock {client_auth_mutex()};
     const auto certificate = crypto::x509(cert);
     if (!certificate || !is_client_enabled(certificate.get())) {
@@ -1942,6 +1958,11 @@ namespace nvhttp {
     }
     start();
     return true;
+  }
+
+  void end_sessions() {
+    std::lock_guard control_lock {session_control_mutex};
+    rtsp_stream::terminate_sessions();
   }
 
   bool remove_client_and_cleanup(const std::string_view uuid, const std::function<void()> &cleanup) {
@@ -2060,6 +2081,9 @@ namespace nvhttp {
       };
       server->resource["^/resume$"]["GET"] = [host_audio, endpoint = server.get()](auto response, auto request) {
         resume(*host_audio, response, request, endpoint->peer_certificate(request));
+      };
+      server->resource["^/cancel$"]["GET"] = [endpoint = server.get()](auto response, auto request) {
+        cancel(response, request, endpoint->peer_certificate(request));
       };
       return server;
     }

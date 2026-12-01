@@ -95,10 +95,10 @@ namespace kwin {
      */
     text_result start();
     /**
-     * @brief Submit and acknowledge one key transition in arrival order.
+     * @brief Submit one ordered key transition in arrival order.
      * @param virtual_key Windows virtual-key code.
      * @param pressed True for key-down, false for key-up.
-     * @return Sent on acknowledgment; failed events must not be replayed on another backend.
+     * @return Sent when queued; failed events must not be replayed on another backend.
      */
     text_result key(std::uint16_t virtual_key, bool pressed);
     /**
@@ -112,14 +112,14 @@ namespace kwin {
      * @param x Global logical X position, or relative X delta.
      * @param y Global logical Y position, or relative Y delta.
      * @param absolute True for global positioning, false for relative movement.
-     * @return Sent on acknowledgment, or failed without changing input sources.
+     * @return Sent when queued, or failed without changing input sources.
      */
     text_result motion(double x, double y, bool absolute);
     /**
      * @brief Submit a mouse button on the same connection as keyboard events.
      * @param button Moonlight mouse button: left=1, middle=2, right=3, side=4, extra=5.
      * @param pressed True for button-down, false for button-up.
-     * @return Sent on acknowledgment, or failed without changing input sources.
+     * @return Sent when queued, or failed without changing input sources.
      */
     text_result button(unsigned button, bool pressed);
     /**

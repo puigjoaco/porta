@@ -602,6 +602,10 @@ namespace rtsp_stream {
       std::lock_guard lock {_launch_mutex};
       // If a launch event is still pending, don't overwrite it.
       if (launch_event.view(0s)) {
+        launch_session->revoked = true;
+#ifdef SUNSHINE_BUILD_PORTA
+        launch_session->incoming.reset(); // A process may retain this rejected launch too.
+#endif
         return;
       }
 
@@ -616,13 +620,22 @@ namespace rtsp_stream {
       raised_timer.expires_after(config::stream.ping_timeout);
       raised_timer.async_wait([this](const boost::system::error_code &ec) {
         if (!ec) {
-          std::lock_guard lock {_launch_mutex};
-          auto discarded = launch_event.pop(0s);
-          if (discarded) {
-            BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
-          }
+          expire_launch();
         }
       });
+    }
+
+    /** @brief Revoke retained sockets and release a pending role when setup times out. */
+    void expire_launch() {
+      std::lock_guard lock {_launch_mutex};
+      auto discarded = launch_event.pop(0s);
+      if (discarded) {
+        discarded->revoked = true;
+#ifdef SUNSHINE_BUILD_PORTA
+        discarded->incoming.reset();
+#endif
+        BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
+      }
     }
 
     /**
@@ -673,6 +686,19 @@ namespace rtsp_stream {
      * @examples_end
      */
     void clear(bool all = true) {
+      if (all) {
+        std::lock_guard lock {_launch_mutex};
+        for (const auto &entry : _launches) {
+          if (const auto launch = entry.lock()) {
+            launch->revoked = true;
+#ifdef SUNSHINE_BUILD_PORTA
+            launch->incoming.reset();
+#endif
+          }
+        }
+        raised_timer.cancel();
+        launch_event.pop(0s);
+      }
       auto lg = _session_slots.lock();
       bool changed = false;
 
@@ -726,6 +752,9 @@ namespace rtsp_stream {
         for (const auto &entry : _launches) {
           if (const auto launch = entry.lock(); launch && launch->client_cert == cert) {
             launch->revoked = true;
+#ifdef SUNSHINE_BUILD_PORTA
+            launch->incoming.reset();
+#endif
           }
         }
         const auto pending = launch_event.view(0s);
@@ -853,6 +882,15 @@ namespace rtsp_stream {
   void launch_session_raise(std::shared_ptr<launch_session_t> launch_session) {
     server.session_raise(std::move(launch_session));
   }
+
+#ifdef SUNSHINE_TESTS
+  namespace test_support {
+    /** @brief Drive the production setup-timeout path without a listener or a real clock wait. */
+    void expire_launch() {
+      server.expire_launch();
+    }
+  }  // namespace test_support
+#endif
 
   void launch_session_clear(uint32_t launch_session_id) {
     server.session_clear(launch_session_id);
@@ -1428,15 +1466,24 @@ namespace rtsp_stream {
     std::shared_ptr<stream::session_t> stream_session;
     int start_result = -1;
     const auto authorized = nvhttp::start_authorized_stream(session.client_cert, [&] {
-      if (session.revoked) {
-        return;
+      {
+        std::lock_guard lock {server->_launch_mutex};
+        if (session.revoked.exchange(true)) {
+          return;  // Consume this launch exactly once.
+        }
+        stream_session = stream::session::alloc(config, session);
+#ifdef SUNSHINE_BUILD_PORTA
+        session.incoming.reset();  // alloc retained the role independently of socket/expiry lifetime.
+#endif
       }
-      stream_session = stream::session::alloc(config, session);
+      // Do not hold the launch mutex across startup or joins: the control worker
+      // clears its RTSP launch while establishing the streaming connection.
       server->insert(stream_session);
       start_result = stream::session::start(*stream_session, sock.remote_endpoint().address().to_string());
 #ifdef SUNSHINE_BUILD_PORTA
-      if (!start_result)
+      if (!start_result) {
         server->record_client(stream_session, session.client_name);
+      }
 #endif
     });
     if (!authorized || !stream_session) {

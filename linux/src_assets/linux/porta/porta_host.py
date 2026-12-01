@@ -96,7 +96,11 @@ def rebase_config(text, source, destination, names=None):
                 if relative.parts and relative.parts[0] == "..":
                     raise ValueError("external path")
             except ValueError:
-                pass  # External certificates/keys retain their exact existing meaning.
+                # Escaping relative paths are external too, but moving the config
+                # changes their base. Preserve their original absolute target.
+                if not candidate.is_absolute():
+                    target = Path(os.path.abspath(source / candidate))
+                    line = f"{match[1]}{match[2]}{match[3]}{target}{match[5]}\n"
             else:
                 renamed = Path(names.get(str(relative), str(relative)))
                 rebased = destination / renamed if candidate.is_absolute() else renamed

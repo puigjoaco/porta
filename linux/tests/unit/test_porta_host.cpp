@@ -12,6 +12,7 @@
   #include <boost/property_tree/ptree.hpp>
   #include <chrono>
   #include <cstdlib>
+  #include <fcntl.h>
   #include <filesystem>
   #include <fstream>
   #include <nlohmann/json.hpp>
@@ -19,11 +20,18 @@
   #include <src/confighttp.h>
   #include <src/crypto.h>
   #include <src/globals.h>
+  #include <src/nvhttp.h>
   #include <src/porta_host.h>
+  #include <src/rtsp.h>
+  #include <sys/file.h>
   #include <sys/stat.h>
   #include <sys/wait.h>
   #include <thread>
   #include <unistd.h>
+
+namespace rtsp_stream::test_support {
+  void expire_launch();
+}
 
 TEST(PortaDefaults, WebUiAndTrayAreLocalAndRemoteMicrophoneSwitchesByDefault) {
   EXPECT_EQ(config::nvhttp.origin_web_ui_allowed, "pc");
@@ -164,7 +172,7 @@ TEST_F(PortaOutgoingLockTest, LiveQtLockRefusesBothNewSessionRequestsWithVisible
   ASSERT_TRUE(porta::outgoing_session_active());
   for (const auto result : {"gamesession", "resume"}) {
     boost::property_tree::ptree response;
-    ASSERT_TRUE(porta::reject_incoming_session(response, result));
+    ASSERT_FALSE(porta::reserve_incoming_session(response, result));
     EXPECT_EQ(response.get<int>("root.<xmlattr>.status_code"), 409);
     EXPECT_EQ(response.get<std::string>("root.<xmlattr>.status_message"), "Este equipo está conectado a otro dispositivo");
     EXPECT_EQ(response.get<int>(std::string("root.") + result), 0);
@@ -172,6 +180,84 @@ TEST_F(PortaOutgoingLockTest, LiveQtLockRefusesBothNewSessionRequestsWithVisible
   }
   std::ifstream file {target};
   EXPECT_EQ(std::string(std::istreambuf_iterator<char>(file), {}), content);
+}
+
+TEST_F(PortaOutgoingLockTest, IncomingReservationIsSharedAndHeldUntilTheLastOwnerLeaves) {
+  boost::property_tree::ptree response;
+  auto pending = porta::reserve_incoming_session(response, "gamesession");
+  ASSERT_TRUE(pending);
+  const auto path = directory / "porta-incoming.lock";
+  const int other = open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+  ASSERT_GE(other, 0);
+  auto cleanup = util::fail_guard([&] {
+    close(other);
+  });
+  struct stat status {};
+  ASSERT_EQ(fstat(other, &status), 0);
+  EXPECT_EQ(status.st_mode & 0777, 0600);
+  EXPECT_EQ(flock(other, LOCK_EX | LOCK_NB), -1);
+  auto active = porta::reserve_incoming_session(response, "resume");
+  ASSERT_TRUE(active);
+  pending.reset();
+  EXPECT_EQ(flock(other, LOCK_EX | LOCK_NB), -1);
+  active.reset();
+  EXPECT_EQ(flock(other, LOCK_EX | LOCK_NB), 0);
+  EXPECT_FALSE(porta::reserve_incoming_session(response, "resume"));
+  EXPECT_EQ(response.get<int>("root.<xmlattr>.status_code"), 409);
+  EXPECT_EQ(flock(other, LOCK_UN), 0);
+  EXPECT_TRUE(porta::reserve_incoming_session(response, "resume"));
+}
+
+TEST_F(PortaOutgoingLockTest, OutgoingConflictReleasesIncomingAndSymlinkCannotAcquireIt) {
+  write_lock(lock_content(getpid()));
+  boost::property_tree::ptree response;
+  EXPECT_FALSE(porta::reserve_incoming_session(response, "gamesession"));
+  const auto incoming = directory / "porta-incoming.lock";
+  int fd = open(incoming.c_str(), O_RDWR | O_CLOEXEC);
+  ASSERT_GE(fd, 0);
+  EXPECT_EQ(flock(fd, LOCK_EX | LOCK_NB), 0);
+  close(fd);
+  std::filesystem::remove(target);
+  std::filesystem::remove(incoming);
+  std::filesystem::create_symlink(target, incoming);
+  EXPECT_FALSE(porta::reserve_incoming_session(response, "gamesession"));
+  EXPECT_FALSE(std::filesystem::exists(target));
+}
+
+TEST_F(PortaOutgoingLockTest, RetainedPendingLaunchReleasesRoleOnTimeoutRevocationAndLocalEnd) {
+  for (const auto action : {0, 1, 2}) {
+    boost::property_tree::ptree response;
+    auto launch = std::make_shared<rtsp_stream::launch_session_t>();
+    launch->id = 1200 + action;
+    launch->client_cert = "fixture-cert";
+    launch->incoming = porta::reserve_incoming_session(response, "gamesession");
+    ASSERT_TRUE(launch->incoming);
+    rtsp_stream::launch_session_raise(launch);
+    auto rejected = std::make_shared<rtsp_stream::launch_session_t>();
+    rejected->id = 1300 + action;
+    rejected->incoming = porta::reserve_incoming_session(response, "resume");
+    rtsp_stream::launch_session_raise(rejected);
+    EXPECT_TRUE(rejected->revoked);
+    EXPECT_FALSE(rejected->incoming);
+    const auto path = directory / "porta-incoming.lock";
+    const int fd = open(path.c_str(), O_RDWR | O_CLOEXEC);
+    ASSERT_GE(fd, 0);
+    auto cleanup = util::fail_guard([&] {
+      close(fd);
+      nvhttp::end_sessions();
+    });
+    ASSERT_EQ(flock(fd, LOCK_EX | LOCK_NB), -1);
+    if (action == 0) {
+      rtsp_stream::test_support::expire_launch();
+    } else if (action == 1) {
+      rtsp_stream::terminate_sessions_by_cert(launch->client_cert);
+    } else {
+      nvhttp::end_sessions();
+    }
+    EXPECT_TRUE(launch->revoked);
+    EXPECT_FALSE(launch->incoming);
+    EXPECT_EQ(flock(fd, LOCK_EX | LOCK_NB), 0);  // Socket still retains launch.
+  }
 }
 
 TEST_F(PortaOutgoingLockTest, AcceptsLegacyAndUnavailableBootIdentityWithoutAgeExpiry) {
@@ -183,17 +269,18 @@ TEST_F(PortaOutgoingLockTest, AcceptsLegacyAndUnavailableBootIdentityWithoutAgeE
 }
 
 TEST_F(PortaOutgoingLockTest, MissingRuntimeOrFileAllowsRequestsWithoutChangingResponse) {
-  for (const auto runtime : {"", "/does-not-exist/porta-runtime"}) {
+  for (const auto runtime : {"/does-not-exist/porta-runtime", directory.c_str()}) {
     setenv("XDG_RUNTIME_DIR", runtime, 1);
     EXPECT_FALSE(porta::outgoing_session_active());
   }
-  unsetenv("XDG_RUNTIME_DIR");
-  EXPECT_FALSE(porta::outgoing_session_active());
+  boost::property_tree::ptree prelogin;
+  setenv("XDG_RUNTIME_DIR", "/does-not-exist/porta-runtime", 1);
+  EXPECT_TRUE(porta::reserve_incoming_session(prelogin, "gamesession"));
   setenv("XDG_RUNTIME_DIR", directory.c_str(), 1);
   for (const auto result : {"gamesession", "resume"}) {
     boost::property_tree::ptree response;
     response.put("root.preserve", "unchanged");
-    EXPECT_FALSE(porta::reject_incoming_session(response, result));
+    EXPECT_TRUE(porta::reserve_incoming_session(response, result));
     EXPECT_EQ(response.get<std::string>("root.preserve"), "unchanged");
     EXPECT_EQ(response.get_child("root").size(), 1);
   }

@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <charconv>
 #include <chrono>
 #include <fcntl.h>
 #include <filesystem>
@@ -107,6 +108,23 @@ namespace platf {
 
 #if (defined(__linux__) || defined(__FreeBSD__)) && defined(SUNSHINE_BUILD_DRM)
   namespace kms {
+    /**
+     * @brief Resolve an initial KMS index once; retain the connector name across wake/reordering.
+     * @param selected Configured index or connector name; empty means the first output.
+     * @param names Initial connector enumeration, including sleeping outputs.
+     * @return Connector identity passed to both RAM and VRAM capture initialization.
+     */
+    inline std::string resolve_output_name(const std::string &selected, const std::vector<std::string> &names) {
+      size_t index = 0;
+      if (!selected.empty()) {
+        const auto result = std::from_chars(selected.data(), selected.data() + selected.size(), index);
+        if (result.ec != std::errc() || result.ptr != selected.data() + selected.size()) {
+          return selected;
+        }
+      }
+      return index < names.size() ? names[index] : selected;
+    }
+
     /**
      * @brief Determine whether KMS must remain usable even when display discovery fails.
      *

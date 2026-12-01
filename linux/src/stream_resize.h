@@ -130,13 +130,15 @@ namespace stream_resize {
       return candidate.value_or(current);
     }
 
-    /** @brief Request the known working mode if capture or encoder construction fails. */
-    void failed() {
+    /** @brief Request rollback; return true only for the first failure of an active transaction. */
+    bool failed() {
       std::lock_guard lock(mutex);
+      const bool recoverable = active.has_value() && !rollback;
       if (active) {
         rollback = true;
         candidate.reset();
       }
+      return recoverable;
     }
 
     /** @brief Confirm a fully initialized encoder and publish one result. */

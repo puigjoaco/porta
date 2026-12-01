@@ -9,18 +9,21 @@
 
 #include <algorithm>
 #include <array>
-#include <linux/input-event-codes.h>
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <gio/gio.h>
+#include <linux/input-event-codes.h>
 #include <memory>
 #include <mutex>
 #include <poll.h>
 #include <set>
+#include <sys/eventfd.h>
 #include <sys/mman.h>
+#include <thread>
 #include <unistd.h>
-#include <xkbcommon/xkbcommon.h>
 #include <wayland-client.h>
+#include <xkbcommon/xkbcommon.h>
 
 namespace kwin {
   namespace {
@@ -154,15 +157,25 @@ namespace kwin {
         if (wl_display_prepare_read(display) != 0) {
           continue;
         }
-        wl_display_flush(display);
-        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
-        pollfd fd {wl_display_get_fd(display), POLLIN, 0};
-        const int ready = remaining > 0 ? poll(&fd, 1, static_cast<int>(remaining)) : 0;
-        if (ready <= 0 || !(fd.revents & POLLIN)) {
+        const int flushed = wl_display_flush(display);
+        if (flushed < 0 && errno != EAGAIN) {
           wl_display_cancel_read(display);
+          success = false;
+          break;
+        }
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+        pollfd fd {wl_display_get_fd(display), short(POLLIN | (flushed < 0 ? POLLOUT : 0)), 0};
+        const int ready = remaining > 0 ? poll(&fd, 1, static_cast<int>(remaining)) : 0;
+        if (ready <= 0 || (fd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+          wl_display_cancel_read(display);
+          if (ready < 0 && errno == EINTR) continue;
           if (ready == 0 && stalled) *stalled = true;
           success = false;
           break;
+        }
+        if (!(fd.revents & POLLIN)) {
+          wl_display_cancel_read(display);
+          continue; // Writable again: flush the remainder before waiting for the barrier.
         }
         if (wl_display_read_events(display) < 0) {
           success = false;
@@ -187,10 +200,17 @@ namespace kwin {
   }  // namespace
 
   int evdev_key(std::uint16_t key_code) {
-    static constexpr std::array<std::pair<std::uint16_t, int>, 47> special_keys {{
+    static constexpr std::pair<std::uint16_t, int> special_keys[] {
+      {0x03, KEY_CANCEL},
       {0x08, KEY_BACKSPACE},
       {0x09, KEY_TAB},
+      {0x0C, KEY_CLEAR},
       {0x0D, KEY_ENTER},
+      {0x13, KEY_PAUSE},
+      {0x15, KEY_HANGEUL},
+      {0x19, KEY_HANJA},
+      {0x1C, KEY_HENKAN},
+      {0x1D, KEY_MUHENKAN},
       {0x10, KEY_LEFTSHIFT},
       {0xA0, KEY_LEFTSHIFT},
       {0x11, KEY_LEFTCTRL},
@@ -208,21 +228,47 @@ namespace kwin {
       {0x26, KEY_UP},
       {0x27, KEY_RIGHT},
       {0x28, KEY_DOWN},
+      {0x29, KEY_SELECT},
+      {0x2A, KEY_PRINT},
+      {0x2B, KEY_OPEN},
       {0x2C, KEY_SYSRQ},
       {0x2D, KEY_INSERT},
       {0x2E, KEY_DELETE},
+      {0x2F, KEY_HELP},
       {0x5B, KEY_LEFTMETA},
       {0x5C, KEY_RIGHTMETA},
+      {0x5D, KEY_COMPOSE},
+      {0x5F, KEY_SLEEP},
       {0x6A, KEY_KPASTERISK},
       {0x6B, KEY_KPPLUS},
+      {0x6C, KEY_KPCOMMA},
       {0x6D, KEY_KPMINUS},
       {0x6E, KEY_KPDOT},
       {0x6F, KEY_KPSLASH},
       {0x90, KEY_NUMLOCK},
       {0x91, KEY_SCROLLLOCK},
+      {0x92, KEY_KPEQUAL},
       {0xA1, KEY_RIGHTSHIFT},
       {0xA3, KEY_RIGHTCTRL},
       {0xA5, KEY_RIGHTALT},
+      {0xA6, KEY_BACK},
+      {0xA7, KEY_FORWARD},
+      {0xA8, KEY_REFRESH},
+      {0xA9, KEY_STOP},
+      {0xAA, KEY_SEARCH},
+      {0xAB, KEY_BOOKMARKS},
+      {0xAC, KEY_HOMEPAGE},
+      {0xAD, KEY_MUTE},
+      {0xAE, KEY_VOLUMEDOWN},
+      {0xAF, KEY_VOLUMEUP},
+      {0xB0, KEY_NEXTSONG},
+      {0xB1, KEY_PREVIOUSSONG},
+      {0xB2, KEY_STOPCD},
+      {0xB3, KEY_PLAYPAUSE},
+      {0xB4, KEY_MAIL},
+      {0xB5, KEY_MEDIA},
+      {0xB6, KEY_PROG1},
+      {0xB7, KEY_CALC},
       {0xBA, KEY_SEMICOLON},
       {0xBB, KEY_EQUAL},
       {0xBC, KEY_COMMA},
@@ -235,7 +281,7 @@ namespace kwin {
       {0xDD, KEY_RIGHTBRACE},
       {0xDE, KEY_APOSTROPHE},
       {0xE2, KEY_102ND},
-    }};
+    };
 
     for (const auto &[vk, code] : special_keys) {
       if (vk == key_code) return code;
@@ -345,6 +391,96 @@ namespace kwin {
     std::set<unsigned> buttons; ///< Evdev pointer buttons currently owned by this device.
     bool attempted = false; ///< Forbids reconnection or backend promotion within a stream.
 
+    int wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);  ///< Wake the asynchronous reader/flusher.
+    bool needs_flush = false;  ///< Requests buffered under socket backpressure; protected by mutex.
+    std::jthread io;  ///< Pumps events without holding the input mutex while polling.
+
+    /** @brief Wake socket I/O after startup, backpressure or shutdown. */
+    void wake() {
+      uint64_t value = 1;
+      if (wake_fd >= 0) {
+        ssize_t result;
+        do {
+          result = write(wake_fd, &value, sizeof(value));
+        } while (result < 0 && errno == EINTR);
+      }
+    }
+
+    /** @brief Start private connection I/O; ordinary input never waits for this thread. */
+    impl() {
+      if (wake_fd < 0) {
+        return;
+      }
+      io = std::jthread([this](std::stop_token stop) {
+        while (!stop.stop_requested()) {
+          std::unique_lock lock {mutex};
+          pollfd fds[] {{display ? wl_display_get_fd(display) : -1, short(POLLIN | (needs_flush ? POLLOUT : 0)), 0}, {wake_fd, POLLIN, 0}};
+          lock.unlock();
+          const int ready = poll(fds, 2, -1);
+          lock.lock();
+          if (stop.stop_requested()) {
+            break;
+          }
+          if (ready < 0 && errno == EINTR) {
+            continue;
+          }
+          if (fds[1].revents & POLLIN) {
+            uint64_t value;
+            ssize_t result;
+            do {
+              result = read(wake_fd, &value, sizeof(value));
+            } while (result < 0 && errno == EINTR);
+          }
+          if (!display || fds[0].fd != wl_display_get_fd(display)) {
+            continue;
+          }
+          bool healthy = ready >= 0 && !(fds[0].revents & (POLLERR | POLLHUP | POLLNVAL));
+          if (healthy && (fds[0].revents & POLLIN)) {
+            // A synchronous text barrier may have drained readability while we
+            // waited for mutex. Recheck after prepare_read to avoid blocking.
+            while (wl_display_prepare_read(display) != 0) {
+              if (wl_display_dispatch_pending(display) < 0) {
+                healthy = false;
+                break;
+              }
+            }
+            if (healthy) {
+              pollfd readable {fds[0].fd, POLLIN, 0};
+              if (poll(&readable, 1, 0) > 0 && (readable.revents & POLLIN)) {
+                healthy = wl_display_read_events(display) >= 0;
+              } else {
+                wl_display_cancel_read(display);
+              }
+              if (healthy) {
+                healthy = wl_display_dispatch_pending(display) >= 0;
+              }
+            }
+          }
+          if (healthy && needs_flush) {
+            const int result = wl_display_flush(display);
+            needs_flush = result < 0 && errno == EAGAIN;
+            healthy = result >= 0 || needs_flush;
+          }
+          if (!healthy) {
+            reset();
+          }
+        }
+      });
+    }
+
+    /** @brief Stop I/O before balancing held input and destroying protocol objects. */
+    ~impl() {
+      io.request_stop();
+      wake();
+      if (io.joinable()) {
+        io.join();
+      }
+      reset();
+      if (wake_fd >= 0) {
+        close(wake_fd);
+      }
+    }
+
     /** @brief Balance owned input without moving it to another source. */
     void release() {
       if (display && bound.input) {
@@ -364,7 +500,9 @@ namespace kwin {
       if (bound.seat) wl_seat_destroy(bound.seat);
       if (display) wl_display_disconnect(display);
       display = nullptr;
+      needs_flush = false;
       bound = {};
+      wake();
     }
 
     /**
@@ -375,6 +513,9 @@ namespace kwin {
       if (display) return settle();
       if (attempted) return text_result::failed; // Pinned for the stream, even after compositor loss.
       attempted = true;
+      if (wake_fd < 0) {
+        return text_result::unavailable;
+      }
       display = wl_display_connect(nullptr);
       if (!display) return text_result::unavailable;
       auto *registry = wl_display_get_registry(display);
@@ -387,7 +528,9 @@ namespace kwin {
         return text_result::unavailable;
       }
       org_kde_kwin_fake_input_authenticate(bound.input, "Porta", "Remote keyboard and text");
-      return settle();
+      const auto result = settle();
+      wake();
+      return result;
     }
 
     /**
@@ -399,6 +542,20 @@ namespace kwin {
       bool stalled = false;
       if (roundtrip(display, &stalled)) return text_result::sent;
       if (!stalled) reset();
+      return text_result::failed;
+    }
+
+    /** @brief Flush ordered ordinary events without waiting for a compositor acknowledgement. */
+    text_result flush() {
+      const int result = wl_display_flush(display);
+      needs_flush = result < 0 && errno == EAGAIN;
+      if (needs_flush) {
+        wake();
+      }
+      if (result >= 0 || needs_flush) {
+        return text_result::sent;
+      }
+      reset();
       return text_result::failed;
     }
 
@@ -419,8 +576,10 @@ namespace kwin {
     }
   };
 
-  keyboard::keyboard(): state {std::make_unique<impl>()} {}
-  keyboard::~keyboard() { state->reset(); }
+  keyboard::keyboard():
+      state {std::make_unique<impl>()} {}
+
+  keyboard::~keyboard() = default;
 
   text_result keyboard::start() {
     const std::lock_guard lock {state->mutex};
@@ -441,8 +600,7 @@ namespace kwin {
     state->stroke(code, pressed);
     if (pressed) state->held.insert(code);
     else state->held.erase(code);
-    // Acknowledges the actual key request, including releases, before the next event.
-    return state->settle();
+    return state->flush();
   }
 
   text_result keyboard::motion(double x, double y, bool absolute) {
@@ -451,7 +609,7 @@ namespace kwin {
     if (connected != text_result::sent) return connected;
     if (absolute) org_kde_kwin_fake_input_pointer_motion_absolute(state->bound.input, wl_fixed_from_double(x), wl_fixed_from_double(y));
     else org_kde_kwin_fake_input_pointer_motion(state->bound.input, wl_fixed_from_double(x), wl_fixed_from_double(y));
-    return state->settle();
+    return state->flush();
   }
 
   text_result keyboard::button(unsigned button, bool pressed) {
@@ -464,7 +622,7 @@ namespace kwin {
     org_kde_kwin_fake_input_button(state->bound.input, code, pressed ? WL_POINTER_BUTTON_STATE_PRESSED : WL_POINTER_BUTTON_STATE_RELEASED);
     if (pressed) state->buttons.insert(code);
     else state->buttons.erase(code);
-    return state->settle();
+    return state->flush();
   }
 
   text_result keyboard::scroll(int distance, bool horizontal) {

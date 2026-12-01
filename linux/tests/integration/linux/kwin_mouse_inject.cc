@@ -21,6 +21,18 @@ int main() {
   double x, y;
   while (std::cin >> type >> x >> y) {
     auto result = kwin::text_result::failed;
+    if (type == 'f') {
+      for (int i = 0; i < static_cast<int>(x); ++i) {
+        if (source.motion(i % 2 ? 1 : -1, 0, false) != kwin::text_result::sent) {
+          return 6;
+        }
+      }
+      if (source.motion(211, 211, true) != kwin::text_result::sent) {
+        return 7;
+      }
+      std::cout << "ok" << std::endl;
+      continue;
+    }
     if (type == 'x' || type == 'k') {
       // Events that may fail while the compositor is stalled; the source must stay usable.
       const auto stalled = type == 'x' ? source.motion(x, y, true) : source.key(static_cast<std::uint16_t>(x), y != 0);

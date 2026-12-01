@@ -14,19 +14,25 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <nlohmann/json.hpp>
 #include <signal.h>
 #include <sstream>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 namespace porta {
-  bool outgoing_session_active() {
-    const auto runtime = std::getenv("XDG_RUNTIME_DIR");
-    if (!runtime || !*runtime) {
-      return false;
+  namespace {
+    /** @brief Match the supervisor's instance-user runtime even before a desktop login. */
+    std::filesystem::path runtime_directory() {
+      const auto runtime = std::getenv("XDG_RUNTIME_DIR");
+      return runtime && *runtime ? std::filesystem::path(runtime) : std::filesystem::path("/run/user") / std::to_string(getuid());
     }
-    const auto path = std::filesystem::path(runtime) / "porta-outgoing.lock";
+  }
+
+  bool outgoing_session_active() {
+    const auto path = runtime_directory() / "porta-outgoing.lock";
     const auto fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) {
       return false;
@@ -86,14 +92,59 @@ namespace porta {
     return !error && !executable.empty() && executable == fields[1];
   }
 
-  bool reject_incoming_session(boost::property_tree::ptree &response, const char *result_element) {
-    if (!outgoing_session_active()) {
-      return false;
+  /** @brief Own one open-file-description flock; never unlink a shared lock inode. */
+  class incoming_session {
+  public:
+    /** @brief Adopt an acquired flock, or -1 when no desktop runtime exists. */
+    explicit incoming_session(int fd):
+        fd {fd} {}
+
+    /** @brief Closing the last reference releases the role, including on host exit. */
+    ~incoming_session() {
+      if (fd >= 0) {
+        close(fd);
+      }
+    }
+
+  private:
+    int fd;  ///< Private CLOEXEC descriptor holding the incoming flock.
+  };
+
+  std::shared_ptr<incoming_session> reserve_incoming_session(boost::property_tree::ptree &response, const char *result_element) {
+    static std::mutex mutex;
+    static std::weak_ptr<incoming_session> reservation;
+    std::lock_guard lock {mutex};
+    auto incoming = reservation.lock();
+    bool acquired = bool(incoming);
+    if (!incoming) {
+      const auto runtime = runtime_directory();
+      const auto path = runtime / "porta-incoming.lock";
+      const int fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+      if (fd >= 0) {
+        struct stat status {};
+        if (fstat(fd, &status) == 0 && S_ISREG(status.st_mode) && status.st_uid == getuid() &&
+            (status.st_mode & 0777) == 0600 && flock(fd, LOCK_EX | LOCK_NB) == 0) {
+          incoming = std::make_shared<incoming_session>(fd);
+          acquired = true;
+        } else {
+          close(fd);
+        }
+      } else if (errno == ENOENT) {
+        struct stat status {};
+        if (stat(runtime.c_str(), &status) < 0 && errno == ENOENT) {
+          incoming = std::make_shared<incoming_session>(-1);
+          acquired = true; // No runtime yet: a local desktop client cannot run.
+        }
+      }
+    }
+    if (acquired && !outgoing_session_active()) {
+      reservation = incoming;
+      return incoming;
     }
     response.put("root.<xmlattr>.status_code", 409);
     response.put("root.<xmlattr>.status_message", "Este equipo está conectado a otro dispositivo");
     response.put(std::string("root.") + result_element, 0);
-    return true;
+    return nullptr;
   }
 
   bool publish_status(const std::vector<std::string> &clients) {
