@@ -16,6 +16,7 @@
 
 #ifdef HAVE_FFMPEG
 #include "video/ffmpeg.h"
+#include "latencyprobe.h"
 #endif
 
 #ifdef HAVE_SLVIDEO
@@ -2421,6 +2422,9 @@ void Session::exec()
 #endif
     m_ChipReducedMotion=SystemProperties::isReducedMotion();
     SDL_Event event;
+#ifdef HAVE_FFMPEG
+    LatencyProbe::Run latencyProbeRun;
+#endif
 #ifdef Q_OS_LINUX
     Uint32 lastGestureActivity = 0;
 #endif
@@ -2809,6 +2813,10 @@ void Session::exec()
     }
 
 DispatchDeferredCleanup:
+#ifdef HAVE_FFMPEG
+    // Stop synthetic input before decoder destruction or async LiStopConnection().
+    if (LatencyProbe::enabled()) LatencyProbe::Probe::instance().stop();
+#endif
     if(m_CaptureChipTimer) { SDL_RemoveTimer(m_CaptureChipTimer); m_CaptureChipTimer=0; }
 #ifdef Q_OS_LINUX
     // Do not wait for portal/device teardown on the render/input thread.

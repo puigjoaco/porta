@@ -4,9 +4,11 @@
 #include "path.h"
 #include "utils.h"
 #include "streaming/session.h"
+#include "streaming/latencyprobe.h"
 #include "streaming/streamutils.h"
 
 #include <QDir>
+#include <vector>
 
 #include <Limelight.h>
 #include <unistd.h>
@@ -754,6 +756,7 @@ void EGLRenderer::prepareToRender()
 
 void EGLRenderer::renderFrame(AVFrame* frame)
 {
+    const uint64_t probeRenderStart = LatencyProbe::enabled() ? LiGetMicroseconds() : 0;
     EGLImage imgs[EGL_MAX_PLANES];
 
     // Attach our GL context to the render thread
@@ -839,6 +842,20 @@ void EGLRenderer::renderFrame(AVFrame* frame)
     glDrawArrays(GL_TRIANGLES, 0, 6);
     m_glBindVertexArrayOES(0);
 
+    uint32_t probeMarker = 0;
+    uint64_t probeReadStart = 0, probeReadEnd = 0;
+    if (LatencyProbe::enabled()) {
+        probeReadStart = LiGetMicroseconds();
+        // A single scanline before overlays; correct for letterboxing/HiDPI.
+        // Readback synchronizes the actual imported VAAPI surface and GL draw.
+        std::vector<unsigned char> pixels(dst.w * 4);
+        glReadPixels(dst.x, dst.y + dst.h / 2, dst.w, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+        for (int bit = 0; bit < 32; ++bit) {
+            probeMarker = (probeMarker << 1) | (pixels[((2 * bit + 1) * dst.w / 64) * 4] > 128);
+        }
+        probeReadEnd = LiGetMicroseconds();
+    }
+
     if (!m_BlockingSwapBuffers) {
         // If we aren't going to wait on the full swap buffers operation,
         // insert a fence now to let us know when the memory backing our
@@ -860,7 +877,12 @@ void EGLRenderer::renderFrame(AVFrame* frame)
         renderOverlay((Overlay::OverlayType)i, drawableWidth, drawableHeight);
     }
 
+    const uint64_t probeSwapStart = LatencyProbe::enabled() ? LiGetMicroseconds() : 0;
     SDL_GL_SwapWindow(m_Window);
+    if (LatencyProbe::enabled()) {
+        LatencyProbe::Probe::instance().rendered(frame, probeMarker, probeRenderStart,
+            probeReadStart, probeReadEnd, probeSwapStart, LiGetMicroseconds());
+    }
 
     if (m_BlockingSwapBuffers) {
         // This glClear() requires the new back buffer to complete. This ensures

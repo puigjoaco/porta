@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <cstdint>
 #include <format>
 #include <limits>
@@ -30,6 +31,20 @@
 using namespace std::literals;
 
 namespace platf::virtualhid {
+  /** @brief Isolate probe fallback input from the kernel seat, only in a private runtime. */
+  static bool latency_probe_input() {
+#ifdef __linux__
+    static const bool enabled = [] {
+      const auto flag = std::getenv("SUNSHINE_LATENCY_PROBE_INPUT");
+      const auto runtime = std::getenv("XDG_RUNTIME_DIR");
+      return flag && std::string_view(flag) == "1" && runtime &&
+             std::string_view(runtime).find("/porta-probe-") != std::string_view::npos;
+    }();
+    return enabled;
+#else
+    return false;
+#endif
+  }
   /**
    * @brief Runtime state for one virtual gamepad.
    */
@@ -491,7 +506,7 @@ namespace platf::virtualhid {
     const std::lock_guard lock {keyboard_mutex};
 #ifdef SUNSHINE_BUILD_KWIN
     kwin_keyboard.reset();
-    if (runtime && runtime->backend_kind() != lvh::BackendKind::fake) {
+    if (runtime && (runtime->backend_kind() != lvh::BackendKind::fake || latency_probe_input())) {
       auto source = std::make_unique<kwin::keyboard>([this](unsigned code, bool button) {
         if (button) {
           static constexpr unsigned codes[] {0, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_SIDE, BTN_EXTRA};
@@ -591,7 +606,7 @@ namespace platf::virtualhid {
 
   std::unique_ptr<lvh::Runtime> create_runtime(lvh::BackendKind backend) {
     lvh::RuntimeOptions options;
-    options.backend = backend;
+    options.backend = latency_probe_input() ? lvh::BackendKind::fake : backend;
     return lvh::Runtime::create(options);
   }
 

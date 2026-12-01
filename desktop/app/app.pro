@@ -217,6 +217,7 @@ SOURCES += \
     wm.cpp
 
 HEADERS += \
+    streaming/latencyprobe.h \
     streaming/audio/renderers/playbackbuffer.h \
     backend/phonebackend.h \
     backend/phonemdns.h \

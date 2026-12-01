@@ -2,6 +2,7 @@
 #include "ffmpeg.h"
 #include "utils.h"
 #include "streaming/session.h"
+#include "streaming/latencyprobe.h"
 
 #include <h264_stream.h>
 
@@ -2055,6 +2056,7 @@ void FFmpegVideoDecoder::decoderThreadProc()
                     if (!m_FrameInfoQueue.isEmpty()) {
                         // Data buffers in the DU are not valid here!
                         DECODE_UNIT du = m_FrameInfoQueue.dequeue();
+                        if (LatencyProbe::enabled()) LatencyProbe::decoded(frame, du);
 
                         // Count time in avcodec_send_packet() and avcodec_receive_frame()
                         // as time spent decoding. Also count time spent in the decode unit
