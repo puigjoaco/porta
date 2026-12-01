@@ -565,6 +565,9 @@ namespace stream {
     std::uint32_t launch_session_id;  ///< RTSP launch-session ID associated with this stream.
     crypto::aes_t rotation_key;  ///< Ephemeral launch key authenticating a rotation hint.
     std::atomic<std::int64_t> rotation_until_ms {0};  ///< Hint expires two seconds after acknowledgment.
+#ifdef SUNSHINE_BUILD_PORTA
+    std::shared_ptr<porta::incoming_session> incoming;  ///< Incoming role retained until teardown has joined.
+#endif
     std::string client_cert;  ///< PEM certificate for the paired client owning the stream.
     std::string input_session_id;  ///< Stable client identity used to retain input devices across resume.
 
@@ -2451,6 +2454,9 @@ namespace stream {
         platf::streaming_will_stop();
       }
 
+#ifdef SUNSHINE_BUILD_PORTA
+      session.incoming.reset();
+#endif
       BOOST_LOG(debug) << "Session ended"sv;
     }
 
@@ -2513,6 +2519,9 @@ namespace stream {
 
       session->shutdown_event = mail->event<bool>(mail::shutdown);
       session->video_error = mail->event<std::uint32_t>(mail::video_error);
+#ifdef SUNSHINE_BUILD_PORTA
+      session->incoming = launch_session.incoming;
+#endif
       session->launch_session_id = launch_session.id;
       session->client_cert = launch_session.client_cert;
       session->rotation_key = launch_session.gcm_key;

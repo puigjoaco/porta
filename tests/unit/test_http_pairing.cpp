@@ -903,7 +903,7 @@ TEST_F(LocalClientRevocation, AuthenticatedConnectionCannotLaunchOrResumeAfterRe
   ASSERT_TRUE(remove_client_and_cleanup(id, [] {
     ADD_FAILURE() << "Remaining client still linked";
   }));
-  for (const auto field : {"gamesession", "resume"}) {
+  for (const auto field : {"gamesession", "resume", "cancel"}) {
     boost::property_tree::ptree tree;
     EXPECT_FALSE(nvhttp::test_support::authorize_session_request(PUBLIC_CERT, tree, field));
     EXPECT_EQ(tree.get<int>("root.<xmlattr>.status_code"), 403);
@@ -942,8 +942,9 @@ TEST_F(LocalClientRevocation, LiveAuthenticatedTlsConnectionsCannotLaunchOrResum
   const auto address = std::format("127.0.0.1:{}", port.load());
   SimpleWeb::Client<SimpleWeb::HTTPS> launch_client(address, false, cert, key);
   SimpleWeb::Client<SimpleWeb::HTTPS> resume_client(address, false, cert, key);
+  SimpleWeb::Client<SimpleWeb::HTTPS> cancel_client(address, false, cert, key);
   SimpleWeb::Client<SimpleWeb::HTTPS> other_client(address, false, other_cert, other_key);
-  for (auto *client : {&launch_client, &resume_client, &other_client}) {
+  for (auto *client : {&launch_client, &resume_client, &cancel_client, &other_client}) {
     client->config.timeout = 3;
     ASSERT_EQ(client->request("GET", "/probe")->content.string(), "authenticated");
   }
@@ -952,7 +953,7 @@ TEST_F(LocalClientRevocation, LiveAuthenticatedTlsConnectionsCannotLaunchOrResum
   }));
   // These requests reuse connections authenticated before removal. A different
   // still-paired client's handshake was most recent and cannot authorize them.
-  for (const auto &[client, path] : {std::pair {&launch_client, "/launch"}, std::pair {&resume_client, "/resume"}}) {
+  for (const auto &[client, path] : {std::pair {&launch_client, "/launch"}, std::pair {&resume_client, "/resume"}, std::pair {&cancel_client, "/cancel"}}) {
     const auto xml = client->request("GET", path)->content.string();
     // The production server closes each control response and performs TLS
     // shutdown. Close the client too before asking its single I/O thread to
@@ -999,6 +1000,44 @@ TEST_F(LocalClientRevocation, PendingAndRetainedLaunchesAreRevokedAndStartupIsSe
     ADD_FAILURE() << "Removed client started";
   }));
   EXPECT_EQ(get_all_clients().size(), 1);
+}
+
+TEST_F(LocalClientRevocation, LocalEndRevokesPendingAndRetainedLaunchesAndWaitsForStartup) {
+  nvhttp::test_support::add_client("Selected", PUBLIC_CERT, true);
+  auto retained = std::make_shared<rtsp_stream::launch_session_t>();
+  retained->id = 993;
+  retained->client_cert = PUBLIC_CERT;
+  rtsp_stream::launch_session_raise(retained);
+  rtsp_stream::launch_session_clear(retained->id);
+  auto pending = std::make_shared<rtsp_stream::launch_session_t>();
+  pending->id = 994;
+  pending->client_cert = PUBLIC_CERT;
+  rtsp_stream::launch_session_raise(pending);
+  std::promise<void> entered, release;
+  auto ready = release.get_future();
+  auto startup = std::async(std::launch::async, [&] {
+    return start_authorized_stream(PUBLIC_CERT, [&] {
+      entered.set_value();
+      ready.wait();
+    });
+  });
+  ASSERT_EQ(entered.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+  auto ending = std::async(std::launch::async, [] {
+    nvhttp::end_sessions();
+  });
+  EXPECT_EQ(ending.wait_for(std::chrono::milliseconds(30)), std::future_status::timeout);
+  release.set_value();
+  EXPECT_TRUE(startup.get());
+  ending.get();
+  EXPECT_TRUE(retained->revoked);
+  EXPECT_TRUE(pending->revoked);
+  bool started = false;
+  EXPECT_TRUE(start_authorized_stream(PUBLIC_CERT, [&] {
+    if (!pending->revoked) {
+      started = true;
+    }
+  }));
+  EXPECT_FALSE(started);
 }
 
 TEST_F(LocalClientRevocation, ParallelLastClientRemovalCleansUpExactlyOnce) {

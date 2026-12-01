@@ -139,6 +139,15 @@ class MigrationTest(unittest.TestCase):
         self.assertFalse((destination / "host-state.json").is_symlink())
         self.assertEqual((self.legacy / "actual.json").read_text(), "original")
 
+    def test_escaping_relative_paths_preserve_original_external_targets(self):
+        target = self.root / "porta/host"
+        for key in host.PATH_KEYS:
+            for relative in ("../shared/key.pem", "keys/../../shared/key.pem"):
+                value = f"{key} = {relative} # preserve external credentials\n"
+                updated = host.rebase_config(value, self.legacy, target)
+                expected = os.path.abspath(self.legacy / relative)
+                self.assertEqual(updated, f"{key} = {expected}# preserve external credentials\n")
+
     def test_escaping_absolute_path_remains_external(self):
         value = f"file_state = {self.legacy}/../outside-state.json\n"
         target = self.root / "porta/host"

@@ -188,6 +188,8 @@ def restored(saved, live):
                 return False
             expected_source = row.get("replication", "")
             actual_source = output.get("replicationSource", 0)
+            if expected_source and expected_source not in current:
+                return False
             if actual_source != (current[expected_source]["id"] if expected_source else 0):
                 return False
             actual = mode_of(output)
@@ -733,8 +735,8 @@ var timer=new QTimer();timer.interval=100;timer.timeout.connect(recover);timer.s
             doctor(args)
 
     def recover_previous(self):
-        """Recover safety-critical state before connect without replaying old windows."""
-        self.restore_all(windows=False)
+        """Recover matching-session originals within the normal bounded window budget."""
+        self.restore_all()
 
     def restore(self, finish=True, windows=True):
         """Bound the entire recovery cycle, including output/final phases and EOF."""
@@ -760,23 +762,35 @@ var timer=new QTimer();timer.interval=100;timer.timeout.connect(recover);timer.s
             self.state = None
             print("exclusive: stale recovery snapshot archived; current desktop unchanged", file=sys.stderr)
             return
-        if not windows:
-            self.abandon_windows(saved, "new guardian")
         try:
             self.unload()
         except Exception as error:
             print(f"exclusive: cannot unload script: {error}", file=sys.stderr)
         if saved.get("snapshot_pending"):
-            if windows:
-                self.rollback_snapshot()
+            # Preparation may have exited maximized/fullscreen state before a
+            # crash. Its durable originals must be rolled back before deletion.
+            self.rollback_snapshot()
             self.path.unlink()
             self.path.with_suffix(".js").unlink(missing_ok=True)
             sync_directory(self.path.parent)
             self.state = None
             return
-        if not saved.get("output_recovery"):
-            # Persist intent before the transaction too: an interrupted or failed
-            # marker write must never cause a later process to replay this layout.
+        recovery = saved.get("output_recovery")
+        if recovery in ("restoring", "degraded"):
+            # Readback is only an optimization: missing connectors or a failed
+            # query must still reach the guarded restore and physical fallback.
+            try:
+                exact = restored(saved["outputs"], outputs())
+            except Exception as error:
+                print(f"exclusive recovery output readback: {error}", file=sys.stderr)
+                exact = False
+            if exact:
+                # The compositor committed before the guardian persisted its ack.
+                saved["output_recovery"] = "exact"
+                atomic_save(self.path, saved)
+        if saved.get("output_recovery") != "exact":
+            # Same compositor identity was checked above. Applying the original
+            # connector-based layout again is idempotent after an interruption.
             saved["output_recovery"] = "restoring"
             atomic_save(self.path, saved)
             try:

@@ -256,3 +256,16 @@ TEST(KmsSleepingOutputLiveTest, ValidatesRealNvencWithoutScanout) {
   #endif
 
 #endif  // __linux__
+
+#if defined(__linux__) && defined(SUNSHINE_BUILD_DRM)
+TEST(KmsSelectionTest, SleepingConnectorKeepsItsIdentityWhenWakeChangesIndices) {
+  const std::vector<std::string> initial {"DP-1", "HDMI-A-1"};
+  const auto selected = platf::kms::resolve_output_name("0", initial);
+  EXPECT_EQ(selected, "DP-1");
+  const std::vector<std::string> awake {"HDMI-A-1", "DP-1"};
+  EXPECT_EQ(platf::kms::resolve_output_name(selected, awake), "DP-1");
+  EXPECT_EQ(platf::kms::resolve_output_name("0", awake), "HDMI-A-1");
+  EXPECT_EQ(platf::kms::resolve_output_name("", initial), "DP-1");
+  EXPECT_EQ(platf::kms::resolve_output_name("9", initial), "9");
+}
+#endif

@@ -156,3 +156,32 @@ TEST(StreamResizeTest, NewerRejectionIsNotOverwrittenByAnOlderCompletion) {
   EXPECT_EQ(result->mode.height, 3120);
   EXPECT_EQ(state.dimensions().height, 3120);
 }
+
+TEST(StreamResizeTest, EligibilityReturnsAfterAnotherViewerLeaves) {
+  stream_resize::state_t state(1280, 720);
+  state.enable(true);
+  state.offer({1, 720, 1280});
+  state.enable(false);  // Shared capture while another viewer is connected.
+  ASSERT_TRUE(state.take_result()->failed);
+  EXPECT_FALSE(state.begin());
+  state.enable(true);  // Membership returns to the sole owned capture.
+  state.offer({2, 720, 1280});
+  const auto request = state.begin();
+  ASSERT_TRUE(request);
+  state.captured(*request);
+  EXPECT_TRUE(state.encoded());
+  EXPECT_FALSE(state.take_result()->failed);
+}
+
+TEST(StreamResizeTest, FirstFrameFailureCanRollbackButRollbackFailureIsFatal) {
+  stream_resize::state_t state(1280, 720);
+  EXPECT_FALSE(state.failed());  // An ordinary encoder failure cannot roll back.
+  state.enable(true);
+  state.offer({1, 720, 1280});
+  state.captured(*state.begin());
+  EXPECT_TRUE(state.failed());  // No fatal control message for this first failure.
+  EXPECT_TRUE(state.needs_capture());
+  EXPECT_FALSE(state.take_result());
+  state.captured(*state.begin());
+  EXPECT_FALSE(state.failed());  // The known working encoder failed too.
+}

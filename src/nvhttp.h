@@ -29,6 +29,9 @@
  * @brief Contains all the functions and variables related to the nvhttp (GameStream) server.
  */
 namespace nvhttp {
+  /** @brief Serialize local session end against launch publication and authorized startup. */
+  void end_sessions();
+
   /**
    * @brief Run stream insertion/start only while the certificate remains authorized.
    * @param cert Paired client certificate.

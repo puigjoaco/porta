@@ -176,13 +176,23 @@ def inner():
 
         kwin.send_signal(signal.SIGSTOP)
         try:
-            assert stalled("x", cx + 7, cy) == "failed"
+            started = time.monotonic()
+            assert stalled("x", cx + 7, cy) == "ok"
+            elapsed = time.monotonic() - started
+            assert elapsed < .1, ("pointer waited for stopped compositor", elapsed)
+            print(f"PASS stopped-compositor pointer submission {elapsed*1000:.3f} ms (previously ~2000 ms)", flush=True)
+            # Fill the socket to cover asynchronous EAGAIN flushing too. The
+            # final position must arrive after resume without another event.
+            assert stalled("f", 30000, 0) == "ok"
         finally:
             kwin.send_signal(signal.SIGCONT)
-        assert stalled("x", cx + 11, cy + 11) == "ok"
-        actual = cursor()
-        assert all(abs(a - b) <= 1 for a, b in zip(actual, (cx + 11, cy + 11))), actual
-        print("PASS pointer input recovers after a 2 s compositor stall", flush=True)
+        deadline = time.monotonic() + 5
+        while True:
+            actual = cursor()
+            if all(abs(a - b) <= 1 for a, b in zip(actual, (211, 211))): break
+            assert time.monotonic() < deadline, actual
+            time.sleep(.01)
+        print("PASS pointer input remains ordered across compositor stall/backpressure", flush=True)
         events = directory / "pointer-events.txt"
         app = subprocess.Popen([str(directory / "pointer-app"), str(events)], stdout=log, stderr=log)
         children.append(app)
@@ -210,7 +220,9 @@ def inner():
         assert stalled("k", 0xA3, 1) == "ok"
         kwin.send_signal(signal.SIGSTOP)
         try:
-            assert stalled("k", 0xA3, 0) == "failed"
+            started = time.monotonic()
+            assert stalled("k", 0xA3, 0) == "ok"
+            assert time.monotonic() - started < .1
         finally:
             kwin.send_signal(signal.SIGCONT)
         inject("b", 1, 1); inject("b", 1, 0)

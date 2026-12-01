@@ -1731,11 +1731,9 @@ namespace video {
           capture_ctxs.emplace_back(std::move(*capture_ctx_queue->pop()));
         }
 
-        if (capture_ctxs.size() > 1) {
-          for (auto &ctx : capture_ctxs) {
-            if (ctx.config.resize) {
-              ctx.config.resize->enable(false);
-            }
+        for (auto &ctx : capture_ctxs) {
+          if (ctx.config.resize) {
+            ctx.config.resize->enable(capture_ctxs.size() == 1 && disp->owns_virtual_output());
           }
         }
 
@@ -2459,6 +2457,12 @@ namespace video {
     return nullptr;
   }
 
+#ifdef SUNSHINE_TESTS
+  namespace testing {
+    std::atomic<int> fail_first_encode_width {0};  ///< One-shot encoder failure for isolated resize regressions.
+  }
+#endif
+
   /**
    * @brief Run one encode loop for a display capture stream.
    *
@@ -2586,9 +2590,19 @@ namespace video {
         break;
       }
 
-      if (encode(frame_nr++, *session, packets, channel_data, frame_timestamp)) {
+      bool injected_failure = false;
+#ifdef SUNSHINE_TESTS
+      int expected_width = config.width;
+      injected_failure = !first_encoded && config.resize && testing::fail_first_encode_width.compare_exchange_strong(expected_width, 0);
+#endif
+      if (injected_failure || encode(frame_nr++, *session, packets, channel_data, frame_timestamp)) {
         BOOST_LOG(error) << "Could not encode video packet"sv;
-        mail->event<std::uint32_t>(mail::video_error)->raise(0x800e9403);
+        // Do not publish a fatal control error while a resized encoder can
+        // still return to the last confirmed mode. A failed rollback is fatal.
+        if (first_encoded || !config.resize || !config.resize->failed()) {
+          mail->event<std::uint32_t>(mail::video_error)->raise(0x800e9403);
+        }
+        resize_failure.disable();
         return;
       }
 

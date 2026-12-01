@@ -11,6 +11,12 @@
 #include "crypto.h"
 #include "thread_safe.h"
 
+#ifdef SUNSHINE_BUILD_PORTA
+namespace porta {
+  class incoming_session;
+}
+#endif
+
 namespace rtsp_stream {
   constexpr auto RTSP_SETUP_PORT = 21;  ///< GameStream base-port offset used for the RTSP setup listener.
 
@@ -18,6 +24,9 @@ namespace rtsp_stream {
    * @brief RTSP launch session state shared with stream setup.
    */
   struct launch_session_t {
+#ifdef SUNSHINE_BUILD_PORTA
+    std::shared_ptr<porta::incoming_session> incoming;  ///< Incoming role through pending setup; protected by the launch mutex.
+#endif
     std::atomic_bool revoked {false};  ///< Revocation also applies to sockets retaining this launch.
     uint32_t id;  ///< RTSP launch-session identifier assigned before stream startup.
 

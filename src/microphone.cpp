@@ -490,7 +490,9 @@ namespace microphone {
         break;
       }
     }
-    if (owns) {
+    // EOF can arrive between polls, immediately after an explicit user choice.
+    // Restore only while the live server still names the source we selected.
+    if (owns && pulse.query() && pulse.current == source_name) {
       pulse.set(previous);
     }
     close(fd);

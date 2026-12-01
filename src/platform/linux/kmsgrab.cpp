@@ -2227,13 +2227,7 @@ namespace platf {
     // Refresh after the client's input device wakes the compositor: startup may
     // have found no active CRTC, and both CRTC IDs and plane ordering can change.
     auto names = kms_display_names(hwdevice_type);
-    std::string selected = display_name;
-    if (selected.empty() || std::ranges::all_of(selected, ::isdigit)) {
-      const auto index = selected.empty() ? 0 : util::from_view(selected);
-      if (index >= 0 && index < names.size()) {
-        selected = names[index];
-      }
-    }
+    const std::string selected = kms::resolve_output_name(display_name, names);
     auto sleeping = [&]() {
       return std::ranges::find(kms::sleeping_outputs, selected, &kms::sleeping_output_t::name);
     };
@@ -2264,7 +2258,7 @@ namespace platf {
     if (hwdevice_type == mem_type_e::vaapi || hwdevice_type == mem_type_e::cuda || hwdevice_type == mem_type_e::vulkan) {
       auto disp = std::make_shared<kms::display_vram_t>(hwdevice_type);
 
-      if (!disp->init(display_name, config)) {
+      if (!disp->init(selected, config)) {
         return disp;
       }
 
@@ -2273,7 +2267,7 @@ namespace platf {
 
     auto disp = std::make_shared<kms::display_ram_t>(hwdevice_type);
 
-    if (disp->init(display_name, config)) {
+    if (disp->init(selected, config)) {
       return nullptr;
     }
 
