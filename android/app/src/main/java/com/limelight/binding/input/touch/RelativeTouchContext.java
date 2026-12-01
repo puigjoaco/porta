@@ -131,6 +131,9 @@ public class RelativeTouchContext implements TouchContext {
     private static final int TAP_DISTANCE_THRESHOLD = 25;
     private static final int TAP_TIME_THRESHOLD = 250;
     private static final int DRAG_TIME_THRESHOLD = 650;
+    // Keep a full 60 Hz polling interval (16.7 ms), with scheduling margin,
+    // without adding the old 100 ms hold to event-driven desktop clicks.
+    private static final int TAP_RELEASE_DELAY = 20;
 
     private static final int SCROLL_SPEED_FACTOR = 5;
 
@@ -243,11 +246,10 @@ public class RelativeTouchContext implements TouchContext {
             conn.sendMouseButtonDown(buttonIndex);
             pendingTapButton = buttonIndex;
 
-            // Release the mouse button in 100ms to allow for apps that use polling
-            // to detect mouse button presses.
+            // Briefly hold the button for apps that poll its state.
             Runnable buttonUpRunnable = buttonUpRunnables[buttonIndex - 1];
             handler.removeCallbacks(buttonUpRunnable);
-            handler.postDelayed(buttonUpRunnable, 100);
+            handler.postDelayed(buttonUpRunnable, TAP_RELEASE_DELAY);
         }
         else if (actionIndex == 0 && prefConfig.absoluteMouseMode && confirmedMove &&
                 maxPointerCountInGesture == 1 && !confirmedScroll && pendingTapButton == 0 &&

@@ -294,9 +294,13 @@ QString resolveAdb(const QString& configured, const QProcessEnvironment& environ
 QStringList scrcpyArguments(const Device& device)
 {
     // H.264 hardware encoding is widely available; AV1 is software-only on
-    // some current phones. No display queue or automatic power-state changes.
+    // some current phones. Leave max-fps unset: scrcpy 3.3.4 captures display
+    // updates at their native, variable rate (including 120 Hz) without a stale
+    // cap when adaptive refresh changes. Keep Android's default encoder and
+    // scrcpy's downsize-on-error fallback; vendor codec keys are not portable.
+    // No display queue or automatic power-state changes.
     return {"--serial=" + device.serial, "--window-title=Porta — " + device.model,
-            "--video-codec=h264", "--max-size=1280", "--video-bit-rate=8M", "--max-fps=60",
+            "--video-codec=h264", "--max-size=1280", "--video-bit-rate=8M",
             "--video-buffer=0", "--no-audio", "--keyboard=sdk", "--mouse=sdk",
             "--no-mipmaps", "--no-power-on", "--no-clipboard-autosync",
             "--shortcut-mod=lalt,lsuper", "--print-fps"};

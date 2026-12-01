@@ -105,6 +105,41 @@ public class RelativeTouchContextTest {
         verify(handlers.constructed().get(0), never()).postDelayed(any(), eq(16L));
     }
 
+    @Test public void tapReleasesAfterOnePollingIntervalInBothModes() {
+        for (boolean desktop : new boolean[] {true, false}) {
+            RelativeTouchContext touch = context(1920, 1080, desktop);
+            touch.touchUpEvent(400, 400, 1050);
+            ArgumentCaptor<Runnable> release = ArgumentCaptor.forClass(Runnable.class);
+            Handler handler = handlers.constructed().get(handlers.constructed().size() - 1);
+            verify(handler).postDelayed(release.capture(), eq(20L));
+            verify(connection, never()).sendMouseButtonUp(anyByte());
+            release.getValue().run();
+            org.mockito.InOrder order = inOrder(connection);
+            order.verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
+            order.verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
+            verifyNoMoreInteractions(connection);
+            reset(connection);
+        }
+    }
+
+    @Test public void rapidDoubleTapFinishesFirstClickBeforeSecondDown() {
+        RelativeTouchContext touch = context(1920, 1080, true);
+        touch.touchUpEvent(400, 400, 1005);
+        touch.setPointerCount(0);
+        touch.setPointerCount(1);
+        touch.touchDownEvent(400, 400, 1010, true);
+        touch.touchUpEvent(400, 400, 1015);
+        ArgumentCaptor<Runnable> release = ArgumentCaptor.forClass(Runnable.class);
+        verify(handlers.constructed().get(0), times(2)).postDelayed(release.capture(), eq(20L));
+        release.getValue().run();
+        org.mockito.InOrder order = inOrder(connection);
+        order.verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
+        order.verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
+        order.verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
+        order.verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
+        verifyNoMoreInteractions(connection);
+    }
+
     private void flick(RelativeTouchContext context) {
         context.touchMoveEvent(450, 400, 1020);
         context.touchMoveEvent(500, 400, 1040);
@@ -230,7 +265,7 @@ public class RelativeTouchContextTest {
         verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_RIGHT);
         verify(connection, never()).sendMouseButtonUp(MouseButtonPacket.BUTTON_RIGHT);
         ArgumentCaptor<Runnable> release = ArgumentCaptor.forClass(Runnable.class);
-        verify(handlers.constructed().get(1)).postDelayed(release.capture(), eq(100L));
+        verify(handlers.constructed().get(1)).postDelayed(release.capture(), eq(20L));
         clearInvocations(handlers.constructed().get(1));
 
         primary.setPointerCount(1);

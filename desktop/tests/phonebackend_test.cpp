@@ -467,7 +467,16 @@ int main(int argc, char** argv)
     const auto arguments = PhoneBackend::scrcpyArguments(hostile);
     assert(arguments.contains("--serial=" + hostile.serial));
     assert(arguments.contains("--window-title=Porta — " + hostile.model));
-    for (const auto& option : {"--video-codec=h264", "--max-size=1280", "--video-bit-rate=8M", "--max-fps=60", "--video-buffer=0", "--no-audio", "--no-mipmaps", "--no-power-on", "--keyboard=sdk", "--mouse=sdk"}) assert(arguments.contains(option));
+    for (const auto& option : {"--video-codec=h264", "--max-size=1280", "--video-bit-rate=8M", "--video-buffer=0", "--no-audio", "--no-mipmaps", "--no-power-on", "--keyboard=sdk", "--mouse=sdk"}) assert(arguments.contains(option));
+    // No encoder FPS cap: let Android's display updates follow 60/90/120 Hz
+    // and adaptive refresh. Do not force unverified vendor encoders/options or
+    // disable scrcpy's built-in resolution fallback on encoding failure.
+    for (const auto& argument : arguments) {
+        assert(!argument.startsWith("--max-fps="));
+        assert(!argument.startsWith("--video-encoder="));
+        assert(!argument.startsWith("--video-codec-options="));
+        assert(argument != "--no-downsize-on-error");
+    }
     assert(!arguments.contains("--kill-adb-on-close") && !arguments.contains("--turn-screen-off") && !arguments.contains("--stay-awake"));
     assert(PhoneBackend::commandLine("/fake/scrcpy", arguments, "/fake/sdk/adb").contains("Phone'\\''s name $(id)"));
 
