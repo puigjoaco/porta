@@ -85,6 +85,14 @@ void SdlInputHandler::setCaptureActive(bool active)
 void SdlInputHandler::reconcileCapture(const char* reason, bool resetBackend)
 {
     if (!m_Window) return;
+    if (m_CaptureRecovery.backendResetPending && m_CaptureRecovery.intended && captureWindowFocused() &&
+            Sint32(SDL_GetTicks() - m_CaptureRecovery.backendResetAt) < 0) {
+        // A stall release is in progress: keep the surface unconstrained until
+        // the scheduled re-apply so the compositor observes the release.
+        logCaptureState(reason);
+        return;
+    }
+    m_CaptureRecovery.backendResetPending = false;
     m_LastSdlResult = 0;
     m_LastSdlError.clear();
     const bool active = m_CaptureRecovery.intended && captureWindowFocused();
@@ -150,9 +158,22 @@ void SdlInputHandler::notifyWindowEvent(const SDL_WindowEvent& event)
     }
 }
 
-void SdlInputHandler::notifyLocalInput(Uint32 timestamp)
+void SdlInputHandler::notifyTouchpadMotion(Uint32 timestamp, Uint32 contactStart)
 {
-    m_CaptureRecovery.activity(timestamp);
+    m_CaptureRecovery.activity(timestamp, contactStart);
+}
+
+void SdlInputHandler::notifyKeyboardInput(const SDL_KeyboardEvent& event)
+{
+    // Match libinput's typewriter set, excluding modifiers, Tab, Caps Lock,
+    // Escape and function/media keys. Key contents are never logged.
+    const auto code = event.keysym.scancode;
+    if (code < SDL_SCANCODE_A || code > SDL_SCANCODE_SLASH ||
+            code == SDL_SCANCODE_ESCAPE || code == SDL_SCANCODE_TAB) return;
+    const bool pressed = event.type == SDL_KEYDOWN;
+    const bool shortcut = event.keysym.mod & (KMOD_CTRL | KMOD_ALT | KMOD_GUI);
+    if (!pressed || !shortcut) m_TypingKeys.set(code, pressed);
+    m_CaptureRecovery.keyboard(SDL_GetTicks(), unsigned(m_TypingKeys.count()), pressed && !shortcut);
 }
 
 void SdlInputHandler::recordMouseSendResult(const char* operation, int result, bool motion, bool absolute)
@@ -169,7 +190,7 @@ void SdlInputHandler::recordMouseSendResult(const char* operation, int result, b
             if (absolute) ++m_MouseDiagnostics.absolute;
             else ++m_MouseDiagnostics.relative;
         }
-        if (!m_SynchronizingMouse) m_CaptureRecovery.lastMouseSent = now;
+        if (motion && !m_SynchronizingMouse) m_CaptureRecovery.lastMouseSent = now;
     }
 }
 
@@ -182,28 +203,56 @@ void SdlInputHandler::pollInputHealth()
     if (m_CaptureRecovery.retryDue(now, focused)) {
         reconcileCapture("sdl-retry", true);
     }
+    if (m_CaptureRecovery.backendResetPending &&
+            Sint32(now - m_CaptureRecovery.backendResetAt) >= 0) {
+        reconcileCapture("stall-recovery");
+    }
     if (m_CaptureRecovery.recoverStall(now, focused)) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "Porta input stall localActivityAgeMs=%u mouseSentAgeMs=%u",
-                    now - m_CaptureRecovery.lastActivity, now - m_CaptureRecovery.lastMouseSent);
-        reconcileCapture("stall-recovery", true);
+                    "Porta input stall source=raw-touchpad-no-sdl rawMotionAgeMs=%u "
+                    "sdlMotionAgeMs=%u mouseSentAgeMs=%u dwt=not-observed recovery=release",
+                    now - m_CaptureRecovery.lastActivity, now - m_CaptureRecovery.lastMouseReceived,
+                    now - m_CaptureRecovery.lastMouseSent);
+        // Let the compositor actually observe an unconstrained surface before
+        // restoring capture on a later event-loop turn. Immediate clear/set in
+        // one dispatch does not provide that opportunity on Wayland.
+        raiseAllMouseButtons();
+        applyCaptureState(false);
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+        recordSdlResult("stall-constraint-release", SDL_SetWindowMouseRect(m_Window, nullptr));
+#endif
+#if SDL_VERSION_ATLEAST(2, 0, 15)
+        SDL_SetWindowMouseGrab(m_Window, SDL_FALSE);
+#else
+        SDL_SetWindowGrab(m_Window, SDL_FALSE);
+#endif
+        m_ConstraintRectEnabled = false;
+        m_CaptureRecovery.backendResetPending = true;
+        m_CaptureRecovery.backendResetAt = now + 100;
+        logCaptureState("stall-release");
     }
 
     if (now - m_LastInputSummary < 5000) return;
     m_LastInputSummary = now;
     if (m_MouseDiagnostics.failures || m_MouseDiagnostics.uncaptured || m_MouseDiagnostics.synthetic ||
             m_MouseDiagnostics.outside || m_MouseDiagnostics.invalidSize ||
-            m_CaptureRecovery.retryPending || m_CaptureRecovery.stalled(now, focused) ||
+            m_CaptureRecovery.retryPending || m_CaptureRecovery.missingPointer(now, focused) ||
             (m_CaptureRecovery.intended && focused && !isCaptureActive())) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "Porta input aggregate received=%llu sentAbs=%llu sentRel=%llu "
                     "dropUncaptured=%llu dropSynthetic=%llu dropOutside=%llu dropInvalidSize=%llu "
-                    "sendFailures=%llu intended=%d actual=%d retry=%d",
+                    "sendFailures=%llu intended=%d actual=%d retry=%d rawMotionSeen=%d rawMotionAgeMs=%u "
+                    "sdlMotionAgeMs=%u typingKeysHeld=%u typingAgeMs=%u dwt=%s recovery=%s",
                     (unsigned long long)m_MouseDiagnostics.received, (unsigned long long)m_MouseDiagnostics.absolute,
                     (unsigned long long)m_MouseDiagnostics.relative, (unsigned long long)m_MouseDiagnostics.uncaptured,
                     (unsigned long long)m_MouseDiagnostics.synthetic, (unsigned long long)m_MouseDiagnostics.outside,
                     (unsigned long long)m_MouseDiagnostics.invalidSize, (unsigned long long)m_MouseDiagnostics.failures,
-                    m_CaptureRecovery.intended, isCaptureActive(), m_CaptureRecovery.retryPending);
+                    m_CaptureRecovery.intended, isCaptureActive(), m_CaptureRecovery.retryPending,
+                    m_CaptureRecovery.activitySeen, now - m_CaptureRecovery.lastActivity,
+                    now - m_CaptureRecovery.lastMouseReceived, m_CaptureRecovery.typingKeysHeld,
+                    m_CaptureRecovery.typingSeen ? now - m_CaptureRecovery.lastTyping : 0,
+                    m_CaptureRecovery.typingSuppressed(now) ? "possible" : "not-observed",
+                    m_CaptureRecovery.stallRecovered ? "awaiting-sdl-motion" : "none");
     }
     m_MouseDiagnostics = {};
 }

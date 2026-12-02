@@ -271,7 +271,7 @@ linux {
         PKGCONFIG += libpulse
         DEFINES += HAVE_PULSE_MICROPHONE
     }
-    HEADERS += streaming/input/desktopgestures.h streaming/input/swiperecognizer.h
+    HEADERS += streaming/input/desktopgestures.h streaming/input/swiperecognizer.h streaming/input/touchpadmotion.h
     ffmpeg {
         SOURCES += streaming/video/camera.cpp streaming/video/cameraencoder.cpp
         HEADERS += streaming/video/camera.h streaming/video/cameraencoder.h streaming/video/camerapacketizer.h \

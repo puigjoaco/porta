@@ -19,13 +19,13 @@ public:
     // True once a readable touchpad and KWin scripting were found.
     bool available() const { return m_Available; }
 
-    // Activity only, never coordinates or key contents. SDL consumes this on
-    // its own thread even if Wayland has stopped delivering pointer events.
-    uint32_t lastInputTime() const { return m_LastInputTime.load(std::memory_order_relaxed); }
+    // One coherent snapshot: high word = raw motion time, low word = contact
+    // start. No coordinates or key contents leave the evdev reader.
+    uint64_t pointerActivity() const { return m_PointerActivity.load(std::memory_order_relaxed); }
 
 private:
     void run() override;
 
     std::atomic<bool> m_Available { false };
-    std::atomic<uint32_t> m_LastInputTime { 0 };
+    std::atomic<uint64_t> m_PointerActivity { 0 };
 };

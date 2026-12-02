@@ -258,7 +258,7 @@ int main(int argc, char** argv)
         assert(!input.isCaptureIntended() && input.m_AbsoluteMouseMode);
         key.keysym.sym = SDLK_z; key.keysym.scancode = SDL_SCANCODE_Z;
         ticks += 6000;
-        input.notifyLocalInput(ticks);
+        input.notifyTouchpadMotion(ticks, 100);
         input.pollInputHealth();
         assert(!input.isCaptureIntended() && logs("reason=stall-recovery") == 0);
         input.handleKeyEvent(&key);
@@ -279,22 +279,66 @@ int main(int argc, char** argv)
         input.pollInputHealth();
         assert(!input.m_CaptureRecovery.retryPending && input.m_ConstraintRectEnabled);
 
-        // Local activity without successful physical mouse delivery triggers
-        // recovery once, including when synthetic synchronization succeeds.
-        input.m_CaptureRecovery.lastMouseSent = ticks;
-        ticks += 5100;
-        input.notifyLocalInput(ticks);
+        // Keyboard-only activity never triggers pointer recovery. Repeats
+        // keep one held key, shortcut modifiers do not start DWT diagnostics.
+        messages.clear();
+        SDL_KeyboardEvent typing = {};
+        typing.type = SDL_KEYDOWN; typing.keysym.scancode = SDL_SCANCODE_A;
+        for (int second = 0; second < 10; ++second) {
+            ticks += 1000;
+            typing.repeat = second != 0;
+            input.notifyKeyboardInput(typing);
+            input.pollInputHealth();
+        }
+        assert(input.m_CaptureRecovery.typingKeysHeld == 1 && logs("stall-release") == 0);
+        typing.type = SDL_KEYUP;
+        input.notifyKeyboardInput(typing);
+        assert(input.m_CaptureRecovery.typingKeysHeld == 0);
+        ticks += 2000;
+        typing.type = SDL_KEYDOWN; typing.keysym.mod = KMOD_CTRL;
+        const auto lastTyping = input.m_CaptureRecovery.lastTyping;
+        input.notifyKeyboardInput(typing);
+        assert(input.m_CaptureRecovery.lastTyping == lastTyping && input.m_CaptureRecovery.typingKeysHeld == 0);
+        typing.keysym.mod = KMOD_NONE;
+        // A contact initiated while typing is logged as possible upstream DWT,
+        // without cycling the pointer constraints.
+        input.notifyKeyboardInput(typing);
+        const Uint32 typingContact = ticks;
+        for (int second = 0; second <= 10; ++second) {
+            ticks += 1000;
+            input.notifyTouchpadMotion(ticks, typingContact);
+            input.pollInputHealth();
+        }
+        assert(logs("dwt=possible") > 0 && logs("stall-release") == 0);
+        typing.type = SDL_KEYUP;
+        input.notifyKeyboardInput(typing);
+        ticks += 2100;
+        messages.clear();
+
+        // Require sustained raw single-finger motion with no SDL motion.
+        // Recovery releases the constraint for a compositor turn, then restores
+        // it. Synthetic synchronization cannot confirm that input resumed.
+        for (int second = 0; second <= 5; ++second) {
+            ticks += 1000;
+            input.notifyTouchpadMotion(ticks, 100);
+            input.pollInputHealth();
+        }
+        assert(logs("reason=stall-release") == 1);
+        assert(!input.m_ConstraintRectEnabled && input.m_CaptureRecovery.backendResetPending);
+        // ENTER/resize during the release window must not re-apply early.
+        input.reconcileCapture("pointer-enter");
+        assert(!input.m_ConstraintRectEnabled && input.m_CaptureRecovery.backendResetPending);
+        ticks += 100;
         input.pollInputHealth();
         const size_t recoveries = logs("reason=stall-recovery");
-        assert(recoveries == 1);
-        ticks += 1000;
-        input.notifyLocalInput(ticks);
-        input.pollInputHealth();
+        assert(recoveries == 1 && input.m_ConstraintRectEnabled);
+        for (int second = 0; second < 20; ++second) {
+            ticks += 1000;
+            input.notifyTouchpadMotion(ticks, 100);
+            input.pollInputHealth();
+        }
         assert(logs("reason=stall-recovery") == recoveries);
-        ticks += 15000;
-        input.notifyLocalInput(ticks);
-        input.pollInputHealth();
-        assert(logs("reason=stall-recovery") == recoveries + 1);
+        assert(logs("recovery=awaiting-sdl-motion") > 0);
 
         // Both absolute and relative sends count failures without claiming a
         // successful delivery. The very first failure is logged immediately.
@@ -362,7 +406,7 @@ int main(int argc, char** argv)
         input.m_MouseDiagnostics = {};
         messages.clear();
         ticks += 6000;
-        input.notifyLocalInput(ticks);
+        input.notifyTouchpadMotion(ticks, 100);
         input.pollInputHealth();
         assert(logs("aggregate") == 0 && logs("stall") == 0);
     }
