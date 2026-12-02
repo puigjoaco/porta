@@ -287,6 +287,8 @@ void SdlInputHandler::setWindow(SDL_Window *window)
 
 void SdlInputHandler::notifyFocusLost()
 {
+    m_TypingKeys.reset();
+    m_CaptureRecovery.keyboard(SDL_GetTicks(), 0, false);
     // Losing focus suspends capture, but never changes the user's intent.
     reconcileCapture("focus-lost");
     raiseAllKeys();

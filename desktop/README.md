@@ -33,6 +33,25 @@ g++ -std=c++17 tests/desktopgestures_test.cpp -o /tmp/porta-gesture-test
 /tmp/porta-gesture-test
 ```
 
+Input capture regression checks use no stream or shared input seat:
+
+```sh
+g++ -std=c++17 -UNDEBUG tests/input_health_test.cpp -o /tmp/porta-input-health
+/tmp/porta-input-health
+python3 tests/run_input_capture_test.py /absolute/path/to/build/app
+~/.local/bin/heavy python3 tests/run_input_capture_wayland_test.py /absolute/path/to/build/app
+```
+
+The last check creates a private virtual KWin and injects only into its socket.
+It verifies that a stale single-pixel SDL constraint is released and restored,
+and that real SDL motion confirms recovery. It does not exercise hardware or
+libinput's disable-while-typing. The watchdog requires sustained raw single-finger
+motion without SDL motion; keyboard input, pressure and multi-finger gestures do
+not count. Diagnostics distinguish raw motion, SDL motion, forwarding failures,
+and possible typing suppression. `dwt=possible` is an inference from contact and
+keyboard timing, not a measurement of the compositor's libinput state. A capture
+setter returning success does not confirm restored motion.
+
 The PipeWire camera test captures only a synthetic `videotestsrc` in a private
 PipeWire/WirePlumber session with hardware monitors disabled:
 

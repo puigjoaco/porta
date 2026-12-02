@@ -30,7 +30,6 @@ void SdlInputHandler::notifyMouseLeave()
 void SdlInputHandler::handleMouseButtonEvent(SDL_MouseButtonEvent* event)
 {
     ++m_MouseDiagnostics.received;
-    notifyLocalInput(SDL_GetTicks());
     int button;
 
     if (event->which == SDL_TOUCH_MOUSEID) {
@@ -119,7 +118,12 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
 {
     if (!m_SynchronizingMouse) {
         ++m_MouseDiagnostics.received;
-        notifyLocalInput(SDL_GetTicks());
+        if (event->which != SDL_TOUCH_MOUSEID) {
+            if (m_CaptureRecovery.stallRecovered)
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Porta input recovery observed sdlMotion=1 elapsedMs=%u",
+                            SDL_GetTicks() - m_CaptureRecovery.lastStallRecovery);
+            m_CaptureRecovery.mouseReceived(SDL_GetTicks());
+        }
     }
     if (!isCaptureActive()) {
         // Not capturing
@@ -227,7 +231,6 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
 void SdlInputHandler::handleMouseWheelEvent(SDL_MouseWheelEvent* event)
 {
     ++m_MouseDiagnostics.received;
-    notifyLocalInput(SDL_GetTicks());
     if (!isCaptureActive()) {
         // Not capturing
         ++m_MouseDiagnostics.uncaptured;

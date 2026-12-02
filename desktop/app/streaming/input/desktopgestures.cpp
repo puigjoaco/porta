@@ -1,5 +1,6 @@
 #include "desktopgestures.h"
 #include "swiperecognizer.h"
+#include "touchpadmotion.h"
 
 #include <QCoreApplication>
 #include <QDBusConnection>
@@ -67,7 +68,7 @@ void DesktopGestures::run()
         return;
     }
 
-    struct Device { pollfd poll; ThreeFingerSwipe swipe; bool dropped = false; };
+    struct Device { pollfd poll; ThreeFingerSwipe swipe; bool dropped = false; TouchpadMotion motion; uint32_t contactStart = 0; };
     std::vector<Device> devices;
     for (const QString& name : QDir("/dev/input").entryList({"event*"}, QDir::System | QDir::Files)) {
         const int fd = open(("/dev/input/" + name).toLocal8Bit().constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
@@ -79,7 +80,7 @@ void DesktopGestures::run()
             ioctl(fd, EVIOCGABS(ABS_X), &x) >= 0 && ioctl(fd, EVIOCGABS(ABS_Y), &y) >= 0 &&
             x.maximum > x.minimum && y.maximum > y.minimum) {
             // Read without EVIOCGRAB: the compositor keeps receiving all input.
-            devices.push_back({{fd, POLLIN, 0}, ThreeFingerSwipe(x.maximum - x.minimum, y.maximum - y.minimum), false});
+            devices.push_back({{fd, POLLIN, 0}, ThreeFingerSwipe(x.maximum - x.minimum, y.maximum - y.minimum), false, {}, 0});
         } else {
             close(fd);
         }
@@ -106,8 +107,11 @@ void DesktopGestures::run()
             if (!(descriptors[i].revents & POLLIN)) continue;
             input_event event;
             while (!isInterruptionRequested() && read(descriptors[i].fd, &event, sizeof(event)) == sizeof(event)) {
-                if (event.type == EV_ABS || event.type == EV_REL || event.type == EV_KEY) {
-                    m_LastInputTime.store(SDL_GetTicks(), std::memory_order_relaxed);
+                if (event.type == EV_KEY && event.code == BTN_TOUCH && event.value)
+                    device.contactStart = SDL_GetTicks();
+                if (device.motion.event(event.type, event.code, event.value)) {
+                    m_PointerActivity.store((uint64_t(SDL_GetTicks()) << 32) | device.contactStart,
+                                            std::memory_order_relaxed);
                 }
                 if (event.type == EV_SYN && event.code == SYN_DROPPED) {
                     device.swipe.reset();

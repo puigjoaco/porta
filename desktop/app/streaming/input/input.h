@@ -5,6 +5,7 @@
 
 #include "SDL_compat.h"
 #include "capturerecovery.h"
+#include <bitset>
 
 struct GamepadState {
     SDL_GameController* controller;
@@ -145,7 +146,8 @@ public:
 
     void pollInputHealth();
 
-    void notifyLocalInput(Uint32 timestamp);
+    void notifyTouchpadMotion(Uint32 timestamp, Uint32 contactStart);
+    void notifyKeyboardInput(const SDL_KeyboardEvent& event);
 
     bool isCaptureIntended() const { return m_CaptureRecovery.intended; }
 
@@ -171,6 +173,8 @@ public:
     QString getUnmappedGamepads();
 
 private:
+    std::bitset<SDL_NUM_SCANCODES> m_TypingKeys;
+
     enum KeyCombo {
         KeyComboQuit,
         KeyComboUngrabInput,

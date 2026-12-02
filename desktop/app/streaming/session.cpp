@@ -2426,14 +2426,14 @@ void Session::exec()
     LatencyProbe::Run latencyProbeRun;
 #endif
 #ifdef Q_OS_LINUX
-    Uint32 lastGestureActivity = 0;
+    uint64_t lastGestureActivity = 0;
 #endif
     for (;;) {
 #ifdef Q_OS_LINUX
-        const Uint32 gestureActivity = m_DesktopGestures->lastInputTime();
+        const uint64_t gestureActivity = m_DesktopGestures->pointerActivity();
         if (gestureActivity != lastGestureActivity) {
             lastGestureActivity = gestureActivity;
-            m_InputHandler->notifyLocalInput(gestureActivity);
+            m_InputHandler->notifyTouchpadMotion(Uint32(gestureActivity >> 32), Uint32(gestureActivity));
         }
 #endif
         m_InputHandler->pollInputHealth();
@@ -2468,10 +2468,8 @@ void Session::exec()
             continue;
         }
 #endif
-        if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP ||
-                event.type == SDL_FINGERDOWN || event.type == SDL_FINGERMOTION || event.type == SDL_FINGERUP) {
-            m_InputHandler->notifyLocalInput(SDL_GetTicks());
-        }
+        if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP)
+            m_InputHandler->notifyKeyboardInput(event.key);
 
         // Porta: the hint gives way once the user starts working (input still
         // reaches the host). Allow a moment so it can be read first.
