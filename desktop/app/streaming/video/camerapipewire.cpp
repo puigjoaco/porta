@@ -59,16 +59,17 @@ struct Capture
     QString defaultName, device;
     std::function<void(int, int)> active;
     bool reportedActive = false;
+    bool reportErrors;
     spa_video_info_raw format{};
-    bool failed = false, forceKey = true, connected = false;
+    bool failed = false, retryable = true, forceKey = true, connected = false;
     int done = -1;
     uint32_t selected = PW_ID_ANY;
     uint64_t lastSent = 0, lastFrame = 0;
     CameraFrameClock frameClock;
 
     Capture(CameraEncoder& encoder, const std::atomic<bool>& stopping, const CameraPacketizer::Sender& send,
-            const QString& device, const std::function<void(int, int)>& active) :
-        encoder(encoder), stopping(stopping), send(send), device(device), active(active) {}
+            const QString& device, const std::function<void(int, int)>& active, bool reportErrors) :
+        encoder(encoder), stopping(stopping), send(send), device(device), active(active), reportErrors(reportErrors) {}
 
     ~Capture()
     {
@@ -86,7 +87,7 @@ struct Capture
 
     CameraPipeWireResult fail(const char* reason)
     {
-        if (!failed && !stopping.load()) {
+        if (!failed && !stopping.load() && reportErrors) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Camera unavailable: %s; continuing stream", reason);
         }
         failed = true;
@@ -98,9 +99,14 @@ struct Capture
         if (id == PW_ID_CORE) static_cast<Capture*>(data)->done = seq;
     }
 
-    static void coreError(void* data, uint32_t, int, int, const char*)
+    static void coreError(void* data, uint32_t id, int, int result, const char* message)
     {
-        static_cast<Capture*>(data)->fail("PipeWire connection failed or access was revoked");
+        auto& self = *static_cast<Capture*>(data);
+        if (self.reportErrors) SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Camera PipeWire error (object %u, code %d): %s", id, result, message ? message : "unknown");
+        // Explicit permission errors are terminal. A lost socket/server may
+        // recover, but reopening must obtain fresh portal authorization.
+        self.retryable = result != -EACCES && result != -EPERM;
+        self.fail("PipeWire connection failed or access was revoked");
     }
 
     static int property(void* data, uint32_t subject, const char* key, const char*, const char* value)
@@ -161,16 +167,20 @@ struct Capture
         int seq = pw_core_sync(core, PW_ID_CORE, 0);
         uint64_t deadline = clockUs() + 1500000;
         while (!failed && !stopping.load() && done != seq && clockUs() < deadline) {
-            if (pw_loop_iterate(pw_main_loop_get_loop(loop), 50) < 0) fail("PipeWire event processing failed");
+            int result = pw_loop_iterate(pw_main_loop_get_loop(loop), 50);
+            if (result < 0 && result != -EINTR) fail("PipeWire event processing failed");
         }
         if (!failed && !stopping.load() && done != seq) fail("PipeWire enumeration timed out");
         return !failed && !stopping.load() && done == seq;
     }
 
-    static void stateChanged(void* data, pw_stream_state, pw_stream_state state, const char*)
+    static void stateChanged(void* data, pw_stream_state, pw_stream_state state, const char* error)
     {
         auto& self = *static_cast<Capture*>(data);
-        if (state == PW_STREAM_STATE_ERROR) self.fail("PipeWire format negotiation or capture failed");
+        if (state == PW_STREAM_STATE_ERROR) {
+            if (self.reportErrors) SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Camera PipeWire stream error: %s", error ? error : "unknown");
+            self.fail("PipeWire format negotiation or capture failed");
+        }
         else if (state == PW_STREAM_STATE_UNCONNECTED && self.connected) self.fail("camera stream disconnected");
         if (state == PW_STREAM_STATE_STREAMING) self.connected = true;
     }
@@ -254,7 +264,10 @@ struct Capture
             int result = send(packet, length);
             sendFailed = result != 0;
             return result;
-        })) fail(sendFailed ? "camera transport send failed" : "camera frame conversion or encoding failed");
+        })) {
+            retryable = !sendFailed;
+            fail(sendFailed ? "camera transport send failed" : "camera frame conversion or encoding failed");
+        }
         if (!failed) lastFrame = now;
         if (!failed && !reportedActive) {
             reportedActive = true;
@@ -275,8 +288,9 @@ struct Capture
         context = pw_context_new(pw_main_loop_get_loop(loop), nullptr, 0);
         if (!context) return fail("PipeWire context initialization failed");
         CameraPortal portal;
-        int fd = portal.open(stopping);
-        if (fd < 0) return stopping.load() ? CameraPipeWireResult::Stopped : CameraPipeWireResult::Failed;
+        int fd = portal.open(stopping, reportErrors);
+        if (fd < 0) return stopping.load() ? CameraPipeWireResult::Stopped :
+            portal.retryable() ? CameraPipeWireResult::Retryable : CameraPipeWireResult::Failed;
         // PipeWire takes ownership, including on connection failure.
         core = pw_context_connect_fd(context, fd, nullptr, 0);
         if (!core) return fail("portal PipeWire connection failed");
@@ -298,7 +312,8 @@ struct Capture
         int best = cameraSelectNode(nodes, defaultName, device);
         uint64_t deadline = clockUs() + 5000000;
         while (best < 0 && !failed && !stopping.load() && clockUs() < deadline) {
-            if (pw_loop_iterate(pw_main_loop_get_loop(loop), 50) < 0) fail("PipeWire event processing failed");
+            int result = pw_loop_iterate(pw_main_loop_get_loop(loop), 50);
+            if (result < 0 && result != -EINTR) fail("PipeWire event processing failed");
             best = cameraSelectNode(nodes, defaultName, device);
         }
         if (stopping.load()) return CameraPipeWireResult::Stopped;
@@ -338,8 +353,10 @@ struct Capture
         lastFrame = clockUs();
         // No RT_PROCESS flag: callbacks and the encoder run on this camera worker.
         while (!failed && !stopping.load()) {
-            if (pw_loop_iterate(pw_main_loop_get_loop(loop), 50) < 0) fail("PipeWire event processing failed");
-            else if (clockUs() - lastFrame > 5000000) fail("timed out waiting for usable camera frames");
+            int result = pw_loop_iterate(pw_main_loop_get_loop(loop), 50);
+            if (result < 0 && result != -EINTR) fail("PipeWire event processing failed");
+            else if (clockUs() - lastFrame > (reportedActive ? 5000000u : 15000000u))
+                fail("timed out waiting for usable camera frames");
         }
         return stopping.load() ? CameraPipeWireResult::Stopped : CameraPipeWireResult::Failed;
     }
@@ -348,8 +365,10 @@ struct Capture
 
 CameraPipeWireResult cameraCapturePipeWire(CameraEncoder& encoder, const std::atomic<bool>& stopping,
                                           const CameraPacketizer::Sender& send, const QString& device,
-                                          const std::function<void(int, int)>& active)
+                                          const std::function<void(int, int)>& active, bool reportErrors)
 {
-    Capture capture{encoder, stopping, send, device, active};
-    return capture.run();
+    Capture capture{encoder, stopping, send, device, active, reportErrors};
+    const auto result = capture.run();
+    return result == CameraPipeWireResult::Failed && capture.failed && capture.retryable ?
+        CameraPipeWireResult::Retryable : result;
 }

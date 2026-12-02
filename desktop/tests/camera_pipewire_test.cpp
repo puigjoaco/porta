@@ -13,6 +13,11 @@ extern "C" {
 #include <iostream>
 #include <thread>
 #include <chrono>
+#include <pthread.h>
+#include <signal.h>
+
+static volatile sig_atomic_t interrupts = 0;
+static void interruptLoop(int) { ++interrupts; }
 
 static uint64_t readLe(const unsigned char* bytes, int count)
 {
@@ -56,7 +61,7 @@ int main(int argc, char** argv)
         std::cout << "Private PipeWire: absent video source reports unavailable (no fallback)\n";
         return 0;
     }
-    if (app.arguments().contains("--deny") || app.arguments().contains("--cancel-portal") || app.arguments().contains("--device-missing")) {
+    if (app.arguments().contains("--deny") || app.arguments().contains("--remote-error") || app.arguments().contains("--portal-failed") || app.arguments().contains("--cancel-portal") || app.arguments().contains("--device-missing")) {
         bool cancel = app.arguments().contains("--cancel-portal");
         std::thread cancellation([&] {
             if (cancel) { std::this_thread::sleep_for(std::chrono::milliseconds(150)); stopping = true; }
@@ -65,9 +70,49 @@ int main(int argc, char** argv)
         auto result = cameraCapturePipeWire(encoder, stopping, [](const unsigned char*, int) { assert(false); return -1; },
             app.arguments().contains("--device-missing") ? "description:Unplugged camera" : QString());
         cancellation.join();
-        assert(result == (cancel ? CameraPipeWireResult::Stopped : app.arguments().contains("--device-missing") ? CameraPipeWireResult::NoCamera : CameraPipeWireResult::Failed));
+        assert(result == (cancel ? CameraPipeWireResult::Stopped : app.arguments().contains("--device-missing") ? CameraPipeWireResult::NoCamera : (app.arguments().contains("--remote-error") || app.arguments().contains("--portal-failed")) ? CameraPipeWireResult::Retryable : CameraPipeWireResult::Failed));
         assert(std::chrono::steady_clock::now() - start < std::chrono::seconds(8));
         std::cout << "Private portal: " << app.arguments().last().toStdString() << " sends no frames; cancellation bounded, no fallback\n";
+        return 0;
+    }
+    if (app.arguments().contains("--recover-device") || app.arguments().contains("--recover-remote") || app.arguments().contains("--worker-fail-send")) {
+        const bool sendFailure = app.arguments().contains("--worker-fail-send");
+        const unsigned targetActive = app.arguments().contains("--recover-remote") ? 2 : 1;
+        std::atomic<unsigned> active{0}, frames{0};
+        CameraCapture capture([&](const unsigned char* packet, int) {
+            if (packet[1] & CAMERA_FLAG_STOP) return 0;
+            if (sendFailure) return -1;
+            if (readLe(packet+12, 2)+1 == readLe(packet+14, 2)) ++frames;
+            return 0;
+        });
+        capture.stateChanged = [&](bool on) {
+            if (on) {
+                ++active;
+                std::cout << "Recovery active " << active.load() << std::endl;
+            } else assert(sendFailure);
+        };
+        capture.begin("description:Samsung Intel Camera");
+        if (sendFailure) {
+            assert(capture.wait(3000));
+            assert(active == 0);
+        } else {
+            for (int i = 0; i < 750 && active < targetActive; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            assert(active == targetActive && frames > 0);
+            capture.requestStop();
+            assert(capture.wait(1000));
+        }
+        std::cout << "Private camera worker: " << (sendFailure ? "transport failure terminal" : "automatic capture recovery") << std::endl;
+        return 0;
+    }
+    if (app.arguments().contains("--retry-stop")) {
+        CameraCapture capture([](const unsigned char*, int) { return 0; });
+        capture.begin({});
+        std::this_thread::sleep_for(std::chrono::milliseconds(5200));
+        auto start = std::chrono::steady_clock::now();
+        capture.requestStop();
+        assert(capture.wait(500));
+        assert(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(500));
+        std::cout << "Private camera worker: stop cancels device recovery wait immediately" << std::endl;
         return 0;
     }
     if (app.arguments().contains("--capture-retry")) {
@@ -90,9 +135,20 @@ int main(int argc, char** argv)
         std::cout << "Private PipeWire: camera worker stop/restart opens a fresh portal attempt and sends frames twice\n";
         return 0;
     }
+    const bool injectInterrupts = app.arguments().contains("--interrupt-loop");
+    const auto captureThread = pthread_self();
+    if (injectInterrupts) {
+        struct sigaction action{};
+        action.sa_handler = interruptLoop;
+        sigemptyset(&action.sa_mask);
+        assert(sigaction(SIGUSR1, &action, nullptr) == 0);
+    }
     std::atomic<bool> finished{false};
     std::thread timeout([&] {
-        for (int i = 0; i < 100 && !finished.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        for (int i = 0; i < 100 && !finished.load(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (injectInterrupts && !finished.load()) pthread_kill(captureThread, SIGUSR1);
+        }
         if (!finished.load()) stopping = true;
     });
     unsigned frames = 0, stops = 0, chunks = 0;
@@ -133,7 +189,11 @@ int main(int argc, char** argv)
     });
     finished = true;
     timeout.join();
-    if (revoke) assert(result == CameraPipeWireResult::Failed && frames > 0);
+    if (injectInterrupts) {
+        assert(interrupts > 0);
+        std::cout << "Private capture tolerates interrupted PipeWire loop (" << interrupts << " signals)" << std::endl;
+    }
+    if (revoke) assert(result == CameraPipeWireResult::Retryable && frames > 0);
     else if (failSend) assert(result == CameraPipeWireResult::Failed && chunks == 1 && frames == 0);
     else {
         assert(result == CameraPipeWireResult::Stopped);

@@ -2,6 +2,7 @@
 #include "cameraencoder.h"
 #include "camerapipewire.h"
 #include <utility>
+#include <algorithm>
 #include <SDL.h>
 
 CameraCapture::CameraCapture(CameraPacketizer::Sender send) : m_Send(std::move(send))
@@ -28,11 +29,25 @@ void CameraCapture::run()
     bool failed = !encoder.isValid();
     if (failed) SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Camera unavailable: encoder initialization failed; continuing stream");
 #ifdef HAVE_PIPEWIRE_CAMERA
-    if (!failed && !m_Stopping.load()) {
-        auto result = cameraCapturePipeWire(encoder, m_Stopping, m_Send, m_Device, [this](int, int) {
+    unsigned attempts = 0;
+    while (!failed && !m_Stopping.load()) {
+        auto result = cameraCapturePipeWire(encoder, m_Stopping, m_Send, m_Device, [this, &attempts](int, int) {
+            attempts = 0;
             if (stateChanged) stateChanged(true);
-        });
-        failed = result != CameraPipeWireResult::Stopped;
+        }, attempts == 0);
+        if (result != CameraPipeWireResult::Retryable && result != CameraPipeWireResult::NoCamera) {
+            failed = result != CameraPipeWireResult::Stopped;
+            break;
+        }
+        // capturePipeWire has destroyed the stream, remote and portal connection.
+        // Give camera producers time to recover before negotiating a new stream.
+        // This wait is cancellable, so off/session teardown never leaves capture
+        // running or waits for a lengthy startup/recovery deadline.
+        const unsigned delayMs = std::min(30000u, 500u << std::min(attempts++, 6u));
+        if (attempts == 1)
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Camera waiting for device recovery");
+        QMutexLocker guard(&m_RetryMutex);
+        if (!m_Stopping.load()) m_RetryWake.wait(&m_RetryMutex, delayMs);
     }
 #else
     // Capture without the portal would bypass the user's permission decision.
@@ -45,7 +60,10 @@ void CameraCapture::run()
         stopFailed = result != 0;
         return result;
     });
-    if (stopFailed) SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Camera unavailable: transport stop send failed; continuing stream");
+    // A terminated control channel cannot carry STOP. Session teardown has
+    // already requested capture stop; that is not a new camera failure.
+    if (stopFailed && !m_Stopping.load())
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Camera unavailable: transport stop send failed; continuing stream");
     m_Sequence = encoder.sequence();
     if (failed && !m_Stopping.load() && stateChanged) stateChanged(false);
 }

@@ -49,7 +49,7 @@ inline int cameraSelectNode(const std::vector<CameraNode>& nodes, const QString&
 }
 
 // Every result is terminal for this attempt. Never bypass portal permissions.
-enum class CameraPipeWireResult { NoCamera, Stopped, Failed };
+enum class CameraPipeWireResult { NoCamera, Stopped, Failed, Retryable };
 CameraPipeWireResult cameraCapturePipeWire(CameraEncoder& encoder, const std::atomic<bool>& stopping,
                                           const CameraPacketizer::Sender& send, const QString& device = {},
-                                          const std::function<void(int, int)>& active = {});
+                                          const std::function<void(int, int)>& active = {}, bool reportErrors = true);

@@ -140,8 +140,18 @@ int Session::arInit(int /* audioConfiguration */,
 
 void Session::arCleanup()
 {
-    if (s_ActiveSession->m_AudioRenderer)
-        s_ActiveSession->m_LatencyStats.audio(s_ActiveSession->m_AudioRenderer->latencySummary());
+    if (s_ActiveSession->m_AudioRenderer) {
+        auto summary = s_ActiveSession->m_AudioRenderer->latencySummary();
+        // Common-c has joined the receiver before cleanup: these counters are
+        // stable here. Distinguish network/FEC loss from intentional renderer
+        // catch-up drops in the saved session evidence.
+        const auto* network = LiGetRTPAudioStats();
+        summary.insert("network_audio_packets", double(network->packetCountAudio));
+        summary.insert("network_audio_fec_recovered", double(network->packetCountFecRecovered));
+        summary.insert("network_audio_fec_failed", double(network->packetCountFecFailed));
+        summary.insert("network_audio_out_of_sequence", double(network->packetCountOOS));
+        s_ActiveSession->m_LatencyStats.audio(summary);
+    }
     delete s_ActiveSession->m_AudioRenderer;
     s_ActiveSession->m_AudioRenderer = nullptr;
 

@@ -14,6 +14,7 @@
 #include <QElapsedTimer>
 #include <QTemporaryFile>
 #include <QRegularExpression>
+#include "lifetimelogger.h"
 
 #ifdef Q_OS_UNIX
 #include <sys/socket.h>
@@ -78,13 +79,7 @@
 // FIXME: Clean this up
 QAtomicInt g_AsyncLoggingEnabled;
 
-static QElapsedTimer s_LoggerTime;
-static QTextStream s_LoggerStream(stderr);
-static QThreadPool s_LoggerThread;
-static QMutex s_SyncLoggerMutex;
 static bool s_SuppressVerboseOutput;
-static QRegularExpression k_RikeyRegex("&rikey=\\w+");
-static QRegularExpression k_RikeyIdRegex("&rikeyid=[\\d-]+");
 #ifdef LOG_TO_FILE
 // Max log file size of 10 MB
 static const uint64_t k_MaxLogSizeBytes = 10 * 1024 * 1024;
@@ -95,29 +90,6 @@ static QFile* s_LoggerFile;
 #ifdef HAVE_DRM_MASTER_HOOKS
 extern "C" bool g_DisableDrmHooks;
 #endif
-
-class LoggerTask : public QRunnable
-{
-public:
-    LoggerTask(const QString& msg) : m_Msg(msg)
-    {
-        setAutoDelete(true);
-    }
-
-    void run() override
-    {
-        // QTextStream is not thread-safe, so we must lock. This will generally
-        // only contend in synchronous logging mode or during a transition
-        // between synchronous and asynchronous. Asynchronous won't contend in
-        // the common case because we only have a single logging thread.
-        QMutexLocker locker(&s_SyncLoggerMutex);
-        s_LoggerStream << m_Msg;
-        s_LoggerStream.flush();
-    }
-
-private:
-    QString m_Msg;
-};
 
 void logToLoggerStream(QString& message)
 {
@@ -133,10 +105,6 @@ void logToLoggerStream(QString& message)
     }
 #endif
 
-    // Strip session encryption keys and IVs from the logs
-    message.replace(k_RikeyRegex, "&rikey=REDACTED");
-    message.replace(k_RikeyIdRegex, "&rikeyid=REDACTED");
-
 #ifdef LOG_TO_FILE
     auto oldLogSize = s_LogBytesWritten.fetchAndAddRelaxed(message.size());
     if (oldLogSize >= k_MaxLogSizeBytes) {
@@ -148,14 +116,7 @@ void logToLoggerStream(QString& message)
     }
 #endif
 
-    if (g_AsyncLoggingEnabled) {
-        // Queue the log message to be written asynchronously
-        s_LoggerThread.start(new LoggerTask(message));
-    }
-    else {
-        // Log the message immediately
-        LoggerTask(message).run();
-    }
+    LifetimeLogger::instance().write(message, g_AsyncLoggingEnabled.loadRelaxed() != 0);
 }
 
 void sdlLogToDiskHandler(void*, int category, SDL_LogPriority priority, const char* message)
@@ -198,7 +159,7 @@ void sdlLogToDiskHandler(void*, int category, SDL_LogPriority priority, const ch
         break;
     }
 
-    QTime logTime = QTime::fromMSecsSinceStartOfDay(s_LoggerTime.elapsed());
+    QTime logTime = QTime::fromMSecsSinceStartOfDay(LifetimeLogger::instance().time.elapsed());
     QString txt = QString("%1 - SDL %2 (%3): %4\n").arg(logTime.toString()).arg(priorityTxt).arg(category).arg(message);
 
     logToLoggerStream(txt);
@@ -235,7 +196,7 @@ void qtLogToDiskHandler(QtMsgType type, const QMessageLogContext&, const QString
         break;
     }
 
-    QTime logTime = QTime::fromMSecsSinceStartOfDay(s_LoggerTime.elapsed());
+    QTime logTime = QTime::fromMSecsSinceStartOfDay(LifetimeLogger::instance().time.elapsed());
     QString txt = QString("%1 - Qt %2: %3\n").arg(logTime.toString()).arg(typeTxt).arg(msg);
 
     logToLoggerStream(txt);
@@ -263,7 +224,7 @@ void ffmpegLogToDiskHandler(void* ptr, int level, const char* fmt, va_list vl)
     av_log_format_line(ptr, level, fmt, vl, lineBuffer, sizeof(lineBuffer), &printPrefix);
 
     if (shouldPrefixThisMessage) {
-        QTime logTime = QTime::fromMSecsSinceStartOfDay(s_LoggerTime.elapsed());
+        QTime logTime = QTime::fromMSecsSinceStartOfDay(LifetimeLogger::instance().time.elapsed());
         QString txt = QString("%1 - FFmpeg: %2").arg(logTime.toString()).arg(lineBuffer);
         logToLoggerStream(txt);
     }
@@ -513,14 +474,13 @@ int main(int argc, char *argv[])
         if (s_LoggerFile->open(logOpenMode)) {
 #endif
             QTextStream(stderr) << "Redirecting log output to " << s_LoggerFile->fileName() << Qt::endl;
-            s_LoggerStream.setDevice(s_LoggerFile);
+            LifetimeLogger::instance().stream.setDevice(s_LoggerFile);
         }
     }
 #endif
 
-    // Serialize log messages on a single thread
-    s_LoggerThread.setMaxThreadCount(1);
-    s_LoggerTime.start();
+    // Initialize all handler dependencies before installing any callbacks.
+    LifetimeLogger::instance();
 
     // Register our logger with all libraries
 #if SDL_VERSION_ATLEAST(3, 0, 0)
@@ -1142,7 +1102,7 @@ int main(int argc, char *argv[])
     Q_ASSERT(g_AsyncLoggingEnabled == 0);
 
     // Wait for pending log messages to be printed
-    s_LoggerThread.waitForDone();
+    LifetimeLogger::instance().shutdown();
 
 #ifdef Q_OS_WIN32
     // Without an explicit flush, console redirection for the list command

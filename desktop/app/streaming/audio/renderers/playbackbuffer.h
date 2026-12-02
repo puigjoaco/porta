@@ -34,6 +34,11 @@ public:
         m_Started = m_Shrunk = false;
     }
 
+    // Transport catch-up must not discard the packets needed to leave recovery.
+    // The transport queue can burst after a roam or scheduler pause while PCM
+    // is empty. Fill the current target before dropping older queued packets.
+    bool shouldDropTransport(unsigned pendingMs) const { return pendingMs > 30 && m_Size >= m_Target; }
+
     bool canPush(unsigned count) const { return m_Muted || m_Size + count <= m_Target + m_Packet; }
     bool push(const float* data, unsigned count)
     {

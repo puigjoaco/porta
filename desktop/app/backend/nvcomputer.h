@@ -7,6 +7,7 @@
 #include <QReadWriteLock>
 #include <QSettings>
 #include <QRunnable>
+#include <functional>
 
 class CopySafeReadWriteLock : public QReadWriteLock
 {
@@ -44,8 +45,17 @@ public:
 
     explicit NvComputer(QSettings& settings);
 
-    void
-    setRemoteAddress(QHostAddress);
+    // Try every endpoint, preferring physical LAN routes. Identity mismatches
+    // invalidate learned addresses without affecting other reachable endpoints.
+    bool pollAddresses(QNetworkAccessManager* manager, bool& changed,
+                       const std::function<bool()>& stopping = {});
+    bool pollAddress(NvAddress address, QNetworkAccessManager* manager, bool& changed,
+                     const std::function<bool()>& stopping = {});
+    void rejectAddress(NvAddress address);
+    // Background monitor maintenance, after status notification. Never call
+    // this on the foreground connection/online-state polling path.
+    void probeRemoteAddress(QNetworkAccessManager* manager, bool& changed,
+                            const std::function<bool()>& stopping = {});
 
     bool
     update(const NvComputer& that);
@@ -91,6 +101,9 @@ public:
     ComputerState state;
     PairState pairState;
     NvAddress activeAddress;
+    NvAddress advertisedRemoteAddress;
+    QVector<NvAddress> rejectedAddresses;
+    NvAddress lastProbedRemoteAddress;
     uint16_t activeHttpsPort;
     int currentGameId;
     QString gfeVersion;

@@ -120,8 +120,9 @@ public:
     int
     getCurrentGame(QString serverInfo);
 
+    // Paired endpoint ownership checks must disable HTTP fallback.
     QString
-    getServerInfo(NvLogLevel logLevel, bool fastFail = false);
+    getServerInfo(NvLogLevel logLevel, bool fastFail = false, bool allowHttpFallback = true);
 
     static
     void
