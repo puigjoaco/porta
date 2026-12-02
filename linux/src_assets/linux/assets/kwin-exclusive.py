@@ -44,8 +44,26 @@ def effect_setting(name):
                "--key", name + "Enabled", "--default", "unset").lower()
 
 
+class SessionClosingError(RuntimeError):
+    """The selected desktop is closing; keep recovery records for the next start."""
+
+
+def session_closing(runtime, display, disconnected, session_id=None):
+    """Observe only the selected socket and logind session, never another desktop."""
+    if disconnected.is_set() or not (Path(runtime) / display).is_socket():
+        return True
+    if session_id and Path(session_id).name == session_id:
+        try:
+            return "STATE=closing" in (Path("/run/systemd/sessions") / session_id).read_text().splitlines()
+        except OSError:
+            pass  # Private/nested sessions need not have a logind record.
+    return False
+
+
 def operation_timeout():
     """Share recovery time across subprocesses and script acknowledgements."""
+    if getattr(OPERATION, "session_closing", lambda: False)():
+        raise SessionClosingError("Desktop session closing; saved recovery state retained")
     remaining = min(5, getattr(OPERATION, "deadline", float("inf")) - time.monotonic())
     if remaining <= 0:
         raise TimeoutError("Exclusive recovery time budget exhausted; safety-critical snapshot retained")
@@ -281,6 +299,7 @@ class Guardian:
         self.pointer = None
         self.recovery_deadline = None
         self.active_output = None
+        self.windows_attempted = False
         try:
             self.state = json.loads(path.read_text()) if path.exists() else None
             if self.state is not None and (self.state.get("version", 1) not in (1, 2, 3) or not isinstance(self.state.get("outputs"), list) or not isinstance(self.state.get("windows"), list)):
@@ -389,6 +408,7 @@ class Guardian:
             raise RuntimeError("Previous recovery is incomplete; original snapshot retained")
         if self.state is None:
             self.recovery_deadline = None
+            self.windows_attempted = False
             self.pointer = None
             saved = snapshot_outputs(outputs())
             rows = self.script("""
@@ -870,15 +890,19 @@ if(!physical.length || physical.some(function(s){var g=s.geometry;return p.x>=g.
 """.replace('PRIMARY', json.dumps(min(self.state["outputs"], key=lambda o: o["priority"] or 1000)["name"])))
 
     def restore_windows(self, saved):
-        """Try windows once within a total budget; abandon failures permanently."""
-        try:
-            with operation_budget(time.monotonic() + WINDOW_TIMEOUT):
-                self.restore_windows_attempt(saved)
-        except Exception:
-            # Missing acknowledgements and subprocess timeouts are best effort
-            # too. Log only opaque IDs, never client titles or script contents.
-            pass
-        self.abandon_windows(saved, "bounded restore")
+        """Bound one pass per guardian; retain unresolved originals for next start."""
+        if not self.windows_attempted:
+            self.windows_attempted = True
+            try:
+                with operation_budget(time.monotonic() + WINDOW_TIMEOUT):
+                    self.restore_windows_attempt(saved)
+            except Exception as error:
+                print(f"exclusive window recovery: {type(error).__name__}", file=sys.stderr)
+        completed = saved.get("window_recovery", []) + saved.get("window_abandoned", [])
+        pending = [w["id"] for w in saved.get("windows", []) if w["id"] not in completed]
+        if pending:
+            print("exclusive: pending windows retained ids=" + json.dumps(pending), file=sys.stderr)
+            raise RuntimeError("Window restore incomplete; original snapshot retained")
 
     def abandon_windows(self, saved, reason):
         """Durably exclude unresolved originals from every later recovery attempt."""
@@ -899,15 +923,15 @@ if(!physical.length || physical.some(function(s){var g=s.geometry;return p.x>=g.
         # D-Bus call prevents Python from unloading its script immediately.
         deadline = round((time.time() + operation_timeout()) * 1000)
         result = self.script("var SAVED=" + json.dumps(rows) + ";\nvar DEADLINE=" + str(deadline) + ";\n" + """
-var tries=0, stable={}, done={}, skipped={};
+var tries=0, phase={}, stable={}, done={}, skipped={};
 function sameRect(a,b) {
     return Math.abs(a.x-b.x)<0.5 && Math.abs(a.y-b.y)<0.5 &&
            Math.abs(a.width-b.width)<0.5 && Math.abs(a.height-b.height)<0.5;
 }
 function desktops(w) {return w.desktops.map(function(d){return d.id;}).sort().join(',');}
-function matches(w,s) {
+function matches(w,s, minimized) {
     return w.output.name===s.output && sameRect(w.frameGeometry,s.geometry) &&
-           w.fullScreen===s.fullscreen && Number(w.maximizeMode)===s.maximized && w.minimized===s.minimized &&
+           w.fullScreen===s.fullscreen && Number(w.maximizeMode)===s.maximized && w.minimized===minimized &&
            (!s.desktops || desktops(w)===s.desktops.slice().sort().join(',')) &&
            (!s.activities || w.activities.slice().sort().join(',')===s.activities.slice().sort().join(','));
 }
@@ -921,7 +945,8 @@ function restore() {
         if(!target) return;
         // Respect a person dragging/resizing during recovery rather than racing them.
         if(w.move || w.resize) {skipped[s.id]=true;return;}
-        if(tries===0) {
+        if(phase[s.id]===undefined) {
+            phase[s.id]=0;
             w.fullScreen=false;w.setMaximize(false,false);
             if(s.desktops) {
                 var ids=s.desktops;
@@ -929,10 +954,15 @@ function restore() {
                 if(!ids.length || available.length===ids.length) w.desktops=available;
             }
             if(s.activities) w.activities=s.activities;
-            w.minimized=s.minimized;
+            // Hidden Wayland clients may stop acknowledging configure events.
+            // Map them until their original geometry/state has been committed.
+            w.minimized=false;
             return;
         }
-        if(tries===1) {
+        if(phase[s.id]===0) {
+            // A 50ms tick is not an acknowledgement of an asynchronous state exit.
+            if(w.fullScreen || Number(w.maximizeMode)!==0) return;
+            phase[s.id]=1;
             if(w.output!==target) workspace.sendClientToScreen(w,target);
             // Stateful frame bounds are not the normal restore rectangle.
             // Legacy snapshots lack it: retain KWin's restored normal geometry.
@@ -940,23 +970,57 @@ function restore() {
                 w.frameGeometry=s.normalGeometry || s.geometry;
             return;
         }
-        if(tries===2) {
+        if(phase[s.id]===1) {
+            var normal=s.normalGeometry || ((!s.maximized && !s.fullscreen) ? s.geometry : null);
+            // A fullscreen window can retain its normal rectangle on a different
+            // connector. Requiring both rectangles on s.output never converges.
+            if((!s.maximized && !s.fullscreen && w.output!==target) || (normal && !sameRect(w.frameGeometry,normal))) {
+                stable[s.id]=0;
+                if(tries%4===0) {
+                    if(!s.maximized && !s.fullscreen && w.output!==target) workspace.sendClientToScreen(w,target);
+                    if(normal) w.frameGeometry=normal;
+                }
+                return;
+            }
+            if((stable[s.id]=(stable[s.id] || 0)+1)<2) return;
+            stable[s.id]=0;
+            phase[s.id]=2;
             w.setMaximize(!!(s.maximized & 1),!!(s.maximized & 2));
             w.fullScreen=s.fullscreen;
+            return;
         }
-        if(matches(w,s)) {
+        if(phase[s.id]===2 && matches(w,s,false)) {
+            if((stable[s.id]=(stable[s.id] || 0)+1)<2) return;
+            phase[s.id]=3;stable[s.id]=0;
+            w.minimized=s.minimized;
+        }
+        if(phase[s.id]===3 && matches(w,s,s.minimized)) {
             if((stable[s.id]=(stable[s.id] || 0)+1)>=2) done[s.id]=true;
         } else {
             stable[s.id]=0;
-            // Geometry writes while maximized/fullscreen race asynchronous state
-            // configures. Let KWin compute those rectangles from physical work areas.
-            if(!s.fullscreen && !s.maximized && tries%4===0) w.frameGeometry=s.geometry;
+            // Wait for state acknowledgement before the final frame placement.
+            // sendClientToScreen would also translate KWin's hidden normal restore
+            // rectangle, which may intentionally belong to another connector.
+            if(w.fullScreen===s.fullscreen && Number(w.maximizeMode)===s.maximized && tries%4===0)
+                w.frameGeometry=s.geometry;
         }
     });
     ++tries;
     var pending=SAVED.filter(function(s){return !done[s.id] && !skipped[s.id];});
     if(pending.length && tries<40 && Date.now()<DEADLINE) return; // Leave budget headroom.
     timer.stop();
+    // Geometry can remain unacknowledged. Undo our temporary state exits once,
+    // even if this last tick was delayed past the geometry deadline. Do not
+    // touch an unstarted, completed or user-owned window, or retry geometry.
+    pending.forEach(function(s){
+        var w=byId[s.id];
+        if(!w || phase[s.id]===undefined || w.move || w.resize) return;
+        if(s.normalGeometry)
+            w.setMaximize(!!(s.maximized & 1),!!(s.maximized & 2),s.normalGeometry);
+        else w.setMaximize(!!(s.maximized & 1),!!(s.maximized & 2));
+        w.fullScreen=s.fullscreen;
+        w.minimized=s.minimized;
+    });
     report({completed:Object.keys(done).concat(Object.keys(skipped)),mismatches:pending.map(function(s){
         var w=byId[s.id];return {id:s.id,expected:s,actual:w ? {geometry:rect(w.frameGeometry),output:w.output.name,
             maximized:Number(w.maximizeMode),fullscreen:w.fullScreen,minimized:w.minimized} : null};
@@ -967,6 +1031,8 @@ var timer=new QTimer();timer.interval=50;timer.timeout.connect(restore);timer.st
         if result is True:  # Also supports test doubles/older script adapters.
             result = {"completed": [w["id"] for w in rows], "mismatches": []}
         if isinstance(result, dict):
+            if result.get("mismatches"):
+                print("exclusive: window mismatches=" + json.dumps(result["mismatches"]), file=sys.stderr)
             saved["window_recovery"] = list(dict.fromkeys(completed + result.get("completed", [])))
             atomic_save(self.path, saved)
         return result
@@ -1053,6 +1119,14 @@ def main():
     reporter = Reporter()
     guardian = Guardian(path, reporter)
     force = threading.Event()
+    disconnected = threading.Event()
+    bus.add_signal_receiver(lambda name, old, new: disconnected.set() if old and not new else None,
+                            signal_name="NameOwnerChanged", dbus_interface="org.freedesktop.DBus",
+                            arg0="org.kde.KWin")
+    bus.add_signal_receiver(lambda: disconnected.set(), signal_name="Disconnected",
+                            dbus_interface="org.freedesktop.DBus.Local")
+    closing = lambda: session_closing(os.environ["XDG_RUNTIME_DIR"], display, disconnected,
+                                      os.environ.get("XDG_SESSION_ID")) or not bus.get_is_connected()
     for sig in (signal.SIGUSR1, signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: force.set())
     loop = GLib.MainLoop()
@@ -1060,13 +1134,14 @@ def main():
 
     def worker():
         """Consume lifeline commands while GLib dispatches script callbacks."""
+        OPERATION.session_closing = closing
         try:
             if args.action == "restore":
                 guardian.restore_all()
                 return
             guardian.recover_previous()
             buffer = b""
-            while not force.is_set():
+            while not force.is_set() and not closing():
                 if not select.select([sys.stdin], [], [], 0.1)[0]:
                     continue
                 data = os.read(sys.stdin.fileno(), 4096)
@@ -1104,7 +1179,7 @@ def main():
                                 guardian.restore()
                             except Exception as restore_error:
                                 print(f"exclusive restore: {restore_error}", file=sys.stderr)
-                        response = {"ok": False, "pointer": guardian.pointer}
+                        response = {"ok": False, "pointer": guardian.pointer, "session_closing": closing()}
                     response["request_id"] = request.get("request_id", 0)
                     print(json.dumps(response), flush=True)
         except Exception as error:
@@ -1112,6 +1187,8 @@ def main():
             status[0] = 1
         finally:
             try:
+                if closing():
+                    raise SessionClosingError("Desktop session closing; saved recovery state retained")
                 guardian.restore_all()
             except Exception as error:
                 print(f"exclusive final restore: {error}", file=sys.stderr)

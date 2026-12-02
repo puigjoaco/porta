@@ -62,12 +62,19 @@ def outer():
                 os.killpg(process.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
+            # The privately activated document portal can leave a disconnected
+            # FUSE mount after its bus dies. Unmount only this fixture's mount
+            # before TemporaryDirectory traverses it.
+            document_mount = Path(directory) / "runtime/doc"
+            subprocess.run(["fusermount3", "-u", str(document_mount)], capture_output=True, timeout=5)
             artifacts = os.environ.get("SUNSHINE_TEST_ARTIFACTS_DIR")
             if artifacts:
                 destination = Path(artifacts)
                 destination.mkdir(parents=True, exist_ok=True)
                 for source in list(Path(directory).glob("*.log")) + list((Path(directory) / "runtime").glob("resize-idr-*.h264")):
                     shutil.copy2(source, destination / source.name)
+                for source in (Path(directory) / "state/porta").glob("*.json"):
+                    shutil.copy2(source, destination / ("retained-" + source.name))
 
 
 def inner():
@@ -164,7 +171,7 @@ var timer=new QTimer();timer.interval=150;timer.timeout.connect(function(){
         run("cc", "-o", str(directory / "owner"), str(Path(__file__).with_name("kwin_virtual_owner.c")),
             "-I" + str(BUILD / "generated-src"), str(BUILD / "generated-src/zkde-screencast-unstable-v1.c"), "-lwayland-client")
         start("pipewire", ["pipewire"])
-        start("kwin", ["kwin_wayland", "--virtual", "--width", "1280", "--height", "900", "--output-count", "2", "--socket", "exclusive-test", "--no-lockscreen", "--no-kactivities"])
+        compositor = start("kwin", ["kwin_wayland", "--virtual", "--width", "1280", "--height", "900", "--output-count", "2", "--socket", "exclusive-test", "--no-lockscreen", "--no-kactivities"])
         import dbus
         bus = dbus.SessionBus()
         wait(lambda: (Path(os.environ["XDG_RUNTIME_DIR"]) / "exclusive-test").is_socket() and bus.name_has_owner("org.kde.KWin"), "private Wayland socket and KWin D-Bus ready")
@@ -421,6 +428,35 @@ workspace.stackingOrder.filter(function(w) { return w.caption.indexOf('exclusive
         assert plasma()["heights"] == plasma_before["heights"], plasma()
         print("PASS: manual emergency restore reaches active guardian", flush=True)
         p.wait(timeout=10)
+        # An unacknowledged window must survive EOF on disk, then be recovered
+        # by the next guardian in this same compositor. Force just one script
+        # tick so this tests the real KWin path without a slow/unresponsive app.
+        helper_source = HELPER.read_text()
+        HELPER.write_text(helper_source.replace("pending.length && tries<40", "pending.length && tries<1"))
+        try:
+            p = guardian()
+            command(p, {"action": "enter", "output": "Virtual-Porta-test-2"})
+            command(p, {"action": "restore"}, ok=False)
+            retained = json.loads(snapshot.read_text())
+            assert retained["output_recovery"] == "exact" and not retained.get("window_abandoned")
+            p.stdin.close()
+            assert p.wait(timeout=10) != 0
+            assert snapshot.exists()
+        finally:
+            HELPER.write_text(helper_source)
+        p = guardian()
+        command(p, {"action": "effects", "sessions": 0, "enabled": False})
+        assert not snapshot.exists() and module.restored(saved, state())
+        p.stdin.close()
+        assert p.wait(timeout=10) == 0
+        print("PASS: pending windows retained through EOF, restored and cleaned on next guardian startup", flush=True)
+        p = guardian()
+        command(p, {"action": "enter", "output": "Virtual-Porta-test-2"})
+        p.send_signal(signal.SIGTERM)
+        assert p.wait(timeout=10) == 0
+        p.stdin.close()
+        assert not snapshot.exists() and module.restored(saved, state())
+        print("PASS: SIGTERM while the private desktop is alive restores exactly once", flush=True)
         # Simulate an older compositor/missing replication helper. Nothing powers
         # off: independent physical desktops are moved outside the stream viewport.
         (directory / "porta-kwin-output").rename(directory / "porta-kwin-output.unavailable")
@@ -541,6 +577,29 @@ workspace.stackingOrder.filter(function(w) { return w.caption.indexOf('exclusive
         print(evidence.read_text(), end="", flush=True)
         assert not any(module.owned(o) for o in state())
         print("PASS: real kwin_display landscape capture, retained screencast portrait reconnect, portrait PipeWire frames and final removal", flush=True)
+        # A compositor/session teardown must stop all recovery work promptly,
+        # retain originals, then archive their foreign identity on the next login.
+        p = guardian()
+        command(p, {"action": "prepare"})
+        command(p, {"action": "effects", "sessions": 1, "enabled": True})
+        assert snapshot.exists() and effects_path.exists()
+        started = time.monotonic()
+        compositor.terminate()
+        compositor.wait(timeout=10)
+        assert p.wait(timeout=3) != 0
+        p.stdin.close()
+        assert time.monotonic() - started < 3
+        assert snapshot.exists() and effects_path.exists()
+        print("PASS: compositor loss stops guardian promptly and retains display/effect snapshots", flush=True)
+        compositor = start("kwin-restarted", ["kwin_wayland", "--virtual", "--width", "1280", "--height", "900", "--output-count", "2", "--socket", "exclusive-test", "--no-lockscreen", "--no-kactivities"])
+        wait(lambda: (Path(os.environ["XDG_RUNTIME_DIR"]) / "exclusive-test").is_socket() and bus.name_has_owner("org.kde.KWin"), "replacement private compositor")
+        next_layout = module.snapshot_outputs(state())
+        run(sys.executable, str(HELPER), "restore")
+        assert not snapshot.exists() and not effects_path.exists()
+        assert module.restored(next_layout, state())
+        assert list(snapshot.parent.glob("kwin-exclusive.stale-*.json"))
+        assert list(effects_path.parent.glob("kwin-effects.stale-*.json"))
+        print("PASS: next login archives foreign snapshots without replaying old window IDs or layout", flush=True)
     except Exception:
         for path in directory.glob("*.log"):
             print(f"--- {path.name} ---\n{path.read_text()[-10000:]}", file=sys.stderr)

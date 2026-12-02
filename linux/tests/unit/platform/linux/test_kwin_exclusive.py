@@ -208,21 +208,25 @@ class ExclusiveTest(unittest.TestCase):
                 self.assertFalse(path.exists())
                 self.assertEqual(len(list(Path(directory).glob("state.stale-*.json"))), 1)
 
-    def test_window_mismatch_is_abandoned_and_snapshot_is_cleared(self):
+    def test_window_mismatch_retained_and_next_start_restores_and_cleans(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "state.json"
             exclusive.atomic_save(path, recovery_state())
             guardian = exclusive.Guardian(path, None)
-            with patch.object(guardian, "unload"), patch.object(exclusive, "outputs", return_value=[output()]), patch.object(exclusive, "doctor") as doctor, patch.object(guardian, "script", return_value=False):
-                guardian.restore()
+            with patch.object(guardian, "unload"), patch.object(exclusive, "outputs", return_value=[output()]), patch.object(exclusive, "doctor") as doctor, patch.object(guardian, "script", return_value=False) as script:
+                for _ in range(2):  # Command failure followed by guardian EOF.
+                    with self.assertRaisesRegex(RuntimeError, "Window restore incomplete"):
+                        guardian.restore()
                 doctor.assert_called_once()
-            self.assertFalse(path.exists())
-            self.assertIsNone(guardian.state)
+                script.assert_called_once()
+            self.assertTrue(path.exists())
+            self.assertNotIn("window_abandoned", json.loads(path.read_text()))
             restarted = exclusive.Guardian(path, None)
             with patch.object(restarted, "unload"), patch.object(exclusive, "outputs", return_value=[output()]), patch.object(exclusive, "doctor") as doctor, patch.object(restarted, "script", return_value=True):
-                restarted.restore()
+                restarted.recover_previous()
             doctor.assert_not_called()
             self.assertFalse(path.exists())
+            self.assertIsNone(restarted.state)
 
     def test_interrupted_output_transaction_reconciles_successful_live_readback(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -327,47 +331,43 @@ class ExclusiveTest(unittest.TestCase):
             self.assertTrue(path.exists())
             self.assertEqual(json.loads(path.read_text())["output_recovery"], "exact")
 
-    def test_completed_and_abandoned_windows_are_never_replayed(self):
+    def test_completed_windows_are_not_replayed_but_pending_windows_survive_restart(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "state.json"
             state = recovery_state()
             state["windows"].append(dict(state["windows"][0], id="still-pending"))
             exclusive.atomic_save(path, state)
             guardian = exclusive.Guardian(path, None)
-            with patch.object(guardian, "script", return_value={"completed": ["saved-window"], "mismatches": ["still-pending"]}) as attempts, patch.object(exclusive.time, "sleep") as sleep:
-                guardian.restore_windows(guardian.state)
+            with patch.object(guardian, "script", return_value={"completed": ["saved-window"], "mismatches": ["still-pending"]}) as attempts:
+                for _ in range(2):
+                    with self.assertRaisesRegex(RuntimeError, "Window restore incomplete"):
+                        guardian.restore_windows(guardian.state)
             attempts.assert_called_once()
-            sleep.assert_not_called()
             self.assertEqual(json.loads(path.read_text())["window_recovery"], ["saved-window"])
-            self.assertEqual(json.loads(path.read_text())["window_abandoned"], ["still-pending"])
+            self.assertNotIn("window_abandoned", json.loads(path.read_text()))
             restarted = exclusive.Guardian(path, None)
             with patch.object(restarted, "script", return_value=True) as script:
                 restarted.restore_windows(restarted.state)
-            script.assert_not_called()
-            self.assertEqual(restarted.state["window_recovery"], ["saved-window"])
-            self.assertEqual(restarted.state["window_abandoned"], ["still-pending"])
+            script.assert_called_once()
+            code = script.call_args.args[0]
+            self.assertNotIn('"id": "saved-window"', code)
+            self.assertIn('"id": "still-pending"', code)
+            self.assertEqual(restarted.state["window_recovery"], ["saved-window", "still-pending"])
 
-    def test_never_converging_window_does_not_retain_plasma_failure_retry(self):
-        """Only a safety-critical failure survives; EOF cannot retry old windows."""
+    def test_failed_window_and_plasma_restore_retains_originals_without_replaying_windows(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "state.json"
             state = recovery_state()
             state["windows"].append(dict(state["windows"][0], id="slow-window"))
             exclusive.atomic_save(path, state)
             guardian = exclusive.Guardian(path, None)
-            with patch.object(guardian, "unload"), patch.object(exclusive, "outputs", return_value=[output()]), patch.object(exclusive, "doctor") as doctor, patch.object(guardian, "script", return_value={"completed": ["saved-window"], "mismatches": ["slow-window"]}) as script, patch.object(guardian, "restore_plasma", side_effect=RuntimeError("Plasma mismatch")):
-                with self.assertRaisesRegex(RuntimeError, "Plasma mismatch"):
-                    guardian.restore()
-            self.assertEqual(json.loads(path.read_text())["window_abandoned"], ["slow-window"])
+            with patch.object(guardian, "unload"), patch.object(exclusive, "outputs", return_value=[output()]), patch.object(exclusive, "doctor"), patch.object(guardian, "script", return_value={"completed": ["saved-window"], "mismatches": ["slow-window"]}) as script, patch.object(guardian, "restore_plasma", side_effect=RuntimeError("Plasma mismatch")):
+                for _ in range(2):
+                    with self.assertRaisesRegex(RuntimeError, "Window restore incomplete"):
+                        guardian.restore()
             script.assert_called_once()
-            with patch.object(guardian, "unload"), patch.object(exclusive, "outputs", return_value=[output()]), patch.object(exclusive, "doctor") as replay, patch.object(guardian, "script") as windows, patch.object(guardian, "restore_plasma"):
-                guardian.restore()
-                guardian.restore()  # Final EOF recovery is now a no-op.
-            doctor.assert_called_once()
-            replay.assert_not_called()
-            windows.assert_not_called()
-            self.assertFalse(path.exists())
-            self.assertIsNone(guardian.state)
+            self.assertEqual(json.loads(path.read_text())["window_recovery"], ["saved-window"])
+            self.assertNotIn("window_abandoned", json.loads(path.read_text()))
 
     def test_script_without_acknowledgement_uses_total_window_budget(self):
         """A stuck client/script cannot spend five seconds per D-Bus operation."""
@@ -391,11 +391,12 @@ class ExclusiveTest(unittest.TestCase):
 
             event = SimpleNamespace(wait=wait)
             with patch.object(exclusive.time, "monotonic", side_effect=lambda: clock[0]), patch.object(exclusive.subprocess, "run", side_effect=command), patch.object(exclusive.threading, "Event", return_value=event):
-                guardian.restore_windows(guardian.state)
+                with self.assertRaisesRegex(RuntimeError, "Window restore incomplete"):
+                    guardian.restore_windows(guardian.state)
             self.assertEqual(clock[0], exclusive.WINDOW_TIMEOUT)
             self.assertEqual(timeouts, [2.5, 2.4, 2.3, 2.2])
             self.assertEqual(reporter.pending, {})
-            self.assertEqual(json.loads(path.read_text())["window_abandoned"], ["saved-window"])
+            self.assertNotIn("window_abandoned", json.loads(path.read_text()))
 
     def test_recovery_deadline_is_shared_by_output_finish_and_eof(self):
         """Timed-out desktop recovery retains its file without getting another budget."""
@@ -467,7 +468,8 @@ class ExclusiveTest(unittest.TestCase):
             saved = recovery_state()
             saved["windows"] += [dict(saved["windows"][0], id="stuck"), dict(saved["windows"][0], id="dragged")]
             with patch.object(guardian, "script", return_value=False) as script:
-                guardian.restore_windows(saved)
+                with self.assertRaisesRegex(RuntimeError, "Window restore incomplete"):
+                    guardian.restore_windows(saved)
             code = script.call_args.args[0]
             replay = r"""
 const assert=require('node:assert/strict');
@@ -495,7 +497,7 @@ let completedWrites;
 for(let n=0;n<40;++n){
     assert.equal(timers[0].stopped,undefined);
     now+=50;timers[0].callback();
-    if(n===3) {
+    if(n===7) {
         completedWrites=clients[0].writes;
         clients[0].frameGeometry={x:500,y:600,width:700,height:800};
     }
@@ -515,6 +517,55 @@ assert.deepEqual(clients.map(w=>w.writes),before);
 """
             result = subprocess.run(["node", "-e", replay], input=code, capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "JavaScript replay requires node")
+    def test_stuck_geometry_restores_temporary_window_states_at_budget_end(self):
+        """An unresponsive configure must not leave originals visible/unmaximized."""
+        for maximized, fullscreen, minimized in [(0, False, True), (3, False, False), (0, True, False), (1, True, True)]:
+            for late_tick in (False, True):
+                with self.subTest(maximized=maximized, fullscreen=fullscreen, minimized=minimized, late_tick=late_tick), tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "state.json"
+                    saved = recovery_state()
+                    saved["windows"][0].update(maximized=maximized, fullscreen=fullscreen,
+                                              minimized=minimized, normalGeometry=saved["windows"][0]["geometry"])
+                    exclusive.atomic_save(path, saved)
+                    guardian = exclusive.Guardian(path, None)
+                    with patch.object(guardian, "script", return_value={"completed": [], "mismatches": ["saved-window"]}) as script:
+                        for _ in range(2):  # EOF must not replay geometry or lose the record.
+                            with self.assertRaisesRegex(RuntimeError, "Window restore incomplete"):
+                                guardian.restore_windows(guardian.state)
+                    script.assert_called_once()
+                    self.assertEqual(json.loads(path.read_text())["windows"], saved["windows"])
+                    self.assertNotIn("window_abandoned", json.loads(path.read_text()))
+                    replay = r"""
+const assert=require('node:assert/strict');
+const input=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+let now=0,result,activeTimer,geometryWrites=0;
+Date.now=()=>now;
+const target={name:'DP-1'}, original={x:0,y:0,width:300,height:700};
+const w={internalId:'saved-window',output:target,maximizeMode:input.maximized,fullScreen:input.fullscreen,
+ minimized:input.minimized,desktops:[],activities:[],
+ get frameGeometry(){return {...original};},set frameGeometry(g){++geometryWrites;},
+ setMaximize(v,h){this.maximizeMode=Number(v)|Number(h)*2;}};
+const workspace={desktops:[],sendClientToScreen(w,s){w.output=s;}};
+function windows(){return [w];}function screen(){return target;}
+function rect(g){return {...g};}function report(value){result=value;}
+function QTimer(){activeTimer=this;this.timeout={connect:f=>this.callback=f};this.start=()=>{};this.stop=()=>this.stopped=true;}
+eval(input.code.replace(/var DEADLINE=\d+;/,'var DEADLINE=2500;'));
+now=50;activeTimer.callback();
+assert.equal(w.minimized,false);assert.equal(w.maximizeMode,0);assert.equal(w.fullScreen,false);
+for(let tick=2;tick<=40 && !activeTimer.stopped;++tick){now=input.late_tick?5000:tick*50;activeTimer.callback();}
+assert.equal(activeTimer.stopped,true);
+assert.equal(w.maximizeMode,input.maximized,'temporary unmaximize leaked after failure');
+assert.equal(w.fullScreen,input.fullscreen,'temporary fullscreen exit leaked after failure');
+assert.equal(w.minimized,input.minimized,'temporary unminimize leaked after failure');
+assert.deepEqual(result.completed,[]);assert.deepEqual(result.mismatches.map(w=>w.id),['saved-window']);
+assert.deepEqual(w.frameGeometry,original,'failed geometry must remain unresolved');
+"""
+                    result = subprocess.run(["node", "-e", replay], input=json.dumps(dict(code=script.call_args.args[0],
+                                            maximized=maximized, fullscreen=fullscreen, minimized=minimized, late_tick=late_tick)),
+                                            capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_unsettled_normal_geometry_rolls_back_before_discarding_snapshot(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -770,6 +821,89 @@ assert.deepEqual(w.frameGeometry,normal,'later state exit must restore original 
             with patch.object(exclusive, "outputs", return_value=[physical, virtual]), patch.object(exclusive, "doctor") as doctor:
                 guardian.park_virtual_outputs()
             self.assertEqual(doctor.call_args.args[0], ["output.2.position.1736,0"])
+
+    def test_closing_session_prevents_all_recovery_subprocesses(self):
+        """A bus/compositor teardown does not consume another D-Bus timeout."""
+        exclusive.OPERATION.session_closing = lambda: True
+        try:
+            with patch.object(exclusive.subprocess, "run") as run:
+                with self.assertRaises(exclusive.SessionClosingError):
+                    exclusive.run("qdbus6")
+            run.assert_not_called()
+        finally:
+            del exclusive.OPERATION.session_closing
+
+    def test_session_loss_checks_selected_socket_bus_and_logind_closing(self):
+        import socket
+        with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as endpoint:
+            endpoint.bind(str(Path(directory) / "private-wayland"))
+            disconnected = exclusive.threading.Event()
+            self.assertFalse(exclusive.session_closing(directory, "private-wayland", disconnected))
+            with patch.object(Path, "read_text", return_value="STATE=closing\n"):
+                self.assertTrue(exclusive.session_closing(directory, "private-wayland", disconnected, "test-session"))
+            disconnected.set()
+            self.assertTrue(exclusive.session_closing(directory, "private-wayland", disconnected))
+            disconnected.clear()
+            self.assertTrue(exclusive.session_closing(directory, "removed-wayland", disconnected))
+
+    @unittest.skipUnless(shutil.which("node"), "JavaScript replay requires node")
+    def test_restore_waits_for_delayed_wayland_state_and_geometry_acknowledgements(self):
+        """Replay state changes taking 300ms and configure commits taking 200ms."""
+        for maximized, fullscreen, minimized, cross_output in [(3, False, False, False), (0, True, False, False), (0, False, True, False), (3, False, False, True), (0, True, False, True)]:
+            with self.subTest(maximized=maximized, fullscreen=fullscreen, minimized=minimized, cross_output=cross_output), tempfile.TemporaryDirectory() as directory:
+                guardian = exclusive.Guardian(Path(directory) / "state.json", None)
+                saved = recovery_state()
+                normal = saved["windows"][0]["geometry"]
+                if cross_output:
+                    normal["x"] = 1505
+                bounds = dict(x=100, y=0, width=1920, height=1080)
+                saved["windows"][0].update(normalGeometry=normal, maximized=maximized, fullscreen=fullscreen,
+                                           minimized=minimized, geometry=bounds if maximized or fullscreen else normal)
+                with patch.object(guardian, "script", return_value=True) as script:
+                    guardian.restore_windows(saved)
+                replay = r"""
+const assert=require('node:assert/strict');
+const input=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+let ticks=0, now=0, queued=[], result, timers=[], normal={...input.normal};
+Date.now=()=>now;
+const target={name:'DP-1'}, other={name:'DP-2'}, phone={x:0,y:0,width:400,height:900};
+let geometry={...phone}, mode=input.maximized, full=input.fullscreen, hidden=input.minimized;
+function schedule(key,delay,f){if(!queued.some(q=>q.key===key)) queued.push({key,at:ticks+delay,f});}
+const w={internalId:'saved-window',output:target,desktops:[],activities:[],
+ get maximizeMode(){return mode;},
+ setMaximize(v,h){let next=Number(v)|Number(h)*2;if(next===mode)return;
+    schedule('mode',6,()=>{if(mode===0)normal={...geometry};mode=next;geometry={...(mode?(w.output===target?input.bounds:{...input.bounds,x:1380}):normal)};});},
+ get fullScreen(){return full;},set fullScreen(next){if(next===full)return;
+    schedule('full',6,()=>{if(!full)normal={...geometry};full=next;geometry={...(full?(w.output===target?input.bounds:{...input.bounds,x:1380}):normal)};});},
+ get minimized(){return hidden;},set minimized(next){hidden=next;},
+ get frameGeometry(){return {...geometry};},set frameGeometry(next){
+    if(next.width===input.normal.width && next.height===input.normal.height) {
+      assert.equal(mode,0,'normal configure was issued before unmaximize acknowledgement');
+      assert.equal(full,false,'normal configure was issued before fullscreen exit acknowledgement');
+    } else {
+      assert.equal(mode,input.maximized);assert.equal(full,input.fullscreen);
+    }
+    if(!hidden)schedule('geometry',4,()=>{geometry={...next};if(!mode && !full)normal={...next};
+      w.output=next.x>1300?other:target;});
+ }};
+const workspace={desktops:[],sendClientToScreen(w,s){w.output=s;}};
+function windows(){return [w];}function screen(){return target;}
+function rect(g){return {...g};}function report(value){result=value;}
+function QTimer(){this.timeout={connect:f=>this.callback=f};this.start=()=>timers.push(this);this.stop=()=>this.stopped=true;}
+eval(input.code);
+for(ticks=1;ticks<=40 && !timers[0].stopped;++ticks){
+ now+=50;const ready=queued.filter(q=>q.at<=ticks);queued=queued.filter(q=>q.at>ticks);ready.forEach(q=>q.f());
+ timers[0].callback();
+}
+assert.deepEqual(result.mismatches,[]);assert.deepEqual(result.completed,['saved-window']);
+assert.equal(mode,input.maximized);assert.equal(full,input.fullscreen);assert.equal(hidden,input.minimized);
+assert.deepEqual(normal,input.normal,'normal rectangle must survive a later state exit');
+"""
+                result = subprocess.run(["node", "-e", replay], input=json.dumps(dict(code=script.call_args.args[0], normal=normal,
+                                        bounds=bounds, maximized=maximized, fullscreen=fullscreen, minimized=minimized)),
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
 
 
 class EffectsTest(unittest.TestCase):

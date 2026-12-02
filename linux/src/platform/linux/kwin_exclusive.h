@@ -97,6 +97,8 @@ namespace kwin {
     std::atomic_bool effects_enabled = false;  ///< Host policy captured when the first stream starts.
     bool effects_active = false;  ///< An effect request may own a durable recovery record.
     std::atomic_bool effects_dirty = false;  ///< Reconcile without blocking stream teardown on D-Bus.
+    bool desktop_closing = false;  ///< A terminal guardian reply forbids new helpers in this desktop session.
+    bool recovery_deferred = false;  ///< Failed recovery waits for a new capture/startup, never a 250ms respawn loop.
     int channel = -1;  ///< Private guardian lifeline; EOF means immediate restore.
     int guardian = -1;  ///< Child PID for bounded reaping.
     uint64_t request_id = 0;  ///< Correlates replies after a bounded resize request times out.

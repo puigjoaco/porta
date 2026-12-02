@@ -4,6 +4,7 @@
  */
 #include "kwin_exclusive.h"
 
+#include "src/globals.h"
 #include "src/input.h"
 #include "src/logging.h"
 
@@ -45,6 +46,11 @@ namespace kwin {
   }
 
   bool exclusive_t::request(const std::string &command, std::chrono::milliseconds timeout) {
+    // A dead desktop cannot recover until a later stream/startup. In particular,
+    // do not respawn Python while systemd is terminating the session bus.
+    if (recovery_deferred || (channel < 0 && mail::man && mail::man->event<bool>(mail::shutdown)->peek())) {
+      return false;
+    }
 #ifdef SUNSHINE_TESTS
     if (channel < 0 && test_channel) {
       channel = test_channel();
@@ -116,6 +122,10 @@ namespace kwin {
             cursor = std::array<float, 4> {p["x"].get<float>(), p["y"].get<float>(), p["width"].get<float>(), p["height"].get<float>()};
           }
         }
+        if (response.is_object() && response.value("session_closing", false)) {
+          recovery_deferred = true;
+          desktop_closing = true;
+        }
         return response.is_object() && response.value("ok", false);
       }
       reply += byte;
@@ -137,7 +147,7 @@ namespace kwin {
   void exclusive_t::disconnect() {
     // EOF restores effects too, including when display setup falls back to KMS.
     effects_active = false;
-    if (stream_sessions && effects_enabled) {
+    if (stream_sessions && effects_enabled && !recovery_deferred) {
       effects_dirty = true;
     }
     response_buffer.clear();
@@ -181,12 +191,22 @@ namespace kwin {
     if (active || parked || stopping) {
       return false;
     }
+    // A genuinely new capture may recover retained work once. The old active
+    // capture and its teardown never clear this latch after a guardian failure.
+    const bool was_deferred = recovery_deferred;
+    recovery_deferred = desktop_closing;
     if (!request(R"({"action":"prepare"})")) {
       disconnect();
       return false;
     }
     active = identity;
     immediate_restore = false;
+    if (was_deferred && !recovery_deferred && stream_sessions) {
+      // A new stream may have woken the worker before this preparation cleared
+      // the old recovery latch. Reconcile the policy that was consumed there.
+      effects_dirty = true;
+      changed.notify_all();
+    }
     return true;
   }
 
@@ -271,7 +291,8 @@ namespace kwin {
     const bool outputs_restored = request(R"({"action":"restore-outputs"})");
     parked.reset();
     if (!outputs_restored || !request(R"({"action":"restore"})")) {
-      BOOST_LOG(error) << "[kwingrab] Exclusive restore incomplete; guardian/saved snapshot retained for emergency recovery";
+      recovery_deferred = true;
+      BOOST_LOG(warning) << "[kwingrab] Exclusive restore deferred; saved snapshot retained for next startup";
       disconnect();
     }
     parked.reset();
@@ -290,7 +311,7 @@ namespace kwin {
     std::lock(lock, io_lock);
     bool effects_failed = false;
     while (!stopping) {
-      if (effects_dirty.exchange(false)) {
+      if (effects_dirty.exchange(false) && !recovery_deferred) {
         const auto sessions = stream_sessions.load();
         const auto enabled = effects_enabled.load();
         effects_active = sessions && enabled;
@@ -304,6 +325,10 @@ namespace kwin {
             BOOST_LOG(warning) << "[kwingrab] Runtime effect policy incomplete; guardian retains recovery data";
           }
           effects_active = false;
+          pollfd fd {channel, POLLIN, 0};
+          if (!active && !parked && channel >= 0 && poll(&fd, 1, 0) > 0 && (fd.revents & (POLLHUP | POLLERR))) {
+            recovery_deferred = true;
+          }
           if (!active && !parked) {
             lock.unlock();
             disconnect();
@@ -323,10 +348,12 @@ namespace kwin {
       if (parked && std::chrono::steady_clock::now() >= deadline) {
         restore();
       }
-      if ((active || parked || effects_active) && channel >= 0) {
+      if (!recovery_deferred && (active || parked || effects_active) && channel >= 0) {
         pollfd fd {channel, POLLIN, 0};
         if (poll(&fd, 1, 0) > 0 && (fd.revents & (POLLHUP | POLLERR))) {
           BOOST_LOG(error) << "[kwingrab] Exclusive guardian exited; recovering the saved desk immediately";
+          // The active capture may remain alive until shutdown drains it. A
+          // failed recovery must not turn that borrowed identity into a retry loop.
           disconnect();
           restore();
         }

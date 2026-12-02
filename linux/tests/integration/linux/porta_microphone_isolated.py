@@ -83,6 +83,8 @@ def inner(destination):
                                             "--gtest_filter=Porta*:Microphone.*:Camera.*:*AudioTest*"])
         assert topology.wait(timeout=20) == 0, "Porta device topology/layout/capture test failed"
         assert pulse("get-default-sink") == "porta_fixture", "previous default sink was not restored"
+        if os.environ.get("SUNSHINE_TEST_AUDIO_TOPOLOGY_ONLY") == "1":
+            return 0
         for version in (1, 2):
             for mode in ("normal", "disabled", "crash", "user-choice"):
                 pulse("set-default-source", "porta_fixture.monitor")
