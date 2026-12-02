@@ -11,11 +11,13 @@ class CameraPortal : public QObject
     Q_OBJECT
 public:
     ~CameraPortal() override;
-    int open(const std::atomic<bool>& stopping);
+    int open(const std::atomic<bool>& stopping, bool reportErrors = true);
+    bool retryable() const { return m_Retryable; }
 private slots:
     void response(uint code, const QVariantMap& results);
 private:
     QString m_ConnectionName;
     bool m_Responded = false;
+    bool m_Retryable = true;
     uint m_Response = 2;
 };

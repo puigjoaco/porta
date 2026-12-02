@@ -32,29 +32,6 @@ public:
     }
 
 private:
-    bool tryPollComputer(QNetworkAccessManager* nam, NvAddress address, bool& changed)
-    {
-        NvHTTP http(address, 0, m_Computer->serverCert, !m_Computer->isNvidiaServerSoftware, nam);
-
-        QString serverInfo;
-        try {
-            serverInfo = http.getServerInfo(NvHTTP::NvLogLevel::NVLL_NONE, true);
-        } catch (...) {
-            return false;
-        }
-
-        NvComputer newState(http, serverInfo);
-
-        // Ensure the machine that responded is the one we intended to contact
-        if (m_Computer->uuid != newState.uuid) {
-            qInfo() << "Found unexpected PC" << newState.name << "looking for" << m_Computer->name;
-            return false;
-        }
-
-        changed = m_Computer->update(newState);
-        return true;
-    }
-
     bool updateAppList(QNetworkAccessManager* nam, bool& changed)
     {
         NvHTTP http(m_Computer, nam);
@@ -71,7 +48,7 @@ private:
         }
 
         QWriteLocker lock(&m_Computer->lock);
-        changed = m_Computer->updateAppList(appList);
+        changed |= m_Computer->updateAppList(appList);
         return true;
     }
 
@@ -99,19 +76,10 @@ private:
             bool online = false;
             bool wasOnline = m_Computer->state == NvComputer::CS_ONLINE;
             for (int i = 0; i < (wasOnline ? TRIES_BEFORE_OFFLINING : 1) && !online; i++) {
-                for (auto& address : m_Computer->uniqueAddresses()) {
-                    if (isInterruptionRequested()) {
-                        return;
-                    }
-
-                    if (tryPollComputer(&nam, address, stateChanged)) {
-                        if (!wasOnline) {
-                            qInfo() << m_Computer->name << "is now online at" << m_Computer->activeAddress.toString();
-                        }
-                        online = true;
-                        break;
-                    }
-                }
+                online = m_Computer->pollAddresses(&nam, stateChanged, [this] { return isInterruptionRequested(); });
+                if (isInterruptionRequested()) return;
+                if (online && !wasOnline)
+                    qInfo() << m_Computer->name << "is now online at" << m_Computer->activeAddress.toString();
             }
 
             // Check if we failed after all retry attempts
@@ -143,6 +111,15 @@ private:
             if (stateChanged) {
                 // Tell anyone listening that we've changed state
                 emit computerStateChanged(m_Computer);
+            }
+
+            // Announce the healthy endpoint before checking a new WAN candidate.
+            // This maintenance stays on our background monitor, so a slow NAT
+            // or hairpin timeout cannot delay onlining or connection startup.
+            if (online && !isInterruptionRequested()) {
+                bool addressChanged = false;
+                m_Computer->probeRemoteAddress(&nam, addressChanged, [this] { return isInterruptionRequested(); });
+                if (addressChanged) emit computerStateChanged(m_Computer);
             }
 
             // Wait a bit to poll again, but do it in 100 ms chunks
@@ -866,12 +843,12 @@ private:
             // around this issue, we will issue the request again after a few seconds if
             // we see a ServiceUnavailableError error.
             try {
-                serverInfo = http.getServerInfo(NvHTTP::NVLL_VERBOSE);
+                serverInfo = http.getServerInfo(NvHTTP::NVLL_VERBOSE, false, http.serverCert().isNull());
             } catch (const QtNetworkReplyException& e) {
                 if (e.getError() == QNetworkReply::ServiceUnavailableError) {
                     qWarning() << "Retrying request in 5 seconds after ServiceUnavailableError";
                     QThread::sleep(5);
-                    serverInfo = http.getServerInfo(NvHTTP::NVLL_VERBOSE);
+                    serverInfo = http.getServerInfo(NvHTTP::NVLL_VERBOSE, false, http.serverCert().isNull());
                     qInfo() << "Retry successful";
                 }
                 else {
@@ -983,6 +960,10 @@ private:
 
             // Update the polled computer with the HTTPS information
             NvComputer httpsComputer(http, serverInfo);
+            if (newComputer->uuid != httpsComputer.uuid) {
+                delete newComputer;
+                return;
+            }
             newComputer->update(httpsComputer);
         }
 
@@ -995,18 +976,6 @@ private:
                 newComputer->localAddress = m_Address;
             }
 
-            // Get the WAN IP address using STUN if we're on mDNS over IPv4
-            if (QHostAddress(newComputer->localAddress.address()).protocol() == QAbstractSocket::IPv4Protocol) {
-                quint32 addr;
-                int err = LiFindExternalAddressIP4("stun.moonlight-stream.org", 3478, &addr);
-                if (err == 0) {
-                    newComputer->setRemoteAddress(QHostAddress(qFromBigEndian(addr)));
-                }
-                else {
-                    qWarning() << "STUN failed to get WAN address:" << err;
-                }
-            }
-
             if (!m_MdnsIpv6Address.isNull()) {
                 Q_ASSERT(QHostAddress(m_MdnsIpv6Address.address()).protocol() == QAbstractSocket::IPv6Protocol);
                 newComputer->ipv6Address = m_MdnsIpv6Address;
@@ -1015,12 +984,6 @@ private:
         else {
             newComputer->manualAddress = m_Address;
         }
-
-        QHostAddress hostAddress(m_Address.address());
-        bool addressIsSiteLocalV4 =
-                hostAddress.isInSubnet(QHostAddress("10.0.0.0"), 8) ||
-                hostAddress.isInSubnet(QHostAddress("172.16.0.0"), 12) ||
-                hostAddress.isInSubnet(QHostAddress("192.168.0.0"), 16);
 
         {
             // Check if this PC already exists using opportunistic read lock
@@ -1070,19 +1033,6 @@ private:
 
                 // Drop the lock before notifying
                 m_ComputerManager->m_Lock.unlock();
-
-                // If this wasn't added via mDNS but it is a RFC 1918 IPv4 address and not a VPN,
-                // go ahead and do the STUN request now to populate an external address.
-                if (!m_Mdns && addressIsSiteLocalV4 && newComputer->getActiveAddressReachability() != NvComputer::RI_VPN) {
-                    quint32 addr;
-                    int err = LiFindExternalAddressIP4("stun.moonlight-stream.org", 3478, &addr);
-                    if (err == 0) {
-                        newComputer->setRemoteAddress(QHostAddress(qFromBigEndian(addr)));
-                    }
-                    else {
-                        qWarning() << "STUN failed to get WAN address:" << err;
-                    }
-                }
 
                 // For non-mDNS clients, let them know it succeeded
                 if (!m_Mdns) {

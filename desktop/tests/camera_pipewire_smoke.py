@@ -128,18 +128,29 @@ context.objects = [
             command("/usr/bin/python3", mock, "--mode", "allow")
             if with_camera:
                 print(command(binary), end="", flush=True)
+                print(command(binary, "--interrupt-loop"), end="", flush=True)
                 print(command(binary, "--fail-send", warning="camera transport send failed"), end="", flush=True)
                 print(command(binary, "--capture-retry"), end="", flush=True)
-                for mode, argument in [("deny", "--deny"), ("dismiss", "--deny"), ("remote-error", "--deny"), ("cancel", "--cancel-portal"), ("revoke", "--revoke")]:
+                print(command(binary, "--worker-fail-send"), end="", flush=True)
+                for mode, argument in [("deny", "--deny"), ("dismiss", "--portal-failed"), ("remote-error", "--remote-error"), ("remote-denied", "--deny"), ("cancel", "--cancel-portal"), ("revoke", "--revoke")]:
                     command("/usr/bin/python3", mock, "--mode", mode)
                     warning = {"deny": "portal permission was denied or dismissed",
                                "dismiss": "portal permission request was cancelled or failed",
                                "remote-error": "portal PipeWire remote could not be opened",
+                               "remote-denied": "portal PipeWire remote could not be opened",
                                "revoke": "PipeWire connection failed or access was revoked"}.get(mode)
                     print(command(binary, argument, warning=warning), end="", flush=True)
                     stats = json.loads(command("/usr/bin/python3", mock, "--stats"))
                     assert stats["opened"] == (1 if mode == "revoke" else 0), stats
                     if mode == "cancel": assert stats["closed"] == 1, stats
+                # Lose an established socket, then fail OpenPipeWireRemote twice
+                # before the private server is usable again. Each attempt must
+                # reauthorize; no denial/failed-open may silently bypass it.
+                command("/usr/bin/python3", mock, "--mode", "reopen-error")
+                print(command(binary, "--recover-remote"), end="", flush=True)
+                stats = json.loads(command("/usr/bin/python3", mock, "--stats"))
+                assert stats == {"opened": 2, "closed": 0, "authorized": 4, "remote_calls": 4}, stats
+                print("Private portal: socket loss + two failed remote reopens recover after four fresh authorizations", flush=True)
                 command("/usr/bin/python3", mock, "--mode", "allow")
                 print(command(binary, "--device-missing", warning="no matching camera became available through the portal before timeout"), end="", flush=True)
                 nodes = json.loads(command("pw-dump"))
@@ -166,20 +177,23 @@ context.objects = [
             else:
                 print(command(binary, "--empty", warning="no matching camera became available through the portal before timeout"), end="", flush=True)
                 print(command(binary, "--cancel-enumeration"), end="", flush=True)
+                print(command(binary, "--retry-stop"), end="", flush=True)
                 # Portal permissions can expose the camera after the client's
                 # core syncs completed. Publish a node only after it is waiting.
                 with (scratch / "delayed-camera.log").open("w+") as capture_log:
-                    capture = subprocess.Popen([binary], env=env, stdout=capture_log, stderr=subprocess.STDOUT)
+                    capture = subprocess.Popen([binary, "--recover-device"], env=env, stdout=capture_log, stderr=subprocess.STDOUT)
                     processes.append(capture)
-                    time.sleep(1)
-                    assert capture.poll() is None, "Capture gave up before asynchronous camera visibility"
+                    time.sleep(6)
+                    assert capture.poll() is None, "Camera worker gave up instead of retrying unavailable device"
                     command("pw-cli", "create-node", "spa-node-factory", '{ factory.name = videotestsrc node.name = samsung_camera_test node.description = "Samsung Intel Camera" media.class = Video/Source media.role = Camera node.driver = true object.linger = true node.param.Props = { live = true patternType = 1 } }')
                     status = capture.wait(timeout=10)
                     capture_log.seek(0)
                     output = capture_log.read()
                     assert status == 0, output
                     print(output, end="", flush=True)
-                    print("Private portal: delayed camera visibility after core enumeration passed", flush=True)
+                    assert "Camera waiting for device recovery" in output, output
+                    assert "automatic capture recovery" in output, output
+                    print("Private portal: camera worker recovers after device becomes available, same session", flush=True)
         finally:
             for process in reversed(processes):
                 if process.poll() is None:

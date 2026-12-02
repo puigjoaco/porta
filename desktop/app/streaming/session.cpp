@@ -1966,8 +1966,27 @@ bool Session::startConnectionAsync()
 
     QString rtspSessionUrl;
 
+    // Discovery may have last seen the host over VPN. Revalidate all endpoints
+    // in LAN-first order immediately before launch/resume and keep one endpoint
+    // for HTTP and RTSP throughout connection startup.
+    QNetworkAccessManager addressManager;
+    bool addressChanged = false;
+    if (!m_Computer->pollAddresses(&addressManager, addressChanged, [this] { return bool(m_InterruptRequested); })) {
+        if (!m_InterruptRequested) {
+            emit launchFailure(FK_NO_RESPONSE, tr("Host is unreachable"));
+            emit displayLaunchError(tr("Host is unreachable"));
+        }
+        return false;
+    }
+
+    if (m_InterruptRequested) return false;
+    NvComputer connectionComputer;
+    {
+        QReadLocker guard(&m_Computer->lock);
+        connectionComputer = *m_Computer;
+    }
     try {
-        NvHTTP http(m_Computer);
+        NvHTTP http(&connectionComputer);
         connect(&http, &NvHTTP::requestStarted, &http, [this](QNetworkReply* reply) {
             connect(this, &Session::interruptRequested, reply, &QNetworkReply::abort, Qt::QueuedConnection);
             if (m_InterruptRequested) {
@@ -2013,7 +2032,7 @@ bool Session::startConnectionAsync()
         return false;
     }
 
-    QByteArray hostnameStr = m_Computer->activeAddress.address().toUtf8();
+    QByteArray hostnameStr = connectionComputer.activeAddress.address().toUtf8();
     QByteArray siAppVersion = m_Computer->appVersion.toUtf8();
 
     SERVER_INFORMATION hostInfo;
@@ -2052,7 +2071,7 @@ bool Session::startConnectionAsync()
 
         // getActiveAddressReachability() does network I/O, so we only attempt to check
         // reachability if we've already contacted the PC successfully.
-        switch (m_Computer->getActiveAddressReachability()) {
+        switch (connectionComputer.getActiveAddressReachability()) {
         case NvComputer::RI_LAN:
             // This address is on-link, so treat it as a local address
             // even if it's not in RFC 1918 space or it's an IPv6 address.

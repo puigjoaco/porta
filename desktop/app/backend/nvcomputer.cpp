@@ -6,6 +6,7 @@
 #include <QHostInfo>
 #include <QNetworkInterface>
 #include <QNetworkProxy>
+#include <QTimer>
 
 #define SER_NAME "hostname"
 #define SER_UUID "uuid"
@@ -67,13 +68,138 @@ NvComputer::NvComputer(QSettings& settings)
     this->activeHttpsPort = 0;
 }
 
-void NvComputer::setRemoteAddress(QHostAddress address)
+namespace {
+bool privateV4(const QHostAddress& address)
 {
-    QWriteLocker lock(&this->lock);
+    return address.isInSubnet(QHostAddress("10.0.0.0"), 8) ||
+           address.isInSubnet(QHostAddress("172.16.0.0"), 12) ||
+           address.isInSubnet(QHostAddress("192.168.0.0"), 16);
+}
 
-    Q_ASSERT(this->externalPort != 0);
+QString queryIdentity(NvHTTP& http, const QSslCertificate& certificate, const QString& uuid, bool& mismatch,
+                      const std::function<bool()>& stopping)
+{
+    if (stopping) QObject::connect(&http, &NvHTTP::requestStarted, &http, [stopping](QNetworkReply* reply) {
+        auto* timer = new QTimer(reply);
+        QObject::connect(timer, &QTimer::timeout, reply, [reply, stopping] {
+            if (stopping()) reply->abort();
+        });
+        timer->start(25);
+        if (stopping()) reply->abort();
+    });
+    auto info = http.getServerInfo(NvHTTP::NVLL_NONE, true);
+    mismatch = NvHTTP::getXmlString(info, "uniqueid") != uuid;
+    if (!mismatch && !certificate.isNull()) {
+        http.setServerCert(certificate);
+        info = http.getServerInfo(NvHTTP::NVLL_NONE, true, /*allowHttpFallback=*/false);
+        mismatch = NvHTTP::getXmlString(info, "uniqueid") != uuid;
+    }
+    return info;
+}
 
-    this->remoteAddress = NvAddress(address, this->externalPort);
+bool physicalLan(const NvAddress& endpoint)
+{
+    const QHostAddress address(endpoint.address());
+    if (address.isNull()) return false;
+    for (const auto& nic : QNetworkInterface::allInterfaces()) {
+        if (!(nic.flags() & QNetworkInterface::IsUp) ||
+            (nic.flags() & (QNetworkInterface::IsLoopBack | QNetworkInterface::IsPointToPoint))) continue;
+        if (nic.type() != QNetworkInterface::Ethernet && nic.type() != QNetworkInterface::Wifi) continue;
+        for (const auto& entry : nic.addressEntries())
+            if (entry.prefixLength() > 0 && address.isInSubnet(entry.ip(), entry.prefixLength())) return true;
+    }
+    return false;
+}
+}
+
+void NvComputer::rejectAddress(NvAddress address)
+{
+    QWriteLocker guard(&lock);
+    for (auto* learned : {&localAddress, &remoteAddress, &ipv6Address, &activeAddress, &advertisedRemoteAddress})
+        if (*learned == address) *learned = NvAddress();
+    if (!rejectedAddresses.contains(address)) rejectedAddresses.append(address);
+}
+
+bool NvComputer::pollAddress(NvAddress address, QNetworkAccessManager* manager, bool& changed,
+                             const std::function<bool()>& stopping)
+{
+    QSslCertificate certificate;
+    bool nvidia;
+    QString expectedUuid, expectedName;
+    {
+        QReadLocker guard(&lock);
+        certificate = serverCert;
+        nvidia = isNvidiaServerSoftware;
+        expectedUuid = uuid;
+        expectedName = name;
+    }
+    // Check HTTP identity before TLS: another host's pinned certificate would
+    // otherwise fail first and leave a stale wrong endpoint in the poll list.
+    NvHTTP http(address, 0, {}, !nvidia, manager);
+    try {
+        bool mismatch;
+        const auto info = queryIdentity(http, certificate, expectedUuid, mismatch, stopping);
+        if (mismatch) {
+            qInfo() << "Discarding address for unexpected PC" << NvHTTP::getXmlString(info, "hostname") << "looking for" << expectedName;
+            rejectAddress(address);
+            changed = true;
+            return false;
+        }
+        NvComputer response(http, info);
+        // This endpoint has now proven ownership, even if ExternalIP is absent.
+        {
+            QReadLocker guard(&lock);
+            if (address == remoteAddress || address == advertisedRemoteAddress) response.remoteAddress = address;
+        }
+        changed |= update(response);
+        return true;
+    } catch (...) { return false; }
+}
+
+void NvComputer::probeRemoteAddress(QNetworkAccessManager* manager, bool& changed,
+                                    const std::function<bool()>& stopping)
+{
+    NvAddress candidate;
+    QSslCertificate certificate;
+    QString expectedUuid;
+    bool nvidia;
+    {
+        QWriteLocker guard(&lock);
+        candidate = advertisedRemoteAddress;
+        if (candidate.isNull() || candidate == remoteAddress || candidate == lastProbedRemoteAddress ||
+            rejectedAddresses.contains(candidate)) return;
+        lastProbedRemoteAddress = candidate;
+        certificate = serverCert;
+        expectedUuid = uuid;
+        nvidia = isNvidiaServerSoftware;
+    }
+    // Probe an advertisement once while the known-good endpoint is reachable.
+    // A hairpin/NAT failure must not change its online state or active endpoint.
+    NvHTTP http(candidate, 0, {}, !nvidia, manager);
+    try {
+        bool mismatch;
+        queryIdentity(http, certificate, expectedUuid, mismatch, stopping);
+        if (mismatch) {
+            rejectAddress(candidate);
+            changed = true;
+            return;
+        }
+        QWriteLocker guard(&lock);
+        if (advertisedRemoteAddress == candidate && remoteAddress != candidate) {
+            remoteAddress = candidate;
+            changed = true;
+        }
+    } catch (...) { /* Keep the candidate for fallback, but never persist it. */ }
+}
+
+bool NvComputer::pollAddresses(QNetworkAccessManager* manager, bool& changed,
+                              const std::function<bool()>& stopping)
+{
+    for (const auto& address : uniqueAddresses()) {
+        if (stopping && stopping()) return false;
+        if (pollAddress(address, manager, changed, stopping)) return true;
+    }
+    return false;
 }
 
 void NvComputer::serialize(QSettings& settings, bool serializeApps) const
@@ -176,7 +302,9 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
 
     // We can get an IPv4 loopback address if we're using the GS IPv6 Forwarder
     this->localAddress = NvAddress(NvHTTP::getXmlString(serverInfo, "LocalIP"), http.httpPort());
-    if (this->localAddress.address().startsWith("127.")) {
+    // Hosts report their request's local socket address here. VPN/WAN polls
+    // must never replace a previously discovered RFC1918 LAN address.
+    if (!privateV4(QHostAddress(this->localAddress.address()))) {
         this->localAddress = NvAddress();
     }
 
@@ -192,13 +320,11 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
         this->externalPort = http.httpPort();
     }
 
-    QString remoteAddress = NvHTTP::getXmlString(serverInfo, "ExternalIP");
-    if (!remoteAddress.isEmpty()) {
-        this->remoteAddress = NvAddress(remoteAddress, this->externalPort);
-    }
-    else {
-        this->remoteAddress = NvAddress();
-    }
+    advertisedRemoteAddress = NvAddress(NvHTTP::getXmlString(serverInfo, "ExternalIP"), this->externalPort);
+    // An advertised IP (often shared NAT) is only a candidate until queried and
+    // its UUID checked. Never persist a different machine's forwarding address.
+    if (!advertisedRemoteAddress.isNull() && advertisedRemoteAddress == http.address())
+        remoteAddress = advertisedRemoteAddress;
 
     // Real Nvidia host software (GeForce Experience and RTX Experience) both use the 'Mjolnir'
     // codename in the state field and no version of Sunshine does. We can use this to bypass
@@ -499,10 +625,14 @@ QVector<NvAddress> NvComputer::uniqueAddresses() const
     uniqueAddressList.append(remoteAddress);
     uniqueAddressList.append(ipv6Address);
     uniqueAddressList.append(manualAddress);
+    uniqueAddressList.append(advertisedRemoteAddress);
+    std::stable_sort(uniqueAddressList.begin(), uniqueAddressList.end(), [](const NvAddress& a, const NvAddress& b) {
+        return physicalLan(a) && !physicalLan(b);
+    });
 
     // Prune duplicates (always giving precedence to the first)
     for (int i = 0; i < uniqueAddressList.count(); i++) {
-        if (uniqueAddressList[i].isNull()) {
+        if (uniqueAddressList[i].isNull() || rejectedAddresses.contains(uniqueAddressList[i])) {
             uniqueAddressList.remove(i);
             i--;
             continue;
@@ -516,9 +646,6 @@ QVector<NvAddress> NvComputer::uniqueAddresses() const
         }
     }
 
-    // We must have at least 1 address
-    Q_ASSERT(!uniqueAddressList.isEmpty());
-
     return uniqueAddressList;
 }
 
@@ -530,8 +657,15 @@ bool NvComputer::update(const NvComputer& that)
     QWriteLocker thisLock(&this->lock);
     QReadLocker thatLock(&that.lock);
 
-    // UUID may not change or we're talking to a new PC
-    Q_ASSERT(this->uuid == that.uuid);
+    // Also enforce this in release builds, including add/refresh races.
+    if (this->uuid != that.uuid) return false;
+
+    // A successful explicit add/mDNS refresh proves ownership of its contacted
+    // endpoint again. Do not rehabilitate any merely advertised addresses.
+    if (!that.activeAddress.isNull() && rejectedAddresses.removeAll(that.activeAddress)) {
+        if (lastProbedRemoteAddress == that.activeAddress) lastProbedRemoteAddress = NvAddress();
+        changed = true;
+    }
 
 #define ASSIGN_IF_CHANGED(field)       \
     if (this->field != that.field) {   \
@@ -559,7 +693,13 @@ bool NvComputer::update(const NvComputer& that)
     }
     ASSIGN_IF_CHANGED_AND_NONEMPTY(macAddress);
     ASSIGN_IF_CHANGED_AND_NONNULL(localAddress);
-    ASSIGN_IF_CHANGED_AND_NONNULL(remoteAddress);
+    // Clear obsolete STUN-derived endpoints and changed advertisements. A
+    // validated endpoint can survive polls through another interface only while
+    // the host continues advertising it.
+    if (!that.remoteAddress.isNull() || remoteAddress != that.advertisedRemoteAddress) {
+        ASSIGN_IF_CHANGED(remoteAddress);
+    }
+    ASSIGN_IF_CHANGED(advertisedRemoteAddress);
     ASSIGN_IF_CHANGED_AND_NONNULL(ipv6Address);
     ASSIGN_IF_CHANGED_AND_NONNULL(manualAddress);
     ASSIGN_IF_CHANGED(activeHttpsPort);

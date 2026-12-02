@@ -133,13 +133,14 @@ NvHTTP::getCurrentGame(QString serverInfo)
 }
 
 QString
-NvHTTP::getServerInfo(NvLogLevel logLevel, bool fastFail)
+NvHTTP::getServerInfo(NvLogLevel logLevel, bool fastFail, bool allowHttpFallback)
 {
     QString serverInfo;
 
     // Check if we have a pinned cert and HTTPS port for this host yet
     if (!m_ServerCert.isNull() && httpsPort() != 0)
     {
+        bool receivedPinnedResponse = false;
         try
         {
             // Always try HTTPS first, since it properly reports
@@ -149,14 +150,19 @@ NvHTTP::getServerInfo(NvLogLevel logLevel, bool fastFail)
                                                 nullptr,
                                                 fastFail ? FAST_FAIL_TIMEOUT_MS : REQUEST_TIMEOUT_MS,
                                                 logLevel);
+            // Pin/transport failures throw before this point. An XML 401 below
+            // is the authenticated host revoking this client's authorization.
+            receivedPinnedResponse = true;
             // Throws if the request failed
             verifyResponseStatus(serverInfo);
         }
         catch (const GfeHttpResponseException& e)
         {
-            if (e.getStatusCode() == 401)
+            if (e.getStatusCode() == 401 && (allowHttpFallback || receivedPinnedResponse))
             {
-                // Certificate validation error, fallback to HTTP
+                // Discovery/re-pairing may fall back, but identity verification
+                // must never accept an HTTP response after pinned TLS failed.
+                // A pinned host's XML 401 still needs its HTTP unpaired status.
                 serverInfo = openConnectionToString(m_BaseUrlHttp,
                                                     "serverinfo",
                                                     nullptr,
@@ -191,7 +197,7 @@ NvHTTP::getServerInfo(NvLogLevel logLevel, bool fastFail)
         // If we just needed to determine the HTTPS port, we'll try again over
         // HTTPS now that we have the port number
         if (!m_ServerCert.isNull()) {
-            return getServerInfo(logLevel, fastFail);
+            return getServerInfo(logLevel, fastFail, allowHttpFallback);
         }
     }
 

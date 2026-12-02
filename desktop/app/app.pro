@@ -232,6 +232,7 @@ HEADERS += \
     settings/compatfetcher.h \
     settings/mappingfetcher.h \
     utils.h \
+    lifetimelogger.h \
     backend/computerseeker.h \
     backend/identitymanager.h \
     backend/nvcomputer.h \

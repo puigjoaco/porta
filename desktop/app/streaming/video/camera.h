@@ -3,13 +3,20 @@
 #include "camerapacketizer.h"
 #include <QThread>
 #include <atomic>
+#include <QMutex>
+#include <QWaitCondition>
 
 class CameraCapture : public QThread
 {
 public:
     explicit CameraCapture(CameraPacketizer::Sender send);
     ~CameraCapture() override;
-    void requestStop() { m_Stopping.store(true); }
+    void requestStop()
+    {
+        QMutexLocker guard(&m_RetryMutex);
+        m_Stopping.store(true);
+        m_RetryWake.wakeAll();
+    }
     void stop();
     void begin(const QString& device);
     std::function<void(bool)> stateChanged; // true only after a frame was sent; false on failure
@@ -19,5 +26,7 @@ private:
     CameraPacketizer::Sender m_Send;
     QString m_Device;
     std::atomic<bool> m_Stopping{false};
+    QMutex m_RetryMutex;
+    QWaitCondition m_RetryWake;
     uint32_t m_Sequence = 0; // Worker-only; runs never overlap.
 };

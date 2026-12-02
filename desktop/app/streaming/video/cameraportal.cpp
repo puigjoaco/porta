@@ -1,5 +1,6 @@
 #include "cameraportal.h"
 #include <QDBusConnection>
+#include <QDBusError>
 #include <QDBusMessage>
 #include <QDBusObjectPath>
 #include <QDBusPendingCallWatcher>
@@ -12,6 +13,15 @@
 #include <SDL.h>
 #include <fcntl.h>
 
+namespace {
+bool permissionRejected(const QDBusError& error)
+{
+    return error.type() == QDBusError::AccessDenied ||
+           error.name() == "org.freedesktop.portal.Error.NotAllowed" ||
+           error.name() == "org.freedesktop.portal.Error.Cancelled";
+}
+}
+
 CameraPortal::~CameraPortal()
 {
     if (!m_ConnectionName.isEmpty()) QDBusConnection::disconnectFromBus(m_ConnectionName);
@@ -23,7 +33,7 @@ void CameraPortal::response(uint code, const QVariantMap&)
     m_Responded = true;
 }
 
-int CameraPortal::open(const std::atomic<bool>& stopping)
+int CameraPortal::open(const std::atomic<bool>& stopping, bool reportErrors)
 {
     if (stopping.load()) return -1;
     // A private connection gives each attempt an independent request namespace
@@ -62,12 +72,16 @@ int CameraPortal::open(const std::atomic<bool>& stopping)
                 connect(&watcher, &QDBusPendingCallWatcher::finished, &loop, [&] {
                     QDBusPendingReply<QDBusObjectPath> reply = watcher;
                     accessFailed = reply.isError() || reply.value().path() != requestPath;
+                    if (reply.isError() && permissionRejected(reply.error())) m_Retryable = false;
                     if (accessFailed) loop.quit();
                 });
                 poll.start(25);
                 deadline.start(120000);
                 loop.exec();
                 poll.stop(); deadline.stop();
+                // Response 1 is a user's denial/cancellation. Response 2 and
+                // service/socket failures retry with fresh authorization.
+                if (m_Responded && m_Response == 1) m_Retryable = false;
                 failure = timedOut ? "portal permission request timed out" : accessFailed ? "portal permission request failed" :
                           m_Response == 1 ? "portal permission was denied or dismissed" : "portal permission request was cancelled or failed";
                 if (!stopping.load() && !timedOut && !accessFailed && m_Responded && m_Response == 0) {
@@ -85,6 +99,7 @@ int CameraPortal::open(const std::atomic<bool>& stopping)
                     poll.stop(); deadline.stop();
                     if (!stopping.load() && !timedOut && remoteWatcher.isFinished()) {
                         QDBusPendingReply<QDBusUnixFileDescriptor> reply = remoteWatcher;
+                        if (reply.isError() && permissionRejected(reply.error())) m_Retryable = false;
                         if (!reply.isError() && reply.value().isValid()) {
                             fd = fcntl(reply.value().fileDescriptor(), F_DUPFD_CLOEXEC, 0);
                             if (fd < 0) failure = "portal PipeWire descriptor duplication failed";
@@ -99,7 +114,7 @@ int CameraPortal::open(const std::atomic<bool>& stopping)
             }
         }
     }
-    if (fd < 0 && !stopping.load()) {
+    if (fd < 0 && !stopping.load() && reportErrors) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Camera unavailable: %s; continuing stream", failure);
     }
     return fd;

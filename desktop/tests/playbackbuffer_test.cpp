@@ -82,9 +82,41 @@ static void testMuteTransitions()
     assert(buffer.caughtUp() == caughtUp);
 }
 
+static void testTransportBurstDuringRecovery()
+{
+    PlaybackBuffer buffer;
+    buffer.configure(48000, 2, 240, 480);
+    std::vector<float> packet(480, 0.5f), output(960);
+    for (int i = 0; i < 2; ++i) assert(buffer.push(packet.data(), packet.size()));
+    buffer.render(output.data(), output.size(), 0);
+    buffer.render(output.data(), output.size(), 10); // Real outage, target grows.
+    assert(buffer.target() == 1920);
+    // Exercise the grown 40 ms target seen in the Galaxybook session.
+    for (int cycle = 0; cycle < 2; ++cycle) {
+        while (buffer.queued() < buffer.target()) assert(buffer.push(packet.data(), packet.size()));
+        while (buffer.queued()) buffer.render(output.data(), output.size(), 10);
+        buffer.render(output.data(), output.size(), 10);
+    }
+    assert(buffer.target() == 3840);
+    const auto played = buffer.played();
+    const auto underruns = buffer.underruns();
+    // A Wi-Fi burst has 100 ms queued in transport, but no PCM ready. The
+    // previous unconditional >30 ms drop discarded the entire recovery target.
+    unsigned dropped = 0;
+    for (unsigned pending = 95; pending >= 5; pending -= 5) {
+        if (buffer.shouldDropTransport(pending)) ++dropped;
+        else if (buffer.canPush(packet.size())) assert(buffer.push(packet.data(), packet.size()));
+    }
+    assert(dropped > 0 && buffer.queued() >= buffer.target());
+    buffer.render(output.data(), output.size(), 20);
+    assert(buffer.played() == played + output.size() && buffer.recoverySilence() == 0);
+    assert(buffer.underruns() == underruns);
+}
+
 int main()
 {
     testMuteTransitions();
+    testTransportBurstDuringRecovery();
     PlaybackBuffer buffer;
     buffer.configure(48000, 2, 240, 480);
     std::vector<float> packet(480, 0.5f), output(960);

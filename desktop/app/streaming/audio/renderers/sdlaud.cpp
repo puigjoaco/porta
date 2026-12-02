@@ -134,11 +134,14 @@ void SdlAudioRenderer::setMuted(bool muted)
 bool SdlAudioRenderer::submitAudio(int bytesWritten)
 {
     if (bytesWritten <= 0) return true;
-    // Drop stale transport backlog just as before; it must not turn into A/V drift.
-    if (LiGetPendingAudioDuration() > 30) { ++m_TransportDrops; return true; }
     for (unsigned i = 0; i < 100; ++i) {
         if (SDL_GetAudioDeviceStatus(m_AudioDevice) == SDL_AUDIO_STOPPED) return false;
         SDL_LockAudioDevice(m_AudioDevice);
+        if (m_Playback.shouldDropTransport(LiGetPendingAudioDuration())) {
+            ++m_TransportDrops;
+            SDL_UnlockAudioDevice(m_AudioDevice);
+            return true;
+        }
         const unsigned count = unsigned(bytesWritten) / sizeof(float);
         const bool ready = m_Playback.canPush(count);
         const bool queued = ready && m_Playback.push(static_cast<float*>(m_AudioBuffer), count);
