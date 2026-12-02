@@ -75,6 +75,31 @@ namespace {
   }
 }  // namespace
 
+/** @brief A module removed after introspection is released idempotently during layout replacement. */
+TEST(PortaAudioIntegration, DisappearedSinkDoesNotBlockLayoutReplacement) {
+  if (!std::getenv("SUNSHINE_TEST_MICROPHONE_INTEGRATION")) {
+    GTEST_SKIP() << "Requires the private PipeWire/Pulse integration harness";
+  }
+  auto control = platf::audio_control();
+  ASSERT_NE(control, nullptr);
+  const auto info = control->sink_info();
+  ASSERT_TRUE(info && info->null);
+  auto restore = util::fail_guard([&]() {
+    control->set_sink(info->host);
+  });
+  ASSERT_EQ(control->set_sink(info->null->stereo), 0);
+  for (const auto &sink : pulse_query("pactl --format=json list sinks")) {
+    if (sink["name"] == info->null->stereo) {
+      const auto command = "pactl unload-module " + std::to_string(sink["owner_module"].get<unsigned>());
+      ASSERT_EQ(std::system(command.c_str()), 0);
+    }
+  }
+  // The controller still has the removed stereo module's index. Previously the
+  // NoEntity response aborted replacement and teardown tried that index again.
+  ASSERT_EQ(control->set_sink(info->null->surround51), 0);
+  EXPECT_EQ(pulse_query("pactl --format=json info")["default_sink_name"], info->null->surround51);
+}
+
 /** @brief An older host retains its microphone lease; the new host creates no duplicate. */
 TEST(PortaAudioIntegration, LegacyMicrophoneOwnerPreventsDuplicateCreation) {
   if (!std::getenv("SUNSHINE_TEST_MICROPHONE_INTEGRATION")) {

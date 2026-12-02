@@ -438,12 +438,12 @@ namespace platf {
       }
 
       /**
-       * @brief Unload a Sunshine-created PulseAudio null sink.
+       * @brief Release an owned PulseAudio null sink, including an already-removed module.
        *
-       * @param i PulseAudio introspection info supplied to the callback.
+       * @param i Owned module index, invalidated after successful or already-absent removal.
        * @return 0 when the sink is absent or unloaded; nonzero on PulseAudio failure.
        */
-      int unload_null(std::uint32_t i) {
+      int unload_null(std::uint32_t &i) {
         if (i == PA_INVALID_INDEX) {
           return 0;
         }
@@ -451,16 +451,26 @@ namespace platf {
         auto alarm = safe::make_alarm<int>();
 
         op_t op {
-          pa_context_unload_module(ctx.get(), i, success_cb, alarm.get())
+          pa_context_unload_module(ctx.get(), i, [](pa_context *context, int success, void *userdata) {
+            // Introspection is a snapshot: PipeWire or another recovering host
+            // may remove the module before our cleanup. Capture the operation's
+            // error here, before another asynchronous request can overwrite it.
+            const auto error = success ? PA_OK : pa_context_errno(context);
+            static_cast<safe::alarm_raw_t<int> *>(userdata)->ring(error == PA_ERR_NOENTITY ? PA_OK : error);
+          },
+                                   alarm.get())
         };
 
+        if (!op) {
+          return -1;
+        }
         alarm->wait();
 
         if (*alarm->status()) {
-          BOOST_LOG(error) << "Couldn't unload null-sink with index ["sv << i << "]: "sv << pa_strerror(pa_context_errno(ctx.get()));
+          BOOST_LOG(error) << "Couldn't unload null-sink with index ["sv << i << "]: "sv << pa_strerror(*alarm->status());
           return -1;
         }
-
+        i = PA_INVALID_INDEX;
         return 0;
       }
 
@@ -619,14 +629,12 @@ namespace platf {
           if (unload_null(module)) {
             return -1;
           }
-          module = PA_INVALID_INDEX;
         }
         legacy_modules.clear();
         for (auto module : {&index.stereo, &index.surround51, &index.surround71}) {
           if (unload_null(*module)) {
             return -1;
           }
-          *module = PA_INVALID_INDEX;
         }
         *selected = load_null(sink.c_str(), mapping, channels);
         return *selected == PA_INVALID_INDEX ? -1 : 0;
@@ -802,7 +810,7 @@ namespace platf {
 
       ~server_t() override {
 #ifdef SUNSHINE_BUILD_PORTA
-        for (auto module : legacy_modules) {
+        for (auto &module : legacy_modules) {
           unload_null(module);
         }
 #endif

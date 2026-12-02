@@ -112,7 +112,7 @@ namespace platf::testing {
 namespace video::testing {
   extern bool force_sync_capture;
   extern std::atomic<int> fail_first_encode_width;
-}
+}  // namespace video::testing
 
 namespace platf {
   void kwin_watch_compositor(const std::shared_ptr<display_recovery_t> &recovery, bool exclusive, bool unavailable);
@@ -765,6 +765,17 @@ namespace kwin {
       lease->test_channel = std::move(channel);
       return lease;
     }
+
+    /** @brief Observe whether the worker has consumed its pending effects request. */
+    static bool effects_pending(exclusive_t &lease) {
+      return lease.effects_dirty.load();
+    }
+
+    /** @brief Read the recovery latch after all serialized guardian I/O completes. */
+    static bool deferred(exclusive_t &lease) {
+      std::scoped_lock lock(lease.mutex, lease.io_mutex);
+      return lease.recovery_deferred;
+    }
   };
 }  // namespace kwin
 
@@ -802,9 +813,14 @@ protected:
             });
           }
           actions.push_back(action);
+          if (action == exit_action) {
+            exit_action.clear();
+            break;
+          }
+          const bool closing = session_closing;
           const bool ok = action != fail_action;
           lock.unlock();
-          const auto response = nlohmann::json {{"ok", ok}, {"request_id", command.at("request_id")}}.dump() + "\n";
+          const auto response = nlohmann::json {{"ok", ok}, {"session_closing", closing}, {"request_id", command.at("request_id")}}.dump() + "\n";
           if (send(socket, response.data(), response.size(), MSG_NOSIGNAL) < 0) {
             break;
           }
@@ -855,6 +871,8 @@ protected:
   unsigned effects_requests = 0;  ///< Number of active-stream requests observed.
   std::atomic_uint connections = 0;  ///< Number of guardian connections opened.
   bool stall_effects = false;  ///< Hold an effects reply until teardown has been measured.
+  std::string exit_action;  ///< Close the lifeline once instead of acknowledging this command.
+  bool session_closing = false;  ///< Emulate the guardian detecting a disappearing desktop.
   std::string fail_action;  ///< Guardian command to reject for fallback tests.
   std::vector<std::string> actions;  ///< Accepted command order for display recovery assertions.
 };
@@ -914,6 +932,122 @@ TEST_F(KwinEffectsWorkerTest, RepeatedEffectsFailuresKeepRetryCadence) {
   const auto started = std::chrono::steady_clock::now();
   ASSERT_TRUE(wait_effects(3));
   EXPECT_GE(std::chrono::steady_clock::now() - started, std::chrono::milliseconds(200));
+}
+
+TEST_F(KwinEffectsWorkerTest, LostGuardianDefersFailedRecoveryWithoutRespawning) {
+  auto output = std::make_shared<int>(42);
+  ASSERT_TRUE(lease->prepare(output.get()));
+  ASSERT_TRUE(lease->begin(output.get(), "private-output"));
+  {
+    std::lock_guard lock(gate);
+    exit_action = "effects";
+    fail_action = "restore-outputs";
+  }
+  lease->stream_started(true);
+  ASSERT_TRUE(wait_effects(1));
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (!kwin::exclusive_test_peer::deferred(*lease) && std::chrono::steady_clock::now() < end) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  ASSERT_TRUE(kwin::exclusive_test_peer::deferred(*lease));
+  EXPECT_EQ(connections, 2);  // Exactly one emergency recovery guardian.
+  std::this_thread::sleep_for(std::chrono::milliseconds(800));
+  EXPECT_EQ(connections, 2);
+  const auto started = std::chrono::steady_clock::now();
+  lease->session_stopping(false);
+  lease->finish(std::move(output), 0);
+  lease->stream_stopped();
+  lease.reset();
+  EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::milliseconds(200));
+  EXPECT_EQ(connections, 2);
+}
+
+TEST_F(KwinEffectsWorkerTest, NewCaptureCanRecoverAfterAnEarlierBoundedRestoreFailed) {
+  auto output = std::make_shared<int>(42);
+  ASSERT_TRUE(lease->prepare(output.get()));
+  ASSERT_TRUE(lease->begin(output.get(), "private-output"));
+  {
+    std::lock_guard lock(gate);
+    fail_action = "restore";
+  }
+  lease->finish(std::move(output), 0);
+  ASSERT_TRUE(kwin::exclusive_test_peer::deferred(*lease));
+  {
+    std::lock_guard lock(gate);
+    fail_action.clear();
+  }
+  auto next = std::make_shared<int>(43);
+  ASSERT_TRUE(lease->prepare(next.get()));
+  ASSERT_TRUE(lease->begin(next.get(), "next-output"));
+  EXPECT_FALSE(kwin::exclusive_test_peer::deferred(*lease));
+  lease->finish(std::move(next), 0);
+  EXPECT_EQ(connections, 2);
+}
+
+TEST_F(KwinEffectsWorkerTest, NewCaptureRearmsEffectsConsumedWhileRecoveryWasDeferred) {
+  auto output = std::make_shared<int>(42);
+  ASSERT_TRUE(lease->prepare(output.get()));
+  ASSERT_TRUE(lease->begin(output.get(), "private-output"));
+  {
+    std::lock_guard lock(gate);
+    fail_action = "restore";
+  }
+  lease->finish(std::move(output), 0);
+  ASSERT_TRUE(kwin::exclusive_test_peer::deferred(*lease));
+  lease->stream_started(true);
+  // Force the observed ordering: the new stream's dirty bit is consumed by
+  // the worker while the earlier recovery latch still prevents applying it.
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (kwin::exclusive_test_peer::effects_pending(*lease) && std::chrono::steady_clock::now() < end) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  ASSERT_FALSE(kwin::exclusive_test_peer::effects_pending(*lease));
+  {
+    std::lock_guard lock(gate);
+    EXPECT_EQ(effects_requests, 0);
+    fail_action.clear();
+  }
+  auto next = std::make_shared<int>(43);
+  ASSERT_TRUE(lease->prepare(next.get()));
+  ASSERT_TRUE(lease->begin(next.get(), "next-output"));
+  EXPECT_TRUE(wait_effects(1));
+  lease->finish(std::move(next), 0);
+}
+
+TEST_F(KwinEffectsWorkerTest, HostShutdownDoesNotLaunchAnotherGuardian) {
+  const auto shutdown = mail::man->event<bool>(mail::shutdown);
+  shutdown->raise(true);
+  auto reset = util::fail_guard([&] {
+    shutdown->reset();
+  });
+  int output = 42;
+  EXPECT_FALSE(lease->prepare(&output));
+  EXPECT_EQ(connections, 0);
+}
+
+TEST_F(KwinEffectsWorkerTest, ClosingDesktopReplyStopsPolicyAndRecoveryRetries) {
+  auto output = std::make_shared<int>(42);
+  ASSERT_TRUE(lease->prepare(output.get()));
+  ASSERT_TRUE(lease->begin(output.get(), "private-output"));
+  {
+    std::lock_guard lock(gate);
+    session_closing = true;
+    fail_action = "effects";
+  }
+  lease->stream_started(true);
+  ASSERT_TRUE(wait_effects(1));
+  std::this_thread::sleep_for(std::chrono::milliseconds(800));
+  EXPECT_TRUE(kwin::exclusive_test_peer::deferred(*lease));
+  EXPECT_EQ(connections, 1);
+  lease->session_stopping(false);
+  lease->finish(std::move(output), 0);
+  lease->stream_stopped();
+  int next = 43;
+  EXPECT_FALSE(lease->prepare(&next));
+  lease.reset();
+  EXPECT_EQ(connections, 1);
+  EXPECT_EQ(std::count(actions.begin(), actions.end(), "effects"), 1);
+  EXPECT_EQ(std::count(actions.begin(), actions.end(), "restore-outputs"), 0);
 }
 
 INSTANTIATE_TEST_SUITE_P(DisplaySetup, KwinEffectsWorkerTest, ::testing::Values("prepare", "enter"));

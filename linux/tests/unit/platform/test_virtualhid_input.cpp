@@ -306,7 +306,7 @@ TEST_F(VirtualHidDeviceTest, AllocatesManualProfileAndTranslatesFullState) {
   EXPECT_EQ(context()->runtime->active_device_count(), active_devices_before_gamepad + 1);
 
   EXPECT_EQ(adapter->gamepad()->profile().gamepad_kind, lvh::GamepadProfileKind::dualsense);
-  EXPECT_TRUE(adapter->gamepad()->profile().name.starts_with("Sunshine "));
+  EXPECT_TRUE(adapter->gamepad()->profile().name.starts_with("Porta "));
   const auto &metadata = adapter->gamepad()->metadata();
   EXPECT_EQ(metadata.global_index, 1);
   EXPECT_EQ(metadata.client_relative_index, 4);
@@ -383,7 +383,7 @@ TEST_F(VirtualHidDeviceTest, FallsBackForUnknownManualProfileAndRandomizesPlaySt
   ASSERT_NE(fallback, nullptr);
   EXPECT_EQ(fallback->gamepad()->profile().gamepad_kind, lvh::GamepadProfileKind::xbox_series);
   EXPECT_EQ(fallback->gamepad()->metadata().client_type, lvh::ClientControllerType::unknown);
-  EXPECT_EQ(fallback->gamepad()->metadata().stable_id, "sunshine-gamepad-0");
+  EXPECT_EQ(fallback->gamepad()->metadata().stable_id, "porta-gamepad-0");
 
   config::input.virtualhid_randomize_mac = true;
   auto *randomized = allocate_gamepad("ds4"sv, LI_CTYPE_PS, 0, 1);
