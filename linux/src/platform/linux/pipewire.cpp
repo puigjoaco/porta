@@ -4,6 +4,7 @@
  */
 // standard includes
 #include <fstream>
+#include <unordered_map>
 
 // lib includes
 #include <gio/gio.h>
@@ -89,6 +90,18 @@ namespace pipewire {
     std::string err_msg;  ///< Last PipeWire error message reported by the stream.
   };
 
+  /** @brief Keep the callback loop alive until outstanding frame leases are released. */
+  struct buffer_return_state_t {
+    pw_thread_loop *loop = pw_thread_loop_new("Pipewire thread", nullptr);  ///< Loop guarding buffer returns and stream lifetime.
+    pw_stream *stream = nullptr;  ///< Null after the consumer disconnects.
+
+    /** @brief Stop the task-owned callback loop after the last lease is gone. */
+    ~buffer_return_state_t() {
+      pw_thread_loop_stop(loop);
+      pw_thread_loop_destroy(loop);
+    }
+  };
+
   /**
    * @brief PipeWire stream handle, format, and shared state pointer.
    */
@@ -97,6 +110,9 @@ namespace pipewire {
     struct spa_hook stream_listener {};  ///< Hook registering callbacks on the PipeWire stream.
     struct spa_video_info format {};  ///< Negotiated PipeWire video format.
     struct pw_buffer *current_buffer = nullptr;  ///< PipeWire buffer currently exposed to the capture thread.
+    std::shared_ptr<pw_buffer> current_dmabuf;  ///< Producer buffer retained until every captured image releases it.
+    std::shared_ptr<buffer_return_state_t> returns;  ///< Loop and stream used to return leased DMA-BUFs.
+    std::unordered_map<pw_buffer *, std::shared_ptr<bool>> buffer_validity;  ///< Per-allocation validity, including across pointer reuse.
     uint64_t drm_format = 0;  ///< DRM format.
     std::shared_ptr<shared_state_t> shared;  ///< State shared between PipeWire callbacks and the capture backend.
     std::mutex frame_mutex;  ///< Synchronizes access to the current PipeWire frame.
@@ -142,15 +158,20 @@ namespace pipewire {
     }
 
     bool data_owned = false;  ///< Whether img->data is owned by this image and must be freed.
+    std::shared_ptr<pw_buffer> buffer_owner;  ///< Prevent compositor reuse while the encoder reads the DMA-BUF.
   };
 
   /**
    * @brief PipeWire core, context, and stream setup used for screencast capture.
    */
   class pipewire_t {
+#ifdef SUNSHINE_TESTS
+    friend struct frame_lifetime_test_t;
+#endif
+
   public:
-    pipewire_t():
-        loop(pw_thread_loop_new("Pipewire thread", nullptr)) {
+    pipewire_t() {
+      stream_data.returns = returns;
       BOOST_LOG(debug) << "[pipewire] Start PW thread loop"sv;
       pw_thread_loop_start(loop);
     }
@@ -158,6 +179,7 @@ namespace pipewire {
     ~pipewire_t() {
       BOOST_LOG(debug) << "[pipewire] Destroying pipewire_t"sv;
       pw_thread_loop_lock(loop);
+      returns->stream = nullptr;
 
       // Lock the frame mutex to stop fill_img
       BOOST_LOG(debug) << "[pipewire] Stop fill_img"sv;
@@ -165,6 +187,7 @@ namespace pipewire {
         std::scoped_lock lock(stream_data.frame_mutex);
         stream_data.frame_ready = false;
         stream_data.current_buffer = nullptr;
+        stream_data.current_dmabuf.reset();
       }
 
       // Release pipewire stream
@@ -192,12 +215,10 @@ namespace pipewire {
         BOOST_LOG(debug) << "[pipewire] Close pipewire_fd"sv;
         close(fd);
       }
-      // Release pipewire thread loop
-      BOOST_LOG(debug) << "[pipewire] Stop PW thread loop"sv;
       pw_thread_loop_unlock(loop);
-      pw_thread_loop_stop(loop);
-      BOOST_LOG(debug) << "[pipewire] Destroy PW thread loop"sv;
-      pw_thread_loop_destroy(loop);
+      // Outstanding image leases may still need to lock the loop. Their shared
+      // return state destroys it after the final release, without touching the
+      // disconnected stream.
     }
 
     /**
@@ -330,6 +351,7 @@ namespace pipewire {
 
         BOOST_LOG(debug) << "[pipewire] Create PW stream"sv;
         stream_data.stream = pw_stream_new(core, "Porta screen capture", props);
+        returns->stream = stream_data.stream;
         pw_stream_add_listener(stream_data.stream, &stream_data.stream_listener, &stream_events, &stream_data);
 
         std::array<uint8_t, SPA_POD_BUFFER_SIZE> buffer;
@@ -448,6 +470,8 @@ namespace pipewire {
     void fill_img(platf::img_t *img) {
       pw_thread_loop_lock(loop);
       std::scoped_lock lock(stream_data.frame_mutex);
+      auto *img_descriptor = static_cast<img_descriptor_t *>(img);
+      img_descriptor->buffer_owner.reset();
 
       if (stream_data.shared && stream_data.shared->stream_dead.load()) {
         img->data = nullptr;
@@ -464,11 +488,12 @@ namespace pipewire {
 
       struct spa_buffer *buf = stream_data.current_buffer->buffer;
       if (buf->datas[0].chunk->size != 0) {
-        auto *img_descriptor = static_cast<img_descriptor_t *>(img);
         fill_img_metadata(img_descriptor, buf);
         img_descriptor->frame_timestamp = stream_data.dequeued_at;
         if (buf->datas[0].type == SPA_DATA_DmaBuf) {
+          img_descriptor->buffer_owner = std::move(stream_data.current_dmabuf);
           fill_img_dmabuf(img_descriptor, buf, stream_data);
+          stream_data.current_buffer = nullptr;
         } else {
           img->data = stream_data.front_buffer->data();
           img_descriptor->data_owned = false;
@@ -483,6 +508,26 @@ namespace pipewire {
     }
 
     /**
+     * @brief Tie a buffer lease to consumers rather than the reusable image pool.
+     * @param image Captured image whose consumers must retain its producer buffer.
+     */
+    static void retain_img(std::shared_ptr<platf::img_t> &image) {
+      auto *descriptor = static_cast<img_descriptor_t *>(image.get());
+      if (descriptor->buffer_owner) {
+        auto *ptr = image.get();
+        image = std::shared_ptr<platf::img_t>(ptr, [storage = image, buffer = std::move(descriptor->buffer_owner)](platf::img_t *) mutable {
+          // The capture pool keeps storage alive even after every encoder has
+          // finished. Its idle reference must not pin the producer's buffers.
+          // Weak completion references can outlive the last consumer: release
+          // these here rather than waiting for the deleter itself to be freed.
+          buffer.reset();
+          storage.reset();
+        });
+        descriptor->consumer = image;
+      }
+    }
+
+    /**
      * @brief Set negotiate maxframerate.
      *
      * @param negotiate_maxframerate Negotiate maxframerate.
@@ -492,7 +537,8 @@ namespace pipewire {
     }
 
   private:
-    struct pw_thread_loop *loop;
+    std::shared_ptr<buffer_return_state_t> returns = std::make_shared<buffer_return_state_t>();  ///< Shared lifetime for delayed returns.
+    struct pw_thread_loop *loop = returns->loop;
     struct pw_context *context = nullptr;  ///< Null until initialization succeeds; failure teardown is safe.
     struct pw_core *core = nullptr;  ///< Core connection owned by this consumer only.
     struct spa_hook core_listener {};  ///< Listener is empty before attaching to the core.
@@ -583,6 +629,7 @@ namespace pipewire {
               std::scoped_lock lock(d->frame_mutex);
               d->frame_ready = false;
               d->current_buffer = nullptr;
+              d->current_dmabuf.reset();
               d->shared->stream_dead.store(true);
               d->shared->current_state = state;
               d->shared->previous_state = old;
@@ -610,6 +657,28 @@ namespace pipewire {
       }
     }
 
+    /** @brief Track one producer allocation, independently of later pointer reuse. */
+    static void on_add_buffer(void *user_data, pw_buffer *buffer) {
+      auto *d = static_cast<stream_data_t *>(user_data);
+      d->buffer_validity[buffer] = std::make_shared<bool>(true);
+    }
+
+    /** @brief Suppress delayed returns after PipeWire removes a producer allocation. */
+    static void on_remove_buffer(void *user_data, pw_buffer *buffer) {
+      auto *d = static_cast<stream_data_t *>(user_data);
+      auto it = d->buffer_validity.find(buffer);
+      if (it != d->buffer_validity.end()) {
+        *it->second = false;
+        d->buffer_validity.erase(it);
+      }
+      std::scoped_lock lock(d->frame_mutex);
+      if (d->current_buffer == buffer) {
+        d->current_buffer = nullptr;
+        d->current_dmabuf.reset();
+        d->frame_ready = false;
+      }
+    }
+
     static void on_process(void *user_data) {
       const auto d = static_cast<struct stream_data_t *>(user_data);
       struct pw_buffer *b = nullptr;
@@ -631,9 +700,16 @@ namespace pipewire {
       // 2. Fast Path: DMA-BUF
       if (b->buffer->datas[0].type == SPA_DATA_DmaBuf) {
         std::scoped_lock lock(d->frame_mutex);
-        if (d->current_buffer) {
-          pw_stream_queue_buffer(d->stream, d->current_buffer);
-        }
+        // dup() retains the allocation, but does not stop the producer writing
+        // into it. Return the PipeWire buffer only after all encoder images have
+        // released their lease. Buffer removal and teardown invalidate returns.
+        d->current_dmabuf = std::shared_ptr<pw_buffer>(b, [owner = d->returns, valid = d->buffer_validity.at(b)](pw_buffer *buffer) {
+          pw_thread_loop_lock(owner->loop);
+          if (owner->stream && *valid) {
+            pw_stream_queue_buffer(owner->stream, buffer);
+          }
+          pw_thread_loop_unlock(owner->loop);
+        });
         d->current_buffer = b;
         d->dequeued_at = dequeued_at;
         d->frame_ready = true;
@@ -670,6 +746,7 @@ namespace pipewire {
       const auto d = static_cast<struct stream_data_t *>(user_data);
 
       d->current_buffer = nullptr;
+      d->current_dmabuf.reset();
 
       if (param == nullptr || id != SPA_PARAM_Format) {
         return;
@@ -761,6 +838,8 @@ namespace pipewire {
       .version = PW_VERSION_STREAM_EVENTS,
       .state_changed = on_stream_state_changed,
       .param_changed = on_param_changed,
+      .add_buffer = on_add_buffer,
+      .remove_buffer = on_remove_buffer,
       .process = on_process,
     };
   };
@@ -978,6 +1057,7 @@ namespace pipewire {
           // Update frame metadata
           update_metadata(img_egl, retries);
           host_latency::mark("captured", img_egl->frame_timestamp);
+          pipewire_t::retain_img(img_out);
           return platf::capture_e::ok;
         }
 

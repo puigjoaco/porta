@@ -551,6 +551,10 @@ namespace cuda {
 
       auto fmt_desc = av_pix_fmt_desc_get(sw_format);
 
+      // The guard also fences reads on early returns from CUDA interop errors.
+      auto source_read = util::fail_guard([&] {
+        source_reads.retain(display.get(), descriptor.consumer.lock());
+      });
       sws.load_vram(descriptor, offset_x, offset_y, rgb->tex[0], is_yuv444);
 
       if (is_yuv444) {
@@ -640,6 +644,7 @@ namespace cuda {
     int offset_y;  ///< Vertical offset in physical pixels.
 
     bool is_yuv444;  ///< Whether the CUDA converter outputs YUV 4:4:4.
+    egl::source_read_queue_t source_reads;  ///< Drain source reads before EGL resources are destroyed.
   };
 
   /**
