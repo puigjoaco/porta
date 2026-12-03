@@ -85,6 +85,13 @@ namespace input {
   void position_cursor(const platf::touch_port_t &desktop, float x, float y);
 
   /**
+   * @brief Queue host HID activity before capture to wake the active seat's sleeping displays.
+   *
+   * Does not require a client input session or a user compositor connection and sends no keys/buttons.
+   */
+  void wake_display();
+
+  /**
    * @brief Allocate and initialize platform input state for a stream.
    *
    * @param mail Mailbox used to exchange messages with worker threads.

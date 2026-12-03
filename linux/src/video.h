@@ -729,9 +729,10 @@ namespace video {
    * at runtime due to all sorts of things from driver updates to eGPUs.
    *
    * @warning This is only safe to call when there is no client actively streaming.
+   * @param client_launch Permit one wake-and-retry after failed probing for an authenticated client launch.
    * @return 0 when a usable encoder is selected; nonzero when probing fails.
    */
-  int probe_encoders();
+  int probe_encoders(bool client_launch = false);
 
   // Several NTSC standard refresh rates are hardcoded here, because their
   // true rate requires a denominator of 1001. ffmpeg's av_d2q() would assume it could

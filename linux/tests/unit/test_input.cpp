@@ -303,6 +303,29 @@ TEST_F(InputGamepadSessionTest, RefreshesSharedVirtualInputAfterLicenseStateChan
   EXPECT_EQ(runtime().active_device_count(), active_devices);
 }
 
+TEST_F(InputGamepadSessionTest, WakesDisplayBeforeAnyClientInputSessionExists) {
+  config::input.mouse = false;  // Waking capture must not depend on client mouse forwarding.
+  ASSERT_NE(context().mouse, nullptr);
+  const auto submitted = context().mouse->submit_count();
+  const auto devices = runtime().active_device_count();
+
+  input::wake_display();
+
+  EXPECT_EQ(context().mouse->submit_count(), submitted + 2);
+  const auto event = context().mouse->last_submitted_event();
+  EXPECT_EQ(event.kind, lvh::MouseEventKind::relative_motion);
+  EXPECT_EQ(event.x, -1);
+  EXPECT_EQ(event.y, -1);
+  EXPECT_EQ(runtime().active_device_count(), devices);
+}
+
+TEST_F(InputGamepadSessionTest, DisplayWakeToleratesUnavailableHostMouse) {
+  context().mouse.reset();
+  input::wake_display();
+  input::testing::set_platform_input({});
+  input::wake_display();
+}
+
 TEST_F(InputGamepadSessionTest, PositionsVirtualOutputPointerInFullLogicalDesktop) {
   input::position_cursor({0, 0, 8240, 1440, 8240, 1440}, 6680, 720);
   const auto event = context().mouse->last_submitted_event();
