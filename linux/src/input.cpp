@@ -2304,6 +2304,14 @@ namespace input {
     });
   }
 
+  void wake_display() {
+    dispatch_input_task([]() {
+      if (platf_input) {
+        platf::virtualhid::wake_display(platf::virtualhid::get_input_context(platf_input));
+      }
+    });
+  }
+
   void refresh_virtual_input() {
     dispatch_input_task([]() {
       if (platf_input) {

@@ -25,6 +25,7 @@
 #include "graphics.h"
 #include "misc.h"
 #include "src/config.h"
+#include "src/input.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/round_robin.h"
@@ -2227,9 +2228,14 @@ namespace platf {
     // Refresh after the client's input device wakes the compositor: startup may
     // have found no active CRTC, and both CRTC IDs and plane ordering can change.
     auto names = kms_display_names(hwdevice_type);
-    const std::string selected = kms::resolve_output_name(display_name, names);
+    std::string selected = kms::resolve_output_name(display_name, names);
     auto sleeping = [&]() {
       return std::ranges::find(kms::sleeping_outputs, selected, &kms::sleeping_output_t::name);
+    };
+    auto drop_sleeping = [](std::vector<std::string> &list) {
+      std::erase_if(list, [](const auto &name) {
+        return std::ranges::find(kms::sleeping_outputs, name, &kms::sleeping_output_t::name) != kms::sleeping_outputs.end();
+      });
     };
     if (auto output = sleeping(); output != kms::sleeping_outputs.end()) {
 #if defined(SUNSHINE_BUILD_CUDA) || defined(SUNSHINE_BUILD_VAAPI)
@@ -2240,20 +2246,23 @@ namespace platf {
       }
 #endif
       if (!config.client_stream) {
+        // Encoder probing may use another active output while the preferred one sleeps.
+        drop_sleeping(names);
+        if (names.empty()) {
+          return nullptr;
+        }
+        selected = names.front();
+      }
+    }
+    if (config.client_stream && kms::output_needs_wake(selected, names, sleeping() != kms::sleeping_outputs.end())) {
+      if (!kms::wake_display_for_client(hwdevice_type, selected)) {
         return nullptr;
       }
-      BOOST_LOG(info) << "Waiting for sleeping KMS output " << selected << " to wake from session input";
-      const auto deadline = std::chrono::steady_clock::now() + 3s;
-      do {
-        std::this_thread::sleep_for(100ms);
-        names = kms_display_names(hwdevice_type);
-        // DPMS can report on before the connector has an enumerable scanout framebuffer.
-      } while ((sleeping() != kms::sleeping_outputs.end() || std::ranges::find(names, selected) == names.end()) &&
-               std::chrono::steady_clock::now() < deadline);
-      if (sleeping() != kms::sleeping_outputs.end() || std::ranges::find(names, selected) == names.end()) {
-        BOOST_LOG(error) << "KMS output " << selected << " has no active scanout after session input; the compositor must allow input to wake DPMS";
-        return nullptr;
-      }
+      names = kms_display_names(hwdevice_type);
+      // The configured DisplayPort connector may disappear when its monitor sleeps.
+      // Prefer a real active output over attempting to capture a sleeping probe.
+      drop_sleeping(names);
+      selected = kms::resolve_output_name(selected, names);
     }
     if (hwdevice_type == mem_type_e::vaapi || hwdevice_type == mem_type_e::cuda || hwdevice_type == mem_type_e::vulkan) {
       auto disp = std::make_shared<kms::display_vram_t>(hwdevice_type);
@@ -2272,6 +2281,41 @@ namespace platf {
     }
 
     return disp;
+  }
+
+  bool kms::wake_display_for_client(mem_type_e hwdevice_type, const std::string &display_name) {
+    auto names = kms_display_names(hwdevice_type);
+    const auto selected = resolve_output_name(display_name, names);
+    const auto sleeping = [&] {
+      return std::ranges::find(sleeping_outputs, selected, &sleeping_output_t::name) != sleeping_outputs.end();
+    };
+    if (!output_needs_wake(selected, names, sleeping())) {
+      return true;
+    }
+
+    BOOST_LOG(info) << "Waking KMS outputs for client capture (preferred output " << selected << ')';
+    input::wake_display();
+    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    do {
+      std::this_thread::sleep_for(100ms);
+      names = kms_display_names(hwdevice_type);
+      // DPMS may report on before the compositor has restored a scanout FB.
+      if (!output_needs_wake(selected, names, sleeping())) {
+        return true;
+      }
+      // A sleeping DisplayPort monitor may drop hotplug entirely. Another
+      // connected output is sufficient; never wait for that absent connector.
+      if (std::ranges::find(names, selected) == names.end() && names.size() > sleeping_outputs.size()) {
+        return true;
+      }
+    } while (std::chrono::steady_clock::now() < deadline);
+
+    if (names.size() > sleeping_outputs.size()) {
+      BOOST_LOG(warning) << "Preferred KMS output did not wake; using another active connector";
+      return true;
+    }
+    BOOST_LOG(error) << "No KMS scanout after display wake request";
+    return false;
   }
 
   /**

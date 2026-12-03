@@ -888,6 +888,14 @@ namespace platf::virtualhid {
     }
   }
 
+  void wake_display(input_context_t &context) {
+    const std::lock_guard lock {keyboard_mutex};
+    if (context.mouse) {
+      log_failure("wake display through libvirtualhid"sv, context.mouse->move_relative(1, 1));
+      log_failure("balance display wake motion"sv, context.mouse->move_relative(-1, -1));
+    }
+  }
+
   void abs_mouse(input_context_t &context, const touch_port_t &touch_port, float x, float y) {
     const std::lock_guard lock {keyboard_mutex};
 #ifdef SUNSHINE_BUILD_KWIN

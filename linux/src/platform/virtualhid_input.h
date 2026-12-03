@@ -251,6 +251,12 @@ namespace platf::virtualhid {
   void move_mouse(input_context_t &context, int delta_x, int delta_y);
 
   /**
+   * @brief Send balanced relative motion through the physical-seat HID device to wake DPMS.
+   * @param context Shared host input context; bypasses the session-only KWin fake-input path.
+   */
+  void wake_display(input_context_t &context);
+
+  /**
    * @brief Move the virtual mouse absolutely inside a target touch port.
    *
    * @param context Input context.

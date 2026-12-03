@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <fcntl.h>
@@ -53,6 +54,8 @@ namespace dyn {
 }  // namespace dyn
 
 namespace platf {
+  enum class mem_type_e;  ///< Forward declaration of encoder hardware memory types.
+
   /**
    * @brief Remove environment variables that can load untrusted GUI modules.
    *
@@ -109,7 +112,7 @@ namespace platf {
 #if (defined(__linux__) || defined(__FreeBSD__)) && defined(SUNSHINE_BUILD_DRM)
   namespace kms {
     /**
-     * @brief Resolve an initial KMS index once; retain the connector name across wake/reordering.
+     * @brief Resolve a KMS selection, falling back to the first available output after disconnection.
      * @param selected Configured index or connector name; empty means the first output.
      * @param names Initial connector enumeration, including sleeping outputs.
      * @return Connector identity passed to both RAM and VRAM capture initialization.
@@ -119,11 +122,33 @@ namespace platf {
       if (!selected.empty()) {
         const auto result = std::from_chars(selected.data(), selected.data() + selected.size(), index);
         if (result.ec != std::errc() || result.ptr != selected.data() + selected.size()) {
-          return selected;
+          return std::ranges::find(names, selected) != names.end() || names.empty() ? selected : names.front();
         }
       }
-      return index < names.size() ? names[index] : selected;
+      return index < names.size() ? names[index] : (names.empty() ? selected : names.front());
     }
+
+    /**
+     * @brief Decide whether a client needs to wake scanout before using its selected output.
+     * @param selected Resolved connector name.
+     * @param names Available active and sleeping connector names.
+     * @param sleeping Whether the selected connector has no scanout because it is powered down.
+     * @return True for a sleeping or absent output, including an empty enumeration.
+     */
+    inline bool output_needs_wake(const std::string &selected, const std::vector<std::string> &names, bool sleeping) {
+      return sleeping || std::ranges::find(names, selected) == names.end();
+    }
+
+    /**
+     * @brief Wake scanout once for a client launch, with a bounded wait and connected-output fallback.
+     *
+     * Never called by passive startup probes. Uses the host's virtual HID mouse so the
+     * active seat compositor (including SDDM) receives activity without a user-session bus.
+     * @param hwdevice_type Device type used to enumerate compatible DRM outputs.
+     * @param display_name Preferred connector or legacy index.
+     * @return True when scanout is usable, including an output that woke concurrently; false on timeout.
+     */
+    bool wake_display_for_client(mem_type_e hwdevice_type, const std::string &display_name);
 
     /**
      * @brief Determine whether KMS must remain usable even when display discovery fails.

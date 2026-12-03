@@ -38,6 +38,10 @@ extern "C" {
 #include "sync.h"
 #include "video.h"
 
+#if defined(__linux__) && defined(SUNSHINE_BUILD_DRM)
+  #include "platform/linux/misc.h"
+#endif
+
 #ifdef _WIN32
 extern "C" {
   #include <libavutil/hwcontext_d3d11va.h>
@@ -3417,7 +3421,7 @@ namespace video {
     return true;
   }
 
-  int probe_encoders() {
+  int probe_encoders(bool client_launch) {
     if (!allow_encoder_probing()) {
       // Error already logged
       return -1;
@@ -3567,6 +3571,14 @@ namespace video {
         break;
       });
     }
+
+#if defined(__linux__) && defined(SUNSHINE_BUILD_DRM)
+    // Startup probes must leave idle displays asleep. A real launch may need
+    // scanout before encoder validation, which precedes virtual-output capture.
+    if (!chosen_encoder && client_launch && platf::kms::wake_display_for_client(platf::mem_type_e::unknown, display_device::map_output_name(config::video.output_name))) {
+      return probe_encoders(false);
+    }
+#endif
 
     if (chosen_encoder == nullptr) {
       const auto output_name {display_device::map_output_name(config::video.output_name)};

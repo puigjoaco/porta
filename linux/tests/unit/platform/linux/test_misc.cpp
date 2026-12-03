@@ -258,6 +258,25 @@ TEST(KmsSleepingOutputLiveTest, ValidatesRealNvencWithoutScanout) {
 #endif  // __linux__
 
 #if defined(__linux__) && defined(SUNSHINE_BUILD_DRM)
+TEST(KmsSelectionTest, MissingConfiguredConnectorFallsBackToAvailableSleepingOutput) {
+  // Real failure: DP-3 drops hotplug on sleep; HDMI-A-5 stays connected but DPMS-off.
+  const std::vector<std::string> sleeping {"HDMI-A-5"};
+  EXPECT_EQ(platf::kms::resolve_output_name("DP-3", sleeping), "HDMI-A-5");
+  EXPECT_EQ(platf::kms::resolve_output_name("1", sleeping), "HDMI-A-5");
+  EXPECT_EQ(platf::kms::resolve_output_name("DP-3", {}), "DP-3");
+  EXPECT_EQ(platf::kms::resolve_output_name("1", {}), "1");
+  EXPECT_EQ(platf::kms::resolve_output_name("", {}), "");
+}
+
+TEST(KmsSelectionTest, WakeOnlyWhenSelectedScanoutIsUnavailable) {
+  const std::vector<std::string> outputs {"HDMI-A-5", "DP-3"};
+  EXPECT_FALSE(platf::kms::output_needs_wake("DP-3", outputs, false));
+  EXPECT_TRUE(platf::kms::output_needs_wake("DP-3", outputs, true));
+  EXPECT_TRUE(platf::kms::output_needs_wake("DP-9", outputs, false));
+  EXPECT_TRUE(platf::kms::output_needs_wake("DP-3", {}, false));
+  EXPECT_TRUE(platf::kms::output_needs_wake("", {}, false));
+}
+
 TEST(KmsSelectionTest, SleepingConnectorKeepsItsIdentityWhenWakeChangesIndices) {
   const std::vector<std::string> initial {"DP-1", "HDMI-A-1"};
   const auto selected = platf::kms::resolve_output_name("0", initial);
@@ -266,6 +285,6 @@ TEST(KmsSelectionTest, SleepingConnectorKeepsItsIdentityWhenWakeChangesIndices) 
   EXPECT_EQ(platf::kms::resolve_output_name(selected, awake), "DP-1");
   EXPECT_EQ(platf::kms::resolve_output_name("0", awake), "HDMI-A-1");
   EXPECT_EQ(platf::kms::resolve_output_name("", initial), "DP-1");
-  EXPECT_EQ(platf::kms::resolve_output_name("9", initial), "9");
+  EXPECT_EQ(platf::kms::resolve_output_name("9", initial), "DP-1");
 }
 #endif
