@@ -5,8 +5,12 @@
 #pragma once
 
 // standard includes
+#include <condition_variable>
+#include <deque>
+#include <mutex>
 #include <optional>
 #include <string_view>
+#include <thread>
 
 // lib includes
 #include <glad/egl.h>
@@ -637,6 +641,43 @@ namespace egl {
     std::optional<uint64_t> seq;  ///< PipeWire frame sequence number.
     std::optional<bool> pw_damage;  ///< Whether PipeWire damage tracking should be used.
     std::optional<uint32_t> pw_flags;  ///< PipeWire frame flags reported with the buffer.
+    std::weak_ptr<void> consumer;  ///< Consumer control block retaining the producer lease, without pinning idle pool storage.
+  };
+
+  /**
+   * @brief Release captured images off-thread only after their GL reads complete.
+   *
+   * The owner must destroy this queue on its current GL context's thread, before
+   * destroying that context or its EGL display. EGL client waits need no context.
+   */
+  class source_read_queue_t {
+  public:
+    source_read_queue_t() = default;
+    ~source_read_queue_t();
+
+    /**
+     * @brief Fence all previously submitted GL reads and retain their source image.
+     * @param display EGL display owning the current GL context.
+     * @param image Consumer control block holding the producer buffer lease.
+     */
+    void retain(EGLDisplay display, std::shared_ptr<void> image);
+
+  private:
+    /** @brief Source image and the fence placed after its last GL read. */
+    struct entry_t {
+      EGLDisplay display;  ///< Display owning the fence.
+      EGLSync fence;  ///< Completion fence for the source reads.
+      std::shared_ptr<void> image;  ///< Producer lease retained until completion.
+    };
+
+    /** @brief Wait for submitted fences and release completed source images. */
+    void run();
+
+    std::mutex mutex;  ///< Guards queued fences and shutdown.
+    std::condition_variable changed;  ///< Wakes the completion thread.
+    std::deque<entry_t> entries;  ///< Pending source reads in submission order.
+    bool stopping = false;  ///< True only after the owner has drained GL work.
+    std::thread worker;  ///< Context-free EGL completion waiter, created on demand.
   };
 
   /**

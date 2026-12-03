@@ -252,6 +252,26 @@ target_compile_definitions(${PROJECT_NAME} PUBLIC ${SUNSHINE_DEFINITIONS} ${TEST
 target_compile_options(${PROJECT_NAME} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${SUNSHINE_COMPILE_OPTIONS}>;$<$<COMPILE_LANGUAGE:CUDA>:${SUNSHINE_COMPILE_OPTIONS_CUDA};-std=c++17>)  # cmake-lint: disable=C0301
 target_link_options(${PROJECT_NAME} PRIVATE ${SUNSHINE_LINK_OPTIONS})
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND PIPEWIRE_FOUND)
+    # Compile the real callbacks into a separate process so the fake producer
+    # cannot interpose PipeWire functions in the full test executable.
+    add_executable(test_pipewire_frame_lifetime
+            integration/linux/pipewire_frame_lifetime.cc
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/graphics_sync.cpp")
+    target_link_libraries(test_pipewire_frame_lifetime
+            ${SUNSHINE_EXTERNAL_LIBRARIES} ${PLATFORM_LIBRARIES})
+    target_compile_definitions(test_pipewire_frame_lifetime PRIVATE
+            ${SUNSHINE_DEFINITIONS} SUNSHINE_TESTS)
+    target_compile_options(test_pipewire_frame_lifetime PRIVATE
+            -ffunction-sections -fdata-sections)
+    target_link_options(test_pipewire_frame_lifetime PRIVATE -Wl,--gc-sections)
+    foreach(dep ${SUNSHINE_TARGET_DEPENDENCIES})
+        add_dependencies(test_pipewire_frame_lifetime ${dep})
+    endforeach()
+    add_test(NAME PipeWireFrameLifetime COMMAND test_pipewire_frame_lifetime)
+    set_tests_properties(PipeWireFrameLifetime PROPERTIES TIMEOUT 15)
+endif()
+
 if (WIN32)
     # prefer static libraries since we're linking statically
     # this fixes libcurl linking errors when using non MSYS2 version of CMake

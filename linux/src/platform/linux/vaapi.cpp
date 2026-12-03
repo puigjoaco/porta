@@ -56,12 +56,12 @@ extern "C" {
 // local includes
 #include "graphics.h"
 #include "misc.h"
-#include "vaapi_options.h"
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/utility.h"
 #include "src/video.h"
+#include "vaapi_options.h"
 
 using namespace std::literals;
 
@@ -557,6 +557,10 @@ namespace va {
         rgb = std::move(*rgb_opt);
       }
 
+      // VA encoding may outlive convert(); fence the GL reads of its source.
+      auto source_read = util::fail_guard([&] {
+        source_reads.retain(display.get(), descriptor.consumer.lock());
+      });
       sws.load_vram(descriptor, offset_x, offset_y, rgb->tex[0], false);
 
       sws.convert_nv12(nv12->buf);
@@ -591,6 +595,7 @@ namespace va {
 
     int offset_x;  ///< Horizontal offset in physical pixels.
     int offset_y;  ///< Vertical offset in physical pixels.
+    egl::source_read_queue_t source_reads;  ///< Drain source reads before EGL resources are destroyed.
   };
 
   /**
