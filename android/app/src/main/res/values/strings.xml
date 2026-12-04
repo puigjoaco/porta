@@ -327,4 +327,7 @@
     <string name="phone_camera_failed">Phone camera unavailable. Retry from the keys panel.</string>
     <string name="phone_camera_permission">Allow camera access to use the phone camera on the PC.</string>
     <string name="title_licenses">Licenses</string>
+    <string name="stream_notification_channel">Remote session</string>
+    <string name="stream_notification_title">Porta is connected</string>
+    <string name="stream_notification_text">Tap to return to your desktop</string>
 </resources>

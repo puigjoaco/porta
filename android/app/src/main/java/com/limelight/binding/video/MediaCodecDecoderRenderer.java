@@ -456,6 +456,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         foreground = false;
     }
 
+    public int getStreamWidth() { return initialWidth; }
+    public int getStreamHeight() { return initialHeight; }
+
     public int getActiveVideoFormat() {
         return this.videoFormat;
     }
