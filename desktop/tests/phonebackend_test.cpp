@@ -200,6 +200,26 @@ static void testRememberedEndpoints()
     assert(!failing.rememberedServices().isEmpty());
     failing.remember("TEST-SERIAL", {"not-an-endpoint", "127.0.0.1:5037", "192.0.2.10", "192.0.2.10:0"});
     assert(failing.rememberedServices()[0].endpoints == QStringList{fresh});
+
+    // ro.serialno identity cache avoids re-probing connected endpoints for 15 minutes
+    // and invalidates immediately on transport disconnect or transport_id change.
+    ConnectPolicy idCache;
+    assert(idCache.shouldIdentify(old, 1000));
+    idCache.cacheIdentity(old, "TEST-SERIAL", "7", 1000);
+    assert(idCache.cachedIdentity(old, 1000 + 30000) == "TEST-SERIAL");
+    assert(!idCache.shouldIdentify(old, 1000 + 30000));
+    assert(!idCache.shouldIdentify(old, 1000 + 14 * 60 * 1000));
+    assert(idCache.shouldIdentify(old, 1000 + 15 * 60 * 1000));
+    idCache.cacheIdentity(old, "TEST-SERIAL", "7", 2000000);
+    idCache.syncConnectedEndpoints({{old, "Phone", "device", "wireless", {}, "7"}});
+    assert(!idCache.cachedIdentity(old, 2005000).isEmpty());
+    idCache.syncConnectedEndpoints({{old, "Phone", "device", "wireless", {}, "8"}}); // transport_id changed (reconnect)
+    assert(idCache.cachedIdentity(old, 2005000).isEmpty());
+    assert(idCache.shouldIdentify(old, 2005000));
+    idCache.cacheIdentity(old, "TEST-SERIAL", "8", 2010000);
+    idCache.syncConnectedEndpoints({}); // transport dropped
+    assert(idCache.cachedIdentity(old, 2011000).isEmpty());
+    assert(idCache.shouldIdentify(old, 2011000));
     QSettings().remove("phone/wirelessEndpoints");
 }
 
@@ -264,10 +284,18 @@ esac
     QSettings().remove("phone/wirelessEndpoints");
     executable(connected, "192.0.2.10:40000\n");
     qputenv("PORTA_TEST_ADB_MODE", "iponly");
-    result = discover({}, {}, {}, std::make_shared<ConnectPolicy>());
+    auto liveIpPolicy = std::make_shared<ConnectPolicy>();
+    const QByteArray getprop("-s 192.0.2.10:40000 shell getprop ro.serialno\n");
+    const int getpropBefore = readFile(log).count(getprop);
+    result = discover({}, {}, {}, liveIpPolicy);
     assert(result.devices.size() == 1 && result.devices[0].identity == "serial:TEST-SERIAL");
     assert(readFile(log).contains("-s 192.0.2.10:40000 get-serialno\n"));
-    assert(readFile(log).contains("-s 192.0.2.10:40000 shell getprop ro.serialno\n"));
+    const int getpropCountAfterFirst = readFile(log).count(getprop);
+    assert(getpropCountAfterFirst == getpropBefore + 1);
+    // Steady-state re-discovery on the same connected transport reuses cached ro.serialno.
+    result = discover({}, {}, {}, liveIpPolicy);
+    assert(result.devices.size() == 1 && result.devices[0].identity == "serial:TEST-SERIAL");
+    assert(readFile(log).count(getprop) == getpropCountAfterFirst);
     QFile::remove(connected);
     result = discover({}, {}, {}, std::make_shared<ConnectPolicy>());
     assert(result.error.isEmpty() && result.devices.size() == 1 && result.devices[0].state == "device");
