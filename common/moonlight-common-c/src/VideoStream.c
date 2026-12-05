@@ -18,7 +18,7 @@ static PLT_THREAD decoderThread;
 
 static bool receivedDataFromPeer;
 static uint64_t firstDataTimeMs;
-static bool receivedFullFrame;
+static volatile bool receivedFullFrame;
 
 // We can't request an IDR frame until the depacketizer knows
 // that a packet was lost. This timeout bounds the time that
@@ -77,7 +77,10 @@ static void VideoPingThreadProc(void* context) {
             sendto(rtpSocket, legacyPingData, sizeof(legacyPingData), 0, (struct sockaddr*)&saddr, AddrLen);
         }
 
-        PltSleepMsInterruptible(&udpPingThread, 500);
+        // Keep 500 ms fast pings until the first full frame arrives, then relax to a 10 s NAT keepalive.
+        // PltSleepMsInterruptible checks thread cancellation every 50 ms so teardown stays prompt.
+        PltSleepMsInterruptible(&udpPingThread,
+                                receivedFullFrame ? UDP_PING_INTERVAL_ESTABLISHED_MS : UDP_PING_INTERVAL_STARTUP_MS);
     }
 }
 
