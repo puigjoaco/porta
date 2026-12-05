@@ -124,8 +124,6 @@ static int lastIntervalLossPercentage;
 static int lastConnectionStatusUpdate;
 static uint32_t currentEnetSequenceNumber;
 static uint64_t firstFrameTimeMs;
-static bool hasSentControlPacket;
-static uint64_t lastControlPacketSentMs;
 
 static LINKED_BLOCKING_QUEUE referenceFrameControlQueue;
 static LINKED_BLOCKING_QUEUE frameFecStatusQueue;
@@ -307,6 +305,9 @@ static short* payloadLengths;
 static char**preconstructedPayloads;
 static bool supportsIdrFrameRequest;
 
+#define LOSS_REPORT_INTERVAL_MS 50
+#define PERIODIC_PING_INTERVAL_MS 100
+
 // Initializes the control stream
 int initializeControlStream(void) {
     stopping = false;
@@ -360,8 +361,6 @@ int initializeControlStream(void) {
     lastIntervalLossPercentage = 0;
     lastConnectionStatusUpdate = CONN_STATUS_OKAY;
     firstFrameTimeMs = 0;
-    hasSentControlPacket = false;
-    lastControlPacketSentMs = 0;
     currentEnetSequenceNumber = 0;
     usePeriodicPing = APP_VERSION_AT_LEAST(7, 1, 415);
     encryptionCtx = PltCreateCryptoContext();
@@ -816,11 +815,6 @@ static bool sendMessageEnet(short ptype, short paylen, const void* payload, uint
     if (!packetFreed) {
         enetPacket->userData = NULL;
         enetPacket->freeCallback = NULL;
-    }
-
-    if (packetQueued && err >= 0) {
-        hasSentControlPacket = true;
-        lastControlPacketSentMs = PltGetMillis();
     }
 
     PltUnlockMutex(&enetMutex);
@@ -1420,40 +1414,11 @@ static void controlReceiveThreadFunc(void* context) {
     }
 }
 
-bool shouldSendControlPeriodicPing(uint64_t nowMs,
-                                   bool hasSentPeriodicPing,
-                                   uint64_t lastPeriodicPingMs,
-                                   bool hasSentControlPacketArg,
-                                   uint64_t lastControlPacketMs,
-                                   bool isSunshine) {
-    if (!isSunshine) {
-        return !hasSentPeriodicPing ||
-               (nowMs >= lastPeriodicPingMs && (nowMs - lastPeriodicPingMs) >= PERIODIC_PING_INTERVAL_MS);
-    }
-
-    // Any outbound ENet control/input packet resets the host's pingTimeout, so suppress
-    // redundant 0x0200 keepalives while the control channel is active.
-    if (hasSentControlPacketArg &&
-        (nowMs <= lastControlPacketMs || (nowMs - lastControlPacketMs) < SUNSHINE_PING_ACTIVITY_SUPPRESS_MS)) {
-        return false;
-    }
-
-    // When idle, send keepalives at 500 ms (6x safety margin under Sunshine's >=3000 ms timeout).
-    if (hasSentPeriodicPing &&
-        (nowMs < lastPeriodicPingMs || (nowMs - lastPeriodicPingMs) < SUNSHINE_PERIODIC_PING_INTERVAL_MS)) {
-        return false;
-    }
-
-    return true;
-}
-
 static void lossStatsThreadFunc(void* context) {
     BYTE_BUFFER byteBuffer;
 
     if (usePeriodicPing) {
         char periodicPingPayload[8];
-        bool hasSentPeriodicPing = false;
-        uint64_t lastPeriodicPingMs = 0;
 
         BbInitializeWrappedBuffer(&byteBuffer, periodicPingPayload, 0, sizeof(periodicPingPayload), BYTE_ORDER_LITTLE);
         BbPut16(&byteBuffer, 4); // Length of payload
@@ -1485,39 +1450,21 @@ static void lossStatsThreadFunc(void* context) {
                 }
             }
 
-            bool hasControlActivity;
-            uint64_t lastControlActivityMs;
-            PltLockMutex(&enetMutex);
-            hasControlActivity = hasSentControlPacket;
-            lastControlActivityMs = lastControlPacketSentMs;
-            PltUnlockMutex(&enetMutex);
-
-            uint64_t nowMs = PltGetMillis();
-            if (shouldSendControlPeriodicPing(nowMs,
-                                              hasSentPeriodicPing,
-                                              lastPeriodicPingMs,
-                                              hasControlActivity,
-                                              lastControlActivityMs,
-                                              IS_SUNSHINE())) {
-                // Send the message (and don't expect a response)
-                //
-                // NB: We send this periodic message as reliable to ensure the RTT is recomputed
-                // regularly. This only happens when an ACK is received to a reliable packet.
-                // Since the other traffic on this channel is unsequenced, it doesn't really
-                // cause any negative HOL blocking side-effects.
-                if (!sendMessageAndForget(0x0200,
-                                          sizeof(periodicPingPayload),
-                                          periodicPingPayload,
-                                          CTRL_CHANNEL_GENERIC,
-                                          ENET_PACKET_FLAG_RELIABLE,
-                                          false)) {
-                    Limelog("Loss Stats: Transaction failed: %d\n", (int)LastSocketError());
-                    ListenerCallbacks.connectionTerminated(LastSocketFail());
-                    return;
-                }
-
-                hasSentPeriodicPing = true;
-                lastPeriodicPingMs = nowMs;
+            // Send the message (and don't expect a response)
+            //
+            // NB: We send this periodic message as reliable to ensure the RTT is recomputed
+            // regularly. This only happens when an ACK is received to a reliable packet.
+            // Since the other traffic on this channel is unsequenced, it doesn't really
+            // cause any negative HOL blocking side-effects.
+            if (!sendMessageAndForget(0x0200,
+                                      sizeof(periodicPingPayload),
+                                      periodicPingPayload,
+                                      CTRL_CHANNEL_GENERIC,
+                                      ENET_PACKET_FLAG_RELIABLE,
+                                      false)) {
+                Limelog("Loss Stats: Transaction failed: %d\n", (int)LastSocketError());
+                ListenerCallbacks.connectionTerminated(LastSocketFail());
+                return;
             }
 
             // Wait a bit

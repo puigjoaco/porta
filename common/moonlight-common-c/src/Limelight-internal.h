@@ -46,6 +46,7 @@ extern uint32_t SunshineFeatureFlags;
 extern uint32_t MicrophoneProtocolVersion;
 extern uint32_t CameraProtocolVersion;
 extern uint32_t ResizeProtocolVersion;
+extern uint32_t Utf8TextBatchVersion;
 
 // Encryption flags shared by Sunshine and Moonlight in RTSP
 #define SS_ENC_CONTROL_V2 0x01
@@ -95,11 +96,8 @@ extern uint32_t EncryptionFeaturesEnabled;
 
 #define UDP_RECV_POLL_TIMEOUT_MS 100
 
-#define LOSS_REPORT_INTERVAL_MS 50
-#define PERIODIC_PING_INTERVAL_MS 100
-#define SUNSHINE_PERIODIC_PING_INTERVAL_MS 500
-#define SUNSHINE_PING_ACTIVITY_SUPPRESS_MS 400
-
+// UDP pings open the video/audio flows; the host ignores them once media is flowing,
+// so afterwards they only keep NAT and firewall mappings alive.
 #define UDP_PING_INTERVAL_STARTUP_MS 500
 #define UDP_PING_INTERVAL_ESTABLISHED_MS 10000
 
@@ -138,12 +136,6 @@ void connectionSendFrameFecStatus(PSS_FRAME_FEC_STATUS fecStatus);
 int sendInputPacketOnControlStream(unsigned char* data, int length, uint8_t channelId, uint32_t flags, bool moreData);
 void flushInputOnControlStream(void);
 bool isControlDataInTransit(void);
-bool shouldSendControlPeriodicPing(uint64_t nowMs,
-                                   bool hasSentPeriodicPing,
-                                   uint64_t lastPeriodicPingMs,
-                                   bool hasSentControlPacket,
-                                   uint64_t lastControlPacketMs,
-                                   bool isSunshine);
 
 int performRtspHandshake(PSERVER_INFORMATION serverInfo);
 

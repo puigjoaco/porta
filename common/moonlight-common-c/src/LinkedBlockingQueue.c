@@ -82,14 +82,6 @@ int LbqGetItemCount(PLINKED_BLOCKING_QUEUE queueHead) {
     return queueHead->currentSize;
 }
 
-bool LbqIsQueueStopping(PLINKED_BLOCKING_QUEUE queueHead) {
-    bool stopping;
-    PltLockMutex(&queueHead->mutex);
-    stopping = queueHead->shutdown || queueHead->draining;
-    PltUnlockMutex(&queueHead->mutex);
-    return stopping;
-}
-
 int LbqOfferQueueItem(PLINKED_BLOCKING_QUEUE queueHead, void* data, PLINKED_BLOCKING_QUEUE_ENTRY entry) {
     bool wasEmpty;
     
