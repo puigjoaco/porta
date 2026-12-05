@@ -276,6 +276,12 @@ typedef struct _DECODE_UNIT {
 // supports reference frame invalidation for AV1 streams. This flag is only valid on video renderers.
 #define CAPABILITY_REFERENCE_FRAME_INVALIDATION_AV1 0x40
 
+// Porta: if set in the video renderer capabilities field, the client keeps its picture
+// (including overlays and window resizes) without new video frames. A Porta host may
+// then stop sending repeat frames once an unchanged screen has reached full quality,
+// and resumes on the next change. Hosts without this extension ignore it.
+#define CAPABILITY_PORTA_STATIC_IDLE 0x00800000
+
 // If set in the video renderer capabilities field, this macro specifies that the renderer
 // supports slicing to increase decoding performance. The parameter specifies the desired
 // number of slices per frame. This capability is only valid on video renderers.

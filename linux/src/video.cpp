@@ -16,6 +16,7 @@
 
 extern "C" {
 #include <libavutil/imgutils.h>
+#include <libavutil/intreadwrite.h>
 #include <libavutil/mastering_display_metadata.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
@@ -35,6 +36,7 @@ extern "C" {
 #include "logging.h"
 #include "nvenc/nvenc_encoder.h"
 #include "platform/common.h"
+#include "static_idle.h"
 #include "sync.h"
 #include "video.h"
 
@@ -483,6 +485,8 @@ namespace video {
 
       inject = other.inject;
       io = other.io;
+      frame_qp = other.frame_qp;
+      frame_bytes = other.frame_bytes;
 
       return *this;
     }
@@ -498,6 +502,24 @@ namespace video {
         return -1;
       }
       return device->convert(img);
+    }
+
+    /**
+     * @brief Encoder-reported QP of the most recently encoded frame.
+     *
+     * @return QP, or empty when the encoder does not attach quality statistics.
+     */
+    std::optional<int> last_frame_qp() const override {
+      return frame_qp;
+    }
+
+    /**
+     * @brief Size of the most recently encoded frame.
+     *
+     * @return Encoded bytes.
+     */
+    std::size_t last_frame_bytes() const override {
+      return frame_bytes;
     }
 
     /**
@@ -544,6 +566,9 @@ namespace video {
 
     // inject sps/vps data into idr pictures
     int inject;  ///< Number of upcoming IDR frames that should receive rewritten parameter sets.
+
+    std::optional<int> frame_qp;  ///< QP from the last frame's AV_PKT_DATA_QUALITY_STATS, if attached.
+    std::size_t frame_bytes = 0;  ///< Encoded bytes of the last frame.
   };
 
   /**
@@ -1906,6 +1931,9 @@ namespace video {
     auto &sps = session.sps;
     auto &vps = session.vps;
 
+    session.frame_qp.reset();
+    session.frame_bytes = 0;
+
     // send the frame to the encoder
     auto ret = session.io.send(ctx.get(), frame);
     if (ret < 0) {
@@ -1928,6 +1956,13 @@ namespace video {
 
       if (av_packet->flags & AV_PKT_FLAG_KEY) {
         BOOST_LOG(debug) << "Frame "sv << frame_nr << ": IDR Keyframe (AV_FRAME_FLAG_KEY)"sv;
+      }
+
+      session.frame_bytes += av_packet->size;
+      std::size_t stats_size = 0;
+      if (auto *stats = av_packet_get_side_data(av_packet, AV_PKT_DATA_QUALITY_STATS, &stats_size); stats && stats_size >= 4) {
+        // First field: frame quality as QP * FF_QP2LAMBDA.
+        session.frame_qp = static_cast<int>(AV_RL32(stats)) / FF_QP2LAMBDA;
       }
 
       if ((frame->flags & AV_FRAME_FLAG_KEY) && !(av_packet->flags & AV_PKT_FLAG_KEY)) {
@@ -2546,12 +2581,24 @@ namespace video {
     idr_events->raise(true);
     bool first_encoded = false;
 
+    // Negotiated with the client: once repeats of an unchanged image stop
+    // improving it, send nothing until the image changes or the client asks
+    // for recovery. New images are still encoded the moment they arrive.
+    // Intra refresh heals losses only through later frames, so it keeps repeats.
+    const bool static_idle_enabled = config.static_idle && !config.enableIntraRefresh;
+    static_idle_t static_idle;
+    std::chrono::steady_clock::time_point next_replay;
+    int replays = 0;
+    std::int64_t last_frame_nr = -1;
+
     while (true) {
       bool requested_idr_frame = false;
+      bool invalidated_refs = false;
 
       while (invalidate_ref_frames_events->peek()) {
         if (auto frames = invalidate_ref_frames_events->pop(0ms)) {
           session->invalidate_ref_frames(frames->first, frames->second);
+          invalidated_refs = true;
         }
       }
 
@@ -2565,10 +2612,12 @@ namespace video {
       }
 
       std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
+      bool new_image = false;
 
       // Encode at a minimum FPS to avoid image quality issues with static content
       if (!requested_idr_frame || images->peek()) {
         if (auto img = images->pop(max_frametime)) {
+          new_image = true;
           frame_timestamp = img->frame_timestamp;
           host_latency::mark("convert", frame_timestamp, frame_nr);
           if (session->convert(*img)) {
@@ -2594,11 +2643,28 @@ namespace video {
         break;
       }
 
+      const bool repeat = !new_image && !requested_idr_frame && !invalidated_refs;
+      if (static_idle_enabled && repeat && static_idle.idle()) {
+        // Wi-Fi can lose the final frame, or a whole change, and with nothing after
+        // it the client cannot notice. Replay the final frame's packets verbatim
+        // (100 ms, 1 s, then every 2 s while idle): a client that has it drops them;
+        // one that lost it completes it, or sees the frame gap and asks for recovery.
+        if (const auto now = std::chrono::steady_clock::now(); now >= next_replay) {
+          auto resend = std::make_unique<packet_raw_generic>(std::vector<uint8_t> {}, last_frame_nr, false);
+          resend->channel_data = channel_data;
+          resend->resend_last_frame = true;
+          packets->raise(std::move(resend));
+          next_replay = now + static_idle_t::replay_gap(++replays);
+        }
+        continue;
+      }
+
       bool injected_failure = false;
 #ifdef SUNSHINE_TESTS
       int expected_width = config.width;
       injected_failure = !first_encoded && config.resize && testing::fail_first_encode_width.compare_exchange_strong(expected_width, 0);
 #endif
+      last_frame_nr = frame_nr;
       if (injected_failure || encode(frame_nr++, *session, packets, channel_data, frame_timestamp)) {
         BOOST_LOG(error) << "Could not encode video packet"sv;
         // Do not publish a fatal control error while a resized encoder can
@@ -2616,6 +2682,16 @@ namespace video {
         }
         resize_failure.disable();
         first_encoded = true;
+      }
+
+      if (static_idle_enabled) {
+        static_idle.encoded(repeat, session->last_frame_qp(), session->last_frame_bytes());
+        if (static_idle.idle()) {
+          // Only an encoded frame gets here, so this is the frame that went idle.
+          replays = 0;
+          next_replay = std::chrono::steady_clock::now() + static_idle_t::replay_gap(0);
+          BOOST_LOG(debug) << "Static screen converged at frame "sv << last_frame_nr << "; video idle until the next change"sv;
+        }
       }
 
       session->request_normal_frame();

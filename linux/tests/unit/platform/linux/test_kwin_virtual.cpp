@@ -84,7 +84,7 @@ namespace stream {
 
   namespace testing {
     /** @brief Allocate a private video-only loopback session without input devices. */
-    std::shared_ptr<session_t> loopback_video_session(const boost::asio::ip::udp::endpoint &peer);
+    std::shared_ptr<session_t> loopback_video_session(const boost::asio::ip::udp::endpoint &peer, bool static_idle = false);
   }  // namespace testing
 }  // namespace stream
 
@@ -397,6 +397,92 @@ TEST(KwinLatencyNestedTest, CaptureEncodeAndSend) {
   EXPECT_GT(received, 100);
   EXPECT_FALSE(shutdown->peek());
   BOOST_LOG(info) << "LATENCY_RECEIVED datagrams=" << received;
+}
+
+TEST(KwinStaticIdleNestedTest, RecordsWireBytesAndChangeLatency) {
+  const auto runtime = lizardbyte::common::get_env("XDG_RUNTIME_DIR");
+  if (lizardbyte::common::get_env("SUNSHINE_TEST_KWIN_STATIC_IDLE") != "1" || runtime.find("/sunshine-exclusive-") == std::string::npos) {
+    GTEST_SKIP() << "Requires the isolated static-idle harness";
+  }
+  const bool static_idle = lizardbyte::common::get_env("SUNSHINE_TEST_STATIC_IDLE") == "1";
+  input::testing::set_platform_input({});
+  const auto saved = config::video;
+  const auto restore = util::fail_guard([&] {
+    config::video = saved;
+  });
+  // Torre's live settings for the Galaxy client: KWin virtual output, AV1 NVENC p1.
+  config::video.capture = "kwin";
+  config::video.virtual_display = true;
+  config::video.virtual_display_mode = "exclusive";
+  config::video.virtual_display_scale = 100;
+  config::video.encoder = "nvenc";
+  config::video.hevc_mode = 2;
+  config::video.av1_mode = 2;
+  config::video.nv_legacy.preset = "p1";
+  config::video.nv_legacy.spatial_aq = 0;
+  const auto platform = platf::init();
+  ASSERT_TRUE(platform);
+  ASSERT_EQ(video::probe_encoders(), 0);
+  video::config_t client {};
+  client.width = 2880;
+  client.height = 1800;
+  client.framerate = 120;
+  client.bitrate = 80000;
+  client.videoFormat = 2;
+  client.slicesPerFrame = 1;
+  client.numRefFrames = 1;
+  client.static_idle = static_idle;
+  boost::asio::io_context io;
+  using udp = boost::asio::ip::udp;
+  const auto loopback = boost::asio::ip::address_v4::loopback();
+  udp::socket receiver(io, udp::endpoint(loopback, 0));
+  receiver.non_blocking(true);
+  receiver.set_option(boost::asio::socket_base::receive_buffer_size(8 << 20));
+  udp::socket sender(io, udp::endpoint(loopback, 0));
+  auto session = stream::testing::loopback_video_session(receiver.local_endpoint(), static_idle);
+  const auto mailbox = std::make_shared<safe::mail_raw_t>();
+  const auto shutdown = mailbox->event<bool>(mail::shutdown);
+  const auto packets = mail::man->queue<video::packet_t>(mail::video_packets);
+  mail::man->event<bool>(mail::broadcast_shutdown)->reset();
+  std::jthread network([&] {
+    stream::videoBroadcastThread(sender);
+  });
+  std::jthread capture([&] {
+    video::capture(mailbox, client, session.get());
+  });
+  const auto stop = util::fail_guard([&] {
+    kwin::exclusive_t::instance().session_stopping(false);
+    shutdown->raise(true);
+    capture.join();
+    packets->stop();
+    network.join();
+  });
+  // One row per datagram: monotonic arrival, UDP payload bytes, RTP sequence, frame index.
+  std::ofstream csv("datagrams.csv");
+  csv << "arrival_ns,bytes,seq,frame\n";
+  const auto duration = lizardbyte::common::get_env("SUNSHINE_TEST_DURATION");
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(duration.empty() ? 40 : std::stoi(duration));
+  std::array<unsigned char, 65536> buffer;
+  size_t received = 0;
+  while (!shutdown->peek() && std::chrono::steady_clock::now() < deadline) {
+    boost::system::error_code error;
+    const auto size = receiver.receive(boost::asio::buffer(buffer), 0, error);
+    if (!error) {
+      const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+      ASSERT_GE(size, 24u);
+      const unsigned seq = buffer[2] << 8 | buffer[3];
+      const unsigned frame = buffer[20] | buffer[21] << 8 | buffer[22] << 16 | (unsigned) buffer[23] << 24;
+      csv << now << ',' << size << ',' << seq << ',' << frame << '\n';
+      ++received;
+    } else if (error == boost::asio::error::would_block) {
+      std::this_thread::sleep_for(std::chrono::microseconds(50));
+    } else {
+      FAIL() << error.message();
+    }
+  }
+  EXPECT_GT(received, 100);
+  EXPECT_FALSE(shutdown->peek());
+  BOOST_LOG(info) << "STATIC_IDLE_RECEIVED datagrams=" << received << " static_idle=" << static_idle;
 }
 
 TEST(KwinCaptureReconnectNestedTest, RetainsRealScreencastAndNegotiatesPortraitFrames) {
