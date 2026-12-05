@@ -542,10 +542,12 @@ uint32_t RtpvGetCurrentFrameNumber(PRTP_VIDEO_QUEUE queue) {
 }
 
 int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_QUEUE_ENTRY packetEntry) {
-    if (isBefore16(packet->sequenceNumber, queue->nextContiguousSequenceNumber)) {
-        // Reject packets behind our current buffer window
-        return RTPF_RET_REJECTED;
-    }
+    // Packets behind our current buffer window are rejected below, unless they
+    // start a newer frame: after the host sent 32768+ packets we never received
+    // (an outage), the 16-bit sequence number wraps and looks older although the
+    // frame is newer. Rejecting those would stall until the sequence number wraps
+    // again, or forever if the host only replays its last frame (static idle).
+    bool behindWindow = isBefore16(packet->sequenceNumber, queue->nextContiguousSequenceNumber);
 
     // FLAG_EXTENSION is required for all supported versions of GFE.
     LC_ASSERT_VT(packet->header & FLAG_EXTENSION);
@@ -580,6 +582,11 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
         return RTPF_RET_REJECTED;
     }
 #endif
+
+    if (behindWindow && !isBefore16(queue->currentFrameNumber, nvPacket->frameIndex)) {
+        // Reject packets behind our current buffer window
+        return RTPF_RET_REJECTED;
+    }
 
     uint32_t fecIndex = (nvPacket->fecInfo & 0x3FF000) >> 12;
     uint8_t fecCurrentBlockNumber = (nvPacket->multiFecBlocks >> 4) & 0x3;

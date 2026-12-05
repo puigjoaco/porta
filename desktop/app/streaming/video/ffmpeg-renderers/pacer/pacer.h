@@ -14,6 +14,10 @@
 // - 1 frame for deferred free
 #define PACER_MAX_OUTSTANDING_FRAMES (3 + 1 + 1)
 
+// No video for this long means the stream is idle (a static-idle host sends
+// nothing on an unchanged screen; otherwise repeats arrive at >= fps/2).
+#define PACER_REDRAW_IDLE_US 100000
+
 class IVsyncSource {
 public:
     virtual ~IVsyncSource() {}
@@ -30,7 +34,9 @@ public:
     }
 };
 
-class Pacer
+// The Pacer sits between the overlay manager and the renderer so that overlay
+// changes can still be shown while the host sends no video (static screen).
+class Pacer : public Overlay::IOverlayRenderer
 {
 public:
     Pacer(IFFmpegRenderer* renderer, PVIDEO_STATS videoStats, SessionLatencyStats* latencyStats = nullptr);
@@ -45,6 +51,14 @@ public:
 
     void renderOnMainThread();
 
+    // Forwards to the renderer, then requests a redraw for an idle stream.
+    void notifyOverlayUpdated(Overlay::OverlayType type) override;
+
+    // Show overlay or window changes even if no new video frame arrives: once no
+    // frame has been submitted for PACER_REDRAW_IDLE_US, the last frame is drawn
+    // again. While video flows, the next real frame carries the change instead.
+    void requestRedraw();
+
 private:
     static int vsyncThread(void* context);
 
@@ -54,7 +68,14 @@ private:
 
     void enqueueFrameForRenderingAndUnlock(AVFrame* frame);
 
-    void renderFrame(AVFrame* frame);
+    void renderFrame(AVFrame* frame, bool redraw = false);
+
+    // Queue lock held. Returns 0 when a pending redraw should run now, the
+    // milliseconds left until the stream counts as idle, or -1 if none is pending.
+    int redrawWaitMsLocked();
+
+    // Rendering thread only: a new reference to the last rendered frame.
+    AVFrame* lastFrameForRedraw();
 
     // Called with the queue lock held; caller frees the returned frame after unlocking.
     AVFrame* dropFrameForEnqueue(QQueue<AVFrame*>& queue);
@@ -80,4 +101,7 @@ private:
     PVIDEO_STATS m_VideoStats;
     SessionLatencyStats* m_LatencyStats;
     int m_RendererAttributes;
+    bool m_RedrawRequested = false;
+    AVFrame* m_DeferredRedrawFrame = nullptr;  // last redraw copy, freed at the next render
+    uint64_t m_LastSubmitUs = 0;
 };

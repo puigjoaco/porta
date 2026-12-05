@@ -161,6 +161,10 @@ int FFmpegVideoDecoder::getDecoderCapabilities()
     // our operation.
     capabilities |= CAPABILITY_PULL_RENDERER;
 
+    // Pacer redraws the last frame for overlay and window changes, so a Porta
+    // host may stop sending repeats of an unchanged, fully refined screen.
+    capabilities |= CAPABILITY_PORTA_STATIC_IDLE;
+
     return capabilities;
 }
 
@@ -2258,5 +2262,12 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
 void FFmpegVideoDecoder::renderFrameOnMainThread()
 {
     m_Pacer->renderOnMainThread();
+}
+
+void FFmpegVideoDecoder::requestRedraw()
+{
+    if (m_Pacer != nullptr) {
+        m_Pacer->requestRedraw();
+    }
 }
 

@@ -88,6 +88,7 @@ Pacer::~Pacer()
         av_frame_free(&frame);
     }
     av_frame_free(&m_DeferredFreeFrame);
+    av_frame_free(&m_DeferredRedrawFrame);
 }
 
 void Pacer::renderOnMainThread()
@@ -101,13 +102,75 @@ void Pacer::renderOnMainThread()
 
     if (!m_RenderQueue.isEmpty()) {
         AVFrame* frame = m_RenderQueue.dequeue();
+        // This frame draws the current overlays and window state.
+        m_RedrawRequested = false;
         m_FrameQueueLock.unlock();
 
         renderFrame(frame);
     }
+    else if (redrawWaitMsLocked() == 0) {
+        // Session retries pending redraws from its event loop at least every 100 ms.
+        m_RedrawRequested = false;
+        m_FrameQueueLock.unlock();
+
+        if (AVFrame* frame = lastFrameForRedraw()) {
+            renderFrame(frame, true);
+        }
+    }
     else {
         m_FrameQueueLock.unlock();
     }
+}
+
+void Pacer::notifyOverlayUpdated(Overlay::OverlayType type)
+{
+    m_VsyncRenderer->notifyOverlayUpdated(type);
+    requestRedraw();
+}
+
+void Pacer::requestRedraw()
+{
+    {
+        QMutexLocker locker(&m_FrameQueueLock);
+        if (m_Stopping) {
+            return;
+        }
+        m_RedrawRequested = true;
+    }
+
+    if (m_RenderThread != nullptr) {
+        m_RenderQueueNotEmpty.wakeOne();
+    }
+    else {
+        SDL_Event event = {};
+        event.type = SDL_USEREVENT;
+        event.user.code = SDL_CODE_FRAME_READY;
+        SDL_PushEvent(&event);
+    }
+}
+
+int Pacer::redrawWaitMsLocked()
+{
+    if (!m_RedrawRequested) {
+        return -1;
+    }
+    if (!m_RenderQueue.isEmpty() || !m_PacingQueue.isEmpty()) {
+        // A real frame is about to render and will show the change.
+        m_RedrawRequested = false;
+        return -1;
+    }
+    const uint64_t idleUs = LiGetMicroseconds() - m_LastSubmitUs;
+    if (idleUs >= PACER_REDRAW_IDLE_US) {
+        return 0;
+    }
+    return int((PACER_REDRAW_IDLE_US - idleUs + 999) / 1000);
+}
+
+AVFrame* Pacer::lastFrameForRedraw()
+{
+    // m_DeferredFreeFrame is the last real frame rendered (never a redraw copy);
+    // it is only touched by the rendering thread, which is the caller.
+    return m_DeferredFreeFrame != nullptr ? av_frame_clone(m_DeferredFreeFrame) : nullptr;
 }
 
 int Pacer::vsyncThread(void *context)
@@ -178,15 +241,28 @@ int Pacer::renderThread(void* context)
         // Wait for the renderer to be ready for the next frame
         me->m_VsyncRenderer->waitToRender();
 
-        AVFrame* frame;
+        AVFrame* frame = nullptr;
+        bool redraw = false;
         {
             // Acquire the frame queue lock to protect the queue and
             // the not empty condition
             QMutexLocker locker(&me->m_FrameQueueLock);
 
-            // Wait for a frame to be ready to render
+            // Wait for a frame to be ready to render, or for a pending
+            // redraw once the stream has gone idle
             while (!me->m_Stopping && me->m_RenderQueue.isEmpty()) {
-                me->m_RenderQueueNotEmpty.wait(&me->m_FrameQueueLock);
+                const int waitMs = me->redrawWaitMsLocked();
+                if (waitMs == 0) {
+                    me->m_RedrawRequested = false;
+                    redraw = true;
+                    break;
+                }
+                if (waitMs > 0) {
+                    me->m_RenderQueueNotEmpty.wait(&me->m_FrameQueueLock, waitMs);
+                }
+                else {
+                    me->m_RenderQueueNotEmpty.wait(&me->m_FrameQueueLock);
+                }
             }
 
             if (me->m_Stopping) {
@@ -194,10 +270,21 @@ int Pacer::renderThread(void* context)
                 break;
             }
 
-            frame = me->m_RenderQueue.dequeue();
+            if (!redraw) {
+                frame = me->m_RenderQueue.dequeue();
+                // This frame draws the current overlays and window state.
+                me->m_RedrawRequested = false;
+            }
         }
 
-        me->renderFrame(frame);
+        if (redraw) {
+            frame = me->lastFrameForRedraw();
+            if (frame == nullptr) {
+                continue;
+            }
+        }
+
+        me->renderFrame(frame, redraw);
     }
 
     // Stop any further overlay callbacks
@@ -364,8 +451,9 @@ bool Pacer::initialize(SDL_Window* window, int maxVideoFps, bool enablePacing)
     // Allow the renderer to perform final preparations for rendering
     m_VsyncRenderer->prepareToRender();
 
-    // Tell overlay manager to use this frontend renderer
-    Session::get()->getOverlayManager().setOverlayRenderer(m_VsyncRenderer);
+    // Tell overlay manager to use this frontend renderer (through us, so idle
+    // streams still show overlay changes)
+    Session::get()->getOverlayManager().setOverlayRenderer(this);
 
     if (m_VsyncRenderer->isRenderThreadSupported()) {
         m_RenderThread = SDL_CreateThread(Pacer::renderThread, "PacerRender", this);
@@ -381,11 +469,13 @@ void Pacer::signalVsync()
     m_VsyncSignalled.wakeOne();
 }
 
-void Pacer::renderFrame(AVFrame* frame)
+void Pacer::renderFrame(AVFrame* frame, bool redraw)
 {
     // Count time spent in Pacer's queues
     uint64_t beforeRender = LiGetMicroseconds();
-    m_VideoStats->totalPacerTimeUs += (beforeRender - (uint64_t)frame->pkt_dts);
+    if (!redraw) {
+        m_VideoStats->totalPacerTimeUs += (beforeRender - (uint64_t)frame->pkt_dts);
+    }
 
     // Render it
     m_VsyncRenderer->acquireRenderLock();
@@ -393,15 +483,24 @@ void Pacer::renderFrame(AVFrame* frame)
     m_VsyncRenderer->releaseRenderLock();
     uint64_t afterRender = LiGetMicroseconds();
 
-    m_VideoStats->totalRenderTimeUs += (afterRender - beforeRender);
-    m_VideoStats->renderedFrames++;
-    if (m_LatencyStats) m_LatencyStats->rendered(beforeRender - uint64_t(frame->pkt_dts), afterRender - beforeRender);
+    // A redraw repeats the picture on screen; it is not a video frame.
+    if (!redraw) {
+        m_VideoStats->totalRenderTimeUs += (afterRender - beforeRender);
+        m_VideoStats->renderedFrames++;
+        if (m_LatencyStats) m_LatencyStats->rendered(beforeRender - uint64_t(frame->pkt_dts), afterRender - beforeRender);
+    }
 
     // Wait until after next frame to free this one to ensure the GPU
     // doesn't stall or read garbage if the backing buffer gets returned
-    // to the pool and the decoder tries to write a new frame into it
-    std::swap(frame, m_DeferredFreeFrame);
+    // to the pool and the decoder tries to write a new frame into it.
+    // A redraw keeps the real frame as the source for later redraws: renderers
+    // chain per-render exports (EGLImages) onto the rendered frame, so each
+    // redraw copy is held separately and released at the next render.
+    std::swap(frame, redraw ? m_DeferredRedrawFrame : m_DeferredFreeFrame);
     av_frame_free(&frame);
+    if (!redraw && m_DeferredRedrawFrame != nullptr) {
+        av_frame_free(&m_DeferredRedrawFrame);
+    }
 
     // Without pacing, enqueue keeps only the newest pending frame. Do not drop
     // that frame after a render: it may have arrived while we were submitting
@@ -473,6 +572,7 @@ void Pacer::submitFrame(AVFrame* frame)
 
     // Queue the frame and possibly wake up the render thread
     m_FrameQueueLock.lock();
+    m_LastSubmitUs = LiGetMicroseconds();
     if (m_VsyncSource != nullptr) {
         AVFrame* droppedFrame = dropFrameForEnqueue(m_PacingQueue);
         m_PacingQueue.enqueue(frame);
