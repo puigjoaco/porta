@@ -1088,6 +1088,10 @@ namespace rtsp_stream {
       ss << "a=x-ss-resize.version:1" << std::endl;
     }
 
+    // platf::unicode() types every code point of a text packet, so clients may pack
+    // several complete code points into one packet.
+    ss << "a=x-ss-utf8-text.batch:1" << std::endl;
+
     // Always request new control stream encryption if the client supports it
     uint32_t encryption_flags_supported = SS_ENC_CONTROL_V2 | SS_ENC_AUDIO;
     uint32_t encryption_flags_requested = SS_ENC_CONTROL_V2;

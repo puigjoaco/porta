@@ -93,6 +93,134 @@ static struct {
 // Protected by batchedInputMutex. Each source/button boundary freezes the preceding
 // absolute packet, just as controller button changes freeze controller snapshots.
 static PPACKET_HOLDER currentQueuedAbsoluteMousePacket;
+// Protected by batchedInputMutex. A touch move/hover that is still waiting in packetQueue,
+// one slot per pointer. A newer event of the same type for that pointer updates it in place,
+// so nothing waits longer than before. Any non-batchable touch event, and any other input, freezes every slot,
+// so moves never cross a down, up or cancel.
+#define MAX_QUEUED_TOUCH_POINTERS 16
+static PPACKET_HOLDER currentQueuedTouchPackets[MAX_QUEUED_TOUCH_POINTERS];
+// Protected by batchedInputMutex. Sunshine high-res scroll packets still waiting in packetQueue.
+// A newer delta is added in place; mouse, button, keyboard, text, touch and pen events freeze them.
+static PPACKET_HOLDER currentQueuedVScrollPacket;
+static PPACKET_HOLDER currentQueuedHScrollPacket;
+
+static void freezeQueuedScrollPacketsLocked(void) {
+    currentQueuedVScrollPacket = NULL;
+    currentQueuedHScrollPacket = NULL;
+}
+
+// Any non-touch input freezes both scroll and touch slots, so neither a later scroll nor a
+// later touch move can be merged ahead of it (for example, a touch drag after Ctrl-down).
+static void freezeQueuedInputPacketsLocked(void) {
+    freezeQueuedScrollPacketsLocked();
+    memset(currentQueuedTouchPackets, 0, sizeof(currentQueuedTouchPackets));
+}
+
+// Adds a delta to a queued big-endian scroll amount only when the sum still fits, so no
+// scroll is lost. The packet fields are packed, so they are passed by value.
+static bool addQueuedScrollAmount(short wireAmount, short delta, short* newWireAmount) {
+    int sum = (int16_t)BE16((uint16_t)wireAmount) + (int)delta;
+    if (sum < INT16_MIN || sum > INT16_MAX) {
+        return false;
+    }
+    *newWireAmount = (short)BE16((uint16_t)(int16_t)sum);
+    return true;
+}
+
+static uint32_t utf8CodePointLength(uint8_t firstByte) {
+    if ((firstByte & 0x80) == 0x00) {
+        return 1;
+    }
+    else if ((firstByte & 0xE0) == 0xC0) {
+        return 2;
+    }
+    else if ((firstByte & 0xF0) == 0xE0) {
+        return 3;
+    }
+    else if ((firstByte & 0xF8) == 0xF0) {
+        return 4;
+    }
+    return 0;
+}
+
+// Length of the next run of complete code points, at most maxBytes long (or one code point
+// when the host cannot type several from one packet). 0 means invalid or truncated input.
+// A code point that a host may reject (control character other than tab/newline/return,
+// or a malformed, overlong, surrogate or out-of-range sequence) is never batched with
+// others, so a rejection discards only that code point, as with one code point per packet.
+static bool utf8CodePointIsBatchable(const char* text, uint32_t length) {
+    const uint8_t* bytes = (const uint8_t*)text;
+    uint32_t cp;
+    uint32_t minimum;
+
+    switch (length) {
+    case 1:
+        cp = bytes[0];
+        minimum = 0;
+        break;
+    case 2:
+        cp = bytes[0] & 0x1F;
+        minimum = 0x80;
+        break;
+    case 3:
+        cp = bytes[0] & 0x0F;
+        minimum = 0x800;
+        break;
+    case 4:
+        cp = bytes[0] & 0x07;
+        minimum = 0x10000;
+        break;
+    default:
+        return false;
+    }
+    for (uint32_t i = 1; i < length; i++) {
+        if ((bytes[i] & 0xC0) != 0x80) {
+            return false;
+        }
+        cp = (cp << 6) | (bytes[i] & 0x3F);
+    }
+    if (cp < minimum || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+        return false;
+    }
+    if (cp == '\t' || cp == '\n' || cp == '\r') {
+        return true;
+    }
+    return !(cp < 0x20 || (cp >= 0x7F && cp < 0xA0));
+}
+
+static uint32_t utf8NextChunkLength(const char* text, uint32_t offset, uint32_t totalLength,
+                                    uint32_t maxBytes, bool batch) {
+    uint32_t chunkLength = 0;
+
+    while (offset + chunkLength < totalLength) {
+        uint8_t firstByte = (uint8_t)text[offset + chunkLength];
+        uint32_t codePointLength = utf8CodePointLength(firstByte);
+        if (codePointLength == 0 || offset + chunkLength + codePointLength > totalLength) {
+            if (chunkLength == 0) {
+                Limelog("Invalid unicode code point starting byte: %02x\n", firstByte);
+            }
+            break;
+        }
+        if (chunkLength + codePointLength > maxBytes) {
+            break;
+        }
+
+        if (batch && !utf8CodePointIsBatchable(&text[offset + chunkLength], codePointLength)) {
+            if (chunkLength == 0) {
+                // Send it on its own.
+                chunkLength = codePointLength;
+            }
+            break;
+        }
+
+        chunkLength += codePointLength;
+        if (!batch) {
+            break;
+        }
+    }
+
+    return chunkLength;
+}
 
 // Serialize one absolute snapshot while holding batchedInputMutex.
 static void populateAbsoluteMousePacket(PNV_ABS_MOUSE_MOVE_PACKET packet, short x, short y,
@@ -148,6 +276,8 @@ int initializeInputStream(void) {
     memset(currentGamepadSensorState, 0, sizeof(currentGamepadSensorState));
     memset(&currentRelativeMouseState, 0, sizeof(currentRelativeMouseState));
     currentQueuedAbsoluteMousePacket = NULL;
+    memset(currentQueuedTouchPackets, 0, sizeof(currentQueuedTouchPackets));
+    freezeQueuedScrollPacketsLocked();
     PltCreateMutex(&batchedInputMutex);
 
     return 0;
@@ -352,14 +482,17 @@ static void inputSendThreadProc(void* context) {
     PPACKET_HOLDER holder;
     uint32_t multiControllerMagicLE;
     uint32_t relMouseMagicLE;
+    uint32_t scrollMagicLE;
 
     if (AppVersionQuad[0] >= 5) {
         multiControllerMagicLE = LE32(MULTI_CONTROLLER_MAGIC_GEN5);
         relMouseMagicLE = LE32(MOUSE_MOVE_REL_MAGIC_GEN5);
+        scrollMagicLE = LE32(SCROLL_MAGIC_GEN5);
     }
     else {
         multiControllerMagicLE = LE32(MULTI_CONTROLLER_MAGIC);
         relMouseMagicLE = LE32(MOUSE_MOVE_REL_MAGIC);
+        scrollMagicLE = LE32(SCROLL_MAGIC);
     }
 
     uint64_t lastMousePacketTime = 0;
@@ -476,6 +609,44 @@ static void inputSendThreadProc(void* context) {
 
             lastMousePacketTime = now;
         }
+        // A queued Sunshine scroll or touch move/hover may have absorbed newer events in place.
+        // Freeze it before serializing. This never waits: it only merges what was already queued.
+        else if ((holder->packet.header.magic == scrollMagicLE && IS_SUNSHINE()) ||
+                 holder->packet.header.magic == LE32(SS_HSCROLL_MAGIC) ||
+                 holder->packet.header.magic == LE32(SS_TOUCH_MAGIC)) {
+            bool cancelledScroll = false;
+
+            PltLockMutex(&batchedInputMutex);
+            if (holder == currentQueuedVScrollPacket) {
+                currentQueuedVScrollPacket = NULL;
+            }
+            else if (holder == currentQueuedHScrollPacket) {
+                currentQueuedHScrollPacket = NULL;
+            }
+            else {
+                for (int i = 0; i < MAX_QUEUED_TOUCH_POINTERS; i++) {
+                    if (currentQueuedTouchPackets[i] == holder) {
+                        currentQueuedTouchPackets[i] = NULL;
+                        break;
+                    }
+                }
+            }
+            if (holder->packet.header.magic == scrollMagicLE) {
+                cancelledScroll = holder->packet.scroll.scrollAmt1 == 0;
+            }
+            else if (holder->packet.header.magic == LE32(SS_HSCROLL_MAGIC)) {
+                cancelledScroll = holder->packet.hscroll.scrollAmount == 0;
+            }
+            PltUnlockMutex(&batchedInputMutex);
+
+            // Deltas that summed to zero move nothing. Flush in case the previous packet
+            // was held back because this one was queued behind it.
+            if (cancelledScroll) {
+                flushInputOnControlStream();
+                freePacketHolder(holder);
+                continue;
+            }
+        }
         // If it's a pen packet, we should only send the latest move or hover events
         else if (holder->packet.header.magic == LE32(SS_PEN_MAGIC) && TOUCH_EVENT_IS_BATCHABLE(holder->packet.pen.eventType)) {
             uint64_t now = PltGetMillis();
@@ -572,44 +743,29 @@ static void inputSendThreadProc(void* context) {
             // Finally, sleep an additional 50 ms to allow the events to be processed by Windows
             PltSleepMs(50);
 
-            // We send each Unicode code point individually. This way we can always ensure they will
-            // never straddle a packet boundary (which will cause a parsing error on the host).
+            // A code point never straddles a packet boundary (which would cause a parsing error
+            // on the host). Hosts that advertise UTF-8 text batching get as many complete code
+            // points per packet as fit; all others get one code point per packet.
+            bool batchText = IS_SUNSHINE() && Utf8TextBatchVersion == 1;
             while (i < totalLength && !PltIsThreadInterrupted(&inputSendThread)) {
-                uint32_t codePointLength;
-                uint8_t firstByte = (uint8_t)holder->packet.unicode.text[i];
-                if ((firstByte & 0x80) == 0x00) {
-                    // 1 byte code point
-                    codePointLength = 1;
-                }
-                else if ((firstByte & 0xE0) == 0xC0) {
-                    // 2 byte code point
-                    codePointLength = 2;
-                }
-                else if ((firstByte & 0xF0) == 0xE0) {
-                    // 3 byte code point
-                    codePointLength = 3;
-                }
-                else if ((firstByte & 0xF8) == 0xF0) {
-                    // 4 byte code point
-                    codePointLength = 4;
-                }
-                else {
-                    Limelog("Invalid unicode code point starting byte: %02x\n", firstByte);
+                uint32_t chunkLength = utf8NextChunkLength(holder->packet.unicode.text, i, totalLength,
+                                                           UTF8_TEXT_EVENT_MAX_COUNT, batchText);
+                if (chunkLength == 0) {
                     break;
                 }
 
-                // Use the original packet as a template and fixup to send one code point at a time
+                // Use the original packet as a template and fixup to send this chunk
                 splitPacket = *holder;
-                splitPacket.packet.unicode.header.size = BE32(sizeof(uint32_t) + codePointLength);
-                memcpy(splitPacket.packet.unicode.text, &holder->packet.unicode.text[i], codePointLength);
+                splitPacket.packet.unicode.header.size = BE32(sizeof(uint32_t) + chunkLength);
+                memcpy(splitPacket.packet.unicode.text, &holder->packet.unicode.text[i], chunkLength);
 
                 // Encrypt and send the split packet
-                if (!sendInputPacket(&splitPacket, i + 1 < totalLength)) {
+                if (!sendInputPacket(&splitPacket, i + chunkLength < totalLength)) {
                     freePacketHolder(holder);
                     return;
                 }
 
-                i += codePointLength;
+                i += chunkLength;
             }
 
             freePacketHolder(holder);
@@ -729,6 +885,9 @@ int LiSendMouseMoveEvent(short deltaX, short deltaY) {
 
     PltLockMutex(&batchedInputMutex);
 
+    // Later scroll deltas must not move ahead of this motion.
+    freezeQueuedInputPacketsLocked();
+
     // Combine the previous deltas with the new one
     currentRelativeMouseState.deltaX += deltaX;
     currentRelativeMouseState.deltaY += deltaY;
@@ -791,6 +950,9 @@ static int sendMousePositionEvent(short x, short y, short referenceWidth, short 
     }
 
     PltLockMutex(&batchedInputMutex);
+
+    // Later scroll deltas must not move ahead of this position.
+    freezeQueuedInputPacketsLocked();
 
     holder = currentQueuedAbsoluteMousePacket;
     if (holder && holder->packet.mouseMoveAbs.unused !=
@@ -892,8 +1054,9 @@ int LiSendMouseButtonEvent(char action, int button) {
     holder->packet.mouseButton.button = (uint8_t)button;
 
     PltLockMutex(&batchedInputMutex);
-    // Positions after this button must not be coalesced into an earlier snapshot.
+    // Positions and scrolls after this button must not be coalesced into earlier packets.
     currentQueuedAbsoluteMousePacket = NULL;
+    freezeQueuedInputPacketsLocked();
     err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
     if (err != LBQ_SUCCESS) {
         LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
@@ -974,7 +1137,12 @@ int LiSendKeyboardEvent2(short keyCode, char keyAction, char modifiers, char fla
     holder->packet.keyboard.modifiers = modifiers;
     holder->packet.keyboard.zero2 = 0;
 
+    // Freeze and enqueue together so a later scroll cannot merge ahead of this key
+    // (Ctrl+wheel zoom depends on that order).
+    PltLockMutex(&batchedInputMutex);
+    freezeQueuedInputPacketsLocked();
     err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
+    PltUnlockMutex(&batchedInputMutex);
     if (err != LBQ_SUCCESS) {
         LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
         Limelog("Input queue reached maximum size limit\n");
@@ -1009,7 +1177,10 @@ int LiSendUtf8TextEvent(const char *text, unsigned int length) {
     holder->packet.unicode.header.magic = LE32(UTF8_TEXT_EVENT_MAGIC);
     memcpy(holder->packet.unicode.text, text, length);
 
+    PltLockMutex(&batchedInputMutex);
+    freezeQueuedInputPacketsLocked();
     err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
+    PltUnlockMutex(&batchedInputMutex);
     if (err != LBQ_SUCCESS) {
         LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
         Limelog("Input queue reached maximum size limit\n");
@@ -1268,8 +1439,27 @@ int LiSendHighResScrollEvent(short scrollAmount) {
         err = 0;
     }
     else {
+        bool coalesce = IS_SUNSHINE();
+
+        PltLockMutex(&batchedInputMutex);
+
+        // Later touch moves must not move ahead of this scroll.
+        memset(currentQueuedTouchPackets, 0, sizeof(currentQueuedTouchPackets));
+
+        // On Sunshine, add the delta to a scroll packet that is still queued (the host applies
+        // the sum). This never waits for more input; it only merges what is already backed up.
+        short combined;
+        if (coalesce && currentQueuedVScrollPacket != NULL &&
+            addQueuedScrollAmount(currentQueuedVScrollPacket->packet.scroll.scrollAmt1, scrollAmount, &combined)) {
+            currentQueuedVScrollPacket->packet.scroll.scrollAmt1 = combined;
+            currentQueuedVScrollPacket->packet.scroll.scrollAmt2 = combined;
+            PltUnlockMutex(&batchedInputMutex);
+            return 0;
+        }
+
         holder = allocatePacketHolder(0);
         if (holder == NULL) {
+            PltUnlockMutex(&batchedInputMutex);
             return -1;
         }
 
@@ -1288,11 +1478,18 @@ int LiSendHighResScrollEvent(short scrollAmount) {
         holder->packet.scroll.zero3 = 0;
 
         err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
-        if (err != LBQ_SUCCESS) {
+        if (err == LBQ_SUCCESS) {
+            if (coalesce) {
+                currentQueuedVScrollPacket = holder;
+            }
+        }
+        else {
             LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
             Limelog("Input queue reached maximum size limit\n");
             freePacketHolder(holder);
         }
+
+        PltUnlockMutex(&batchedInputMutex);
     }
 
     return err;
@@ -1321,8 +1518,23 @@ int LiSendHighResHScrollEvent(short scrollAmount) {
         return 0;
     }
 
+    PltLockMutex(&batchedInputMutex);
+
+    // Later touch moves must not move ahead of this scroll.
+    memset(currentQueuedTouchPackets, 0, sizeof(currentQueuedTouchPackets));
+
+    // Add the delta to a horizontal scroll packet that is still queued, as for vertical scroll.
+    short combined;
+    if (currentQueuedHScrollPacket != NULL &&
+        addQueuedScrollAmount(currentQueuedHScrollPacket->packet.hscroll.scrollAmount, scrollAmount, &combined)) {
+        currentQueuedHScrollPacket->packet.hscroll.scrollAmount = combined;
+        PltUnlockMutex(&batchedInputMutex);
+        return 0;
+    }
+
     holder = allocatePacketHolder(0);
     if (holder == NULL) {
+        PltUnlockMutex(&batchedInputMutex);
         return -1;
     }
 
@@ -1334,11 +1546,16 @@ int LiSendHighResHScrollEvent(short scrollAmount) {
     holder->packet.hscroll.scrollAmount = BE16(scrollAmount);
 
     err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
-    if (err != LBQ_SUCCESS) {
+    if (err == LBQ_SUCCESS) {
+        currentQueuedHScrollPacket = holder;
+    }
+    else {
         LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
         Limelog("Input queue reached maximum size limit\n");
         freePacketHolder(holder);
     }
+
+    PltUnlockMutex(&batchedInputMutex);
 
     return err;
 }
@@ -1361,19 +1578,58 @@ int LiSendTouchEvent(uint8_t eventType, uint32_t pointerId, float x, float y, fl
         return LI_ERR_UNSUPPORTED;
     }
 
-    holder = allocatePacketHolder(0);
-    if (holder == NULL) {
-        return -1;
+    bool batchable = TOUCH_EVENT_IS_BATCHABLE(eventType);
+    PPACKET_HOLDER queued = NULL;
+    int freeSlot = -1;
+
+    PltLockMutex(&batchedInputMutex);
+
+    // Later scroll deltas must not move ahead of this touch event.
+    freezeQueuedScrollPacketsLocked();
+
+    if (batchable) {
+        for (int i = 0; i < MAX_QUEUED_TOUCH_POINTERS; i++) {
+            PPACKET_HOLDER slot = currentQueuedTouchPackets[i];
+            if (slot != NULL && slot->packet.touch.pointerId == LE32(pointerId)) {
+                if (slot->packet.touch.eventType == eventType) {
+                    // This pointer's previous move/hover has not been sent yet, so replace it
+                    // with the newer one. Nothing waits for this; it only drops a stale update.
+                    queued = slot;
+                    break;
+                }
+
+                // Never merge a hover into a move or the reverse.
+                currentQueuedTouchPackets[i] = slot = NULL;
+            }
+            if (slot == NULL && freeSlot < 0) {
+                freeSlot = i;
+            }
+        }
+    }
+    else {
+        // Down, up, cancel and leave events are never merged, and they freeze every queued
+        // move/hover so that later moves are sent after them.
+        memset(currentQueuedTouchPackets, 0, sizeof(currentQueuedTouchPackets));
     }
 
-    holder->channelId = CTRL_CHANNEL_TOUCH;
+    holder = queued;
+    if (holder == NULL) {
+        holder = allocatePacketHolder(0);
+        if (holder == NULL) {
+            PltUnlockMutex(&batchedInputMutex);
+            return -1;
+        }
 
-    // Allow move and hover events to be dropped if a newer one arrives, but don't allow
-    // state changing events like up/down/leave events to be dropped.
-    holder->enetPacketFlags = TOUCH_EVENT_IS_BATCHABLE(eventType) ? 0 : ENET_PACKET_FLAG_RELIABLE;
+        holder->channelId = CTRL_CHANNEL_TOUCH;
 
-    holder->packet.touch.header.size = BE32(sizeof(SS_TOUCH_PACKET) - sizeof(uint32_t));
-    holder->packet.touch.header.magic = LE32(SS_TOUCH_MAGIC);
+        // Allow move and hover events to be dropped if a newer one arrives, but don't allow
+        // state changing events like up/down/leave events to be dropped.
+        holder->enetPacketFlags = batchable ? 0 : ENET_PACKET_FLAG_RELIABLE;
+
+        holder->packet.touch.header.size = BE32(sizeof(SS_TOUCH_PACKET) - sizeof(uint32_t));
+        holder->packet.touch.header.magic = LE32(SS_TOUCH_MAGIC);
+    }
+
     holder->packet.touch.eventType = eventType;
     holder->packet.touch.pointerId = LE32(pointerId);
     holder->packet.touch.rotation = LE16(rotation);
@@ -1384,12 +1640,24 @@ int LiSendTouchEvent(uint8_t eventType, uint32_t pointerId, float x, float y, fl
     floatToNetfloat(contactAreaMajor, holder->packet.touch.contactAreaMajor);
     floatToNetfloat(contactAreaMinor, holder->packet.touch.contactAreaMinor);
 
+    if (queued != NULL) {
+        PltUnlockMutex(&batchedInputMutex);
+        return 0;
+    }
+
     err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
-    if (err != LBQ_SUCCESS) {
+    if (err == LBQ_SUCCESS) {
+        if (batchable && freeSlot >= 0) {
+            currentQueuedTouchPackets[freeSlot] = holder;
+        }
+    }
+    else {
         LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
         Limelog("Input queue reached maximum size limit\n");
         freePacketHolder(holder);
     }
+
+    PltUnlockMutex(&batchedInputMutex);
 
     return err;
 }
@@ -1437,7 +1705,11 @@ int LiSendPenEvent(uint8_t eventType, uint8_t toolType, uint8_t penButtons,
     floatToNetfloat(contactAreaMajor, holder->packet.pen.contactAreaMajor);
     floatToNetfloat(contactAreaMinor, holder->packet.pen.contactAreaMinor);
 
+    // Later scroll deltas must not move ahead of this pen event.
+    PltLockMutex(&batchedInputMutex);
+    freezeQueuedInputPacketsLocked();
     err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
+    PltUnlockMutex(&batchedInputMutex);
     if (err != LBQ_SUCCESS) {
         LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
         Limelog("Input queue reached maximum size limit\n");
