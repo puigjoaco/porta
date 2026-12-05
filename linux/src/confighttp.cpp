@@ -42,6 +42,7 @@
 #include "display_device.h"
 #include "file_handler.h"
 #include "globals.h"
+#include "http_compression.h"
 #include "httpcommon.h"
 #include "input.h"
 #include "logging.h"
@@ -364,7 +365,7 @@ namespace confighttp {
       }
 
       print_req(request);
-      send_response(response, build_virtualhid_license_status(virtual_input_license_status_provider()()));
+      send_response(response, request, build_virtualhid_license_status(virtual_input_license_status_provider()()), true);
     }
   }  // namespace
 
@@ -541,6 +542,25 @@ namespace confighttp {
     headers.emplace("X-Frame-Options", "DENY");
     headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
     response->write(output_tree.dump(), headers);
+  }
+
+  void send_response(const resp_https_t &response, const req_https_t &request, const nlohmann::json &output_tree, bool enable_etag) {
+    SimpleWeb::CaseInsensitiveMultimap headers;
+    headers.emplace("Content-Type", "application/json");
+    headers.emplace("Cache-Control", "no-cache");
+    headers.emplace("X-Frame-Options", "DENY");
+    headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
+    // Small authenticated JSON: a 304 for unchanged polls, but no compression
+    // (nothing to gain, and no length side channel on secrets).
+    http_opt::write_optimized_response(
+      response,
+      request,
+      SimpleWeb::StatusCode::success_ok,
+      output_tree.dump(),
+      std::move(headers),
+      enable_etag,
+      false
+    );
   }
 
   /**
@@ -895,12 +915,31 @@ namespace confighttp {
     const std::string content = file_handler::read_file((std::string(WEB_DIR) + html_file).c_str());
     SimpleWeb::CaseInsensitiveMultimap headers;
     headers.emplace("Content-Type", "text/html; charset=utf-8");
+    headers.emplace("Cache-Control", "no-cache");
 
     // prevent click jacking
     headers.emplace("X-Frame-Options", "DENY");
     headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
 
-    response->write(content, headers);
+    http_opt::write_optimized_response(
+      response,
+      request,
+      SimpleWeb::StatusCode::success_ok,
+      content,
+      std::move(headers),
+      true,
+      true
+    );
+  }
+
+  /**
+   * @brief Read a web asset byte-for-byte (images must not go through text mode).
+   * @param path File to read.
+   * @return File contents, or empty when it cannot be read.
+   */
+  static std::string read_binary_file(const std::string &path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
   }
 
   /**
@@ -913,12 +952,21 @@ namespace confighttp {
   void getFaviconImage(const resp_https_t &response, const req_https_t &request) {
     print_req(request);
 
-    std::ifstream in(WEB_DIR "images/porta.png", std::ios::binary);
+    const std::string content = read_binary_file(WEB_DIR "images/porta.png");
     SimpleWeb::CaseInsensitiveMultimap headers;
     headers.emplace("Content-Type", "image/png");
+    headers.emplace("Cache-Control", "no-cache");
     headers.emplace("X-Frame-Options", "DENY");
     headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
-    response->write(SimpleWeb::StatusCode::success_ok, in, headers);
+    http_opt::write_optimized_response(
+      response,
+      request,
+      SimpleWeb::StatusCode::success_ok,
+      content,
+      std::move(headers),
+      true,
+      false
+    );
   }
 
   /**
@@ -931,12 +979,21 @@ namespace confighttp {
   void getSunshineLogoImage(const resp_https_t &response, const req_https_t &request) {
     print_req(request);
 
-    std::ifstream in(WEB_DIR "images/logo-porta-45.png", std::ios::binary);
+    const std::string content = read_binary_file(WEB_DIR "images/logo-porta-45.png");
     SimpleWeb::CaseInsensitiveMultimap headers;
     headers.emplace("Content-Type", "image/png");
+    headers.emplace("Cache-Control", "no-cache");
     headers.emplace("X-Frame-Options", "DENY");
     headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
-    response->write(SimpleWeb::StatusCode::success_ok, in, headers);
+    http_opt::write_optimized_response(
+      response,
+      request,
+      SimpleWeb::StatusCode::success_ok,
+      content,
+      std::move(headers),
+      true,
+      false
+    );
   }
 
   /**
@@ -987,10 +1044,19 @@ namespace confighttp {
     // if it is, set the content type to the mime type
     SimpleWeb::CaseInsensitiveMultimap headers;
     headers.emplace("Content-Type", mimeType->second);
+    headers.emplace("Cache-Control", "no-cache");
     headers.emplace("X-Frame-Options", "DENY");
     headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
-    std::ifstream in(filePath.string(), std::ios::binary);
-    response->write(SimpleWeb::StatusCode::success_ok, in, headers);
+    const std::string content = read_binary_file(filePath.string());
+    http_opt::write_optimized_response(
+      response,
+      request,
+      SimpleWeb::StatusCode::success_ok,
+      content,
+      std::move(headers),
+      true,
+      true
+    );
   }
 
   /**
@@ -1068,7 +1134,7 @@ namespace confighttp {
         }
       }
 
-      send_response(response, file_tree);
+      send_response(response, request, file_tree, true);
     } catch (std::exception &e) {
       BOOST_LOG(warning) << "GetApps: "sv << e.what();
       bad_request(response, request, e.what());
@@ -1271,7 +1337,7 @@ namespace confighttp {
     nlohmann::json output_tree;
     output_tree["named_certs"] = named_certs;
     output_tree["status"] = true;
-    send_response(response, output_tree);
+    send_response(response, request, output_tree, true);
   }
 
   /**
@@ -1431,7 +1497,7 @@ namespace confighttp {
       output_tree[name] = std::move(value);
     }
 
-    send_response(response, output_tree);
+    send_response(response, request, output_tree, true);
   }
 
   /**
@@ -1449,7 +1515,7 @@ namespace confighttp {
     nlohmann::json output_tree;
     output_tree["status"] = true;
     output_tree["locale"] = config::sunshine.locale;
-    send_response(response, output_tree);
+    send_response(response, request, output_tree, true);
   }
 
   /**
@@ -1759,7 +1825,7 @@ namespace confighttp {
         {"address", pairing.address},
       });
     }
-    send_response(response, output_tree);
+    send_response(response, request, output_tree, true);
   }
 
   /**
@@ -2039,7 +2105,7 @@ namespace confighttp {
     nlohmann::json output_tree;
     output_tree["virtualhid"] = get_virtualhid_driver_status();
     output_tree["vigembus"] = get_vigembus_driver_status();
-    send_response(response, output_tree);
+    send_response(response, request, output_tree, true);
   }
 
   /**
@@ -2300,7 +2366,7 @@ namespace confighttp {
 #endif
 
       output_tree["entries"] = build_browse_entries(dir_path, type_str);
-      send_response(response, output_tree);
+      send_response(response, request, output_tree, true);
     } catch (const fs::filesystem_error &e) {
       BOOST_LOG(warning) << "BrowseDirectory: "sv << e.what();
       bad_request(response, request, e.what());
@@ -2393,6 +2459,7 @@ namespace confighttp {
     server.config.reuse_address = true;
     server.config.address = net::get_web_bind_address(address_family);
     server.config.port = port_https;
+    server.config.timeout_request = http_opt::KEEP_ALIVE_TIMEOUT_SECONDS;
 
     auto accept_and_run = [&](auto *server) {
       try {

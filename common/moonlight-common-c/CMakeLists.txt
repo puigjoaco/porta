@@ -143,6 +143,15 @@ if(BUILD_CAMERA_TESTS)
   add_test(NAME camera_protocol COMMAND test_camera_protocol)
 endif()
 
+option(BUILD_CAPTURE_DEMAND_TESTS "Build standalone capture demand v1 negotiation/gating tests" OFF)
+if(BUILD_CAPTURE_DEMAND_TESTS)
+  enable_testing()
+  add_executable(test_capture_demand tests/capture_demand.c)
+  target_include_directories(test_capture_demand PRIVATE src)
+  target_compile_options(test_capture_demand PRIVATE -Wall -Wextra -Werror)
+  add_test(NAME capture_demand COMMAND test_capture_demand)
+endif()
+
 option(BUILD_RESIZE_TESTS "Build standalone resize v1 negotiation/framing tests" OFF)
 if(BUILD_RESIZE_TESTS)
   enable_testing()
@@ -160,4 +169,60 @@ if(BUILD_INPUT_TESTS)
   target_compile_definitions(test_touch_mouse_protocol PRIVATE HAS_SOCKLEN_T)
   target_link_libraries(test_touch_mouse_protocol PRIVATE moonlight-common-c enet)
   add_test(NAME touch_mouse_protocol COMMAND test_touch_mouse_protocol)
+  add_executable(test_input_coalescing tests/input_coalescing.c)
+  target_include_directories(test_input_coalescing PRIVATE src)
+  target_compile_definitions(test_input_coalescing PRIVATE HAS_SOCKLEN_T)
+  if(NOT MSVC AND NOT MINGW)
+    target_compile_options(test_input_coalescing PRIVATE -Wall -Wextra -Wno-unused-parameter -Werror)
+  endif()
+  target_link_libraries(test_input_coalescing PRIVATE moonlight-common-c enet)
+  add_test(NAME input_coalescing COMMAND test_input_coalescing)
+  if(NOT WIN32)
+    # Replays input bursts over a loopback ENet connection and prints their wire bytes.
+    add_executable(bench_input_wire tests/input_wire_bench.c)
+    target_include_directories(bench_input_wire PRIVATE src)
+    target_compile_definitions(bench_input_wire PRIVATE HAS_SOCKLEN_T)
+    target_link_libraries(bench_input_wire PRIVATE moonlight-common-c enet)
+    add_test(NAME input_wire_bench COMMAND bench_input_wire)
+  endif()
+endif()
+
+option(BUILD_VIDEO_FEC_TESTS "Build standalone video FEC short-shard tests" OFF)
+if(BUILD_VIDEO_FEC_TESTS)
+  enable_testing()
+  foreach(variant release debug)
+    add_executable(test_video_fec_short_shards_${variant}
+      tests/video_fec_short_shards.c
+      nanors/rs.c
+      nanors/deps/obl/oblas_common.c
+      nanors/deps/obl/oblas_lite.c
+    )
+    target_include_directories(test_video_fec_short_shards_${variant} PRIVATE
+      src
+      nanors
+      nanors/deps
+      nanors/deps/obl
+      enet/include
+    )
+    if(variant STREQUAL "debug")
+      # Debug clients run FEC validation mode and assert on host data.
+      target_compile_definitions(test_video_fec_short_shards_${variant} PRIVATE LC_DEBUG)
+    endif()
+    add_test(NAME video_fec_short_shards_${variant} COMMAND test_video_fec_short_shards_${variant})
+  endforeach()
+endif()
+
+option(BUILD_VIDEO_TESTS "Build standalone video negotiation tests" OFF)
+if(BUILD_VIDEO_TESTS)
+  enable_testing()
+  add_executable(test_static_idle_sdp tests/static_idle_sdp.c)
+  target_include_directories(test_static_idle_sdp PRIVATE src)
+  target_compile_definitions(test_static_idle_sdp PRIVATE HAS_SOCKLEN_T)
+  target_link_libraries(test_static_idle_sdp PRIVATE moonlight-common-c enet)
+  add_test(NAME static_idle_sdp COMMAND test_static_idle_sdp)
+  add_executable(test_static_idle_replay tests/static_idle_replay.c)
+  target_include_directories(test_static_idle_replay PRIVATE src nanors nanors/deps nanors/deps/obl)
+  target_compile_definitions(test_static_idle_replay PRIVATE HAS_SOCKLEN_T)
+  target_link_libraries(test_static_idle_replay PRIVATE moonlight-common-c enet)
+  add_test(NAME static_idle_replay COMMAND test_static_idle_replay)
 endif()

@@ -39,7 +39,7 @@ def outer(destination):
                                     "--inner", str(destination)], cwd=root, env=env, start_new_session=True)
         print(f"PORTA_AUDIO_SESSION pid={process.pid} cwd={root}", flush=True)
         try:
-            return process.wait(timeout=60)
+            return process.wait(timeout=90)
         finally:
             try:
                 os.killpg(process.pid, signal.SIGTERM)
@@ -84,6 +84,14 @@ def inner(destination):
         assert topology.wait(timeout=20) == 0, "Porta device topology/layout/capture test failed"
         assert pulse("get-default-sink") == "porta_fixture", "previous default sink was not restored"
         if os.environ.get("SUNSHINE_TEST_AUDIO_TOPOLOGY_ONLY") == "1":
+            return 0
+        pulse("set-default-source", "porta_fixture.monitor")
+        demand = start("microphone-demand", [str(BUILD / "tests/test_sunshine"),
+                                             "--gtest_filter=MicrophoneIntegration.DemandFollowsARecordingApp"])
+        assert demand.wait(timeout=30) == 0, "microphone capture demand test failed"
+        assert pulse("get-default-source") == "porta_fixture.monitor", "demand test changed the default input"
+        print("PASS: microphone capture demand follows a recording app", flush=True)
+        if os.environ.get("SUNSHINE_TEST_MICROPHONE_DEMAND_ONLY") == "1":
             return 0
         for version in (1, 2):
             for mode in ("normal", "disabled", "crash", "user-choice"):

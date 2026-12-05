@@ -46,6 +46,8 @@ extern uint32_t SunshineFeatureFlags;
 extern uint32_t MicrophoneProtocolVersion;
 extern uint32_t CameraProtocolVersion;
 extern uint32_t ResizeProtocolVersion;
+extern uint32_t Utf8TextBatchVersion;
+extern uint32_t CaptureDemandProtocolVersion;
 
 // Encryption flags shared by Sunshine and Moonlight in RTSP
 #define SS_ENC_CONTROL_V2 0x01
@@ -94,6 +96,11 @@ extern uint32_t EncryptionFeaturesEnabled;
 #define ML_FF_SESSION_ID_V1 0x02 // Client supports X-SS-Ping-Payload and X-SS-Connect-Data
 
 #define UDP_RECV_POLL_TIMEOUT_MS 100
+
+// UDP pings open the video/audio flows; the host ignores them once media is flowing,
+// so afterwards they only keep NAT and firewall mappings alive.
+#define UDP_PING_INTERVAL_STARTUP_MS 500
+#define UDP_PING_INTERVAL_ESTABLISHED_MS 10000
 
 // At this value or above, we will request high quality audio unless CAPABILITY_SLOW_OPUS_DECODER
 // is set on the audio renderer.

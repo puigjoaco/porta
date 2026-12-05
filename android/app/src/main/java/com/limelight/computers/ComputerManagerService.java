@@ -11,6 +11,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
@@ -47,6 +48,7 @@ import org.xmlpull.v1.XmlPullParserException;
 
 public class ComputerManagerService extends Service {
     private static final int SERVERINFO_POLLING_PERIOD_MS = 1500;
+    static final int ACTIVE_ADDRESS_HEDGE_MS = 1000;
     private static final int APPLIST_POLLING_PERIOD_MS = 30000;
     private static final int APPLIST_FAILED_POLLING_RETRY_MS = 2000;
     private static final int MDNS_QUERY_PERIOD_MS = 1000;
@@ -105,7 +107,10 @@ public class ComputerManagerService extends Service {
 
         // Poll the machine
         try {
-            if (!pollComputer(details)) {
+            // After a successful poll, start with the active address only (falling
+            // back to all addresses within the same poll). After a failed try, poll
+            // all addresses at once as before.
+            if (!pollComputer(details, !newPc && offlineCount == 0)) {
                 if (!newPc && offlineCount < pollTriesBeforeOffline) {
                     // Return without calling the listener
                     releaseLocalDatabaseReference();
@@ -636,7 +641,7 @@ public class ComputerManagerService extends Service {
         }
     }
 
-    private static class ParallelPollTuple {
+    static class ParallelPollTuple {
         public ComputerDetails.AddressTuple address;
         public ComputerDetails existingDetails;
 
@@ -657,6 +662,12 @@ public class ComputerManagerService extends Service {
     }
 
     private void startParallelPollThread(ParallelPollTuple tuple, HashSet<ComputerDetails.AddressTuple> uniqueAddresses) {
+        // A poll already running (or finished) for this address is reused as is
+        if (tuple.pollingThread != null) {
+            uniqueAddresses.add(tuple.address);
+            return;
+        }
+
         // Don't bother starting a polling thread for an address that doesn't exist
         // or if the address has already been polled with an earlier tuple
         if (tuple.address == null || !uniqueAddresses.add(tuple.address)) {
@@ -683,10 +694,21 @@ public class ComputerManagerService extends Service {
     }
 
     ComputerDetails parallelPollPc(ComputerDetails details) throws InterruptedException {
+        return parallelPollPc(details, null);
+    }
+
+    /** Same precedence as always; a poll already started for the preferred address is reused. */
+    ComputerDetails parallelPollPc(ComputerDetails details, ParallelPollTuple started) throws InterruptedException {
         ParallelPollTuple localInfo = new ParallelPollTuple(details.localAddress, details);
         ParallelPollTuple manualInfo = new ParallelPollTuple(details.manualAddress, details);
         ParallelPollTuple remoteInfo = new ParallelPollTuple(details.remoteAddress, details);
         ParallelPollTuple ipv6Info = new ParallelPollTuple(details.ipv6Address, details);
+        if (started != null) {
+            if (started.address.equals(localInfo.address)) localInfo = started;
+            else if (started.address.equals(manualInfo.address)) manualInfo = started;
+            else if (started.address.equals(remoteInfo.address)) remoteInfo = started;
+            else if (started.address.equals(ipv6Info.address)) ipv6Info = started;
+        }
 
         // These must be started in order of precedence for the deduplication algorithm
         // to result in the correct behavior.
@@ -756,11 +778,58 @@ public class ComputerManagerService extends Service {
         return null;
     }
 
-    private boolean pollComputer(ComputerDetails details) throws InterruptedException {
-        // Poll all addresses in parallel to speed up the process
-        LimeLog.info("Starting parallel poll for "+details.name+" ("+details.localAddress +", "+details.remoteAddress +", "+details.manualAddress+", "+details.ipv6Address+")");
-        ComputerDetails polledDetails = parallelPollPc(details);
-        LimeLog.info("Parallel poll for "+details.name+" returned address: "+details.activeAddress);
+    /** First address parallelPollPc() would accept, in its order of precedence. */
+    static ComputerDetails.AddressTuple preferredAddress(ComputerDetails details) {
+        if (details.localAddress != null) return details.localAddress;
+        if (details.manualAddress != null) return details.manualAddress;
+        if (details.remoteAddress != null) return details.remoteAddress;
+        return details.ipv6Address;
+    }
+
+    boolean pollComputer(ComputerDetails details) throws InterruptedException {
+        return pollComputer(details, false);
+    }
+
+    boolean pollComputer(ComputerDetails details, boolean activeAddressOnly) throws InterruptedException {
+        ComputerDetails polledDetails = null;
+        // Only when the active address is already the preferred one: otherwise a
+        // better route (back on the LAN after Tailscale/WAN) must still be found.
+        if (activeAddressOnly && details.state == ComputerDetails.State.ONLINE && details.activeAddress != null &&
+                details.activeAddress.equals(preferredAddress(details))) {
+            // Poll the active address alone. If it has not answered within the
+            // hedge delay (or failed), poll the other addresses in parallel in this
+            // same poll, keeping the active attempt running. A healthy host answers
+            // well within the delay, and a failing one is reported no later than
+            // the old all-address poll, which also waited for this address first.
+            ParallelPollTuple active = new ParallelPollTuple(details.activeAddress, details);
+            startParallelPollThread(active, new HashSet<>());
+            try {
+                synchronized (active) {
+                    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ACTIVE_ADDRESS_HEDGE_MS);
+                    long remaining;
+                    while (!active.complete && (remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())) > 0) {
+                        active.wait(remaining);
+                    }
+                    if (active.complete && active.returnedDetails != null) {
+                        polledDetails = active.returnedDetails;
+                        polledDetails.activeAddress = active.address;
+                    }
+                }
+            } catch (InterruptedException e) {
+                active.interrupt();
+                throw e;
+            }
+            if (polledDetails == null) {
+                LimeLog.info("Active address of "+details.name+" did not answer; polling all addresses");
+                polledDetails = parallelPollPc(details, active);
+            }
+        }
+        else {
+            // Poll all addresses in parallel to speed up discovery or failover
+            LimeLog.info("Starting parallel poll for "+details.name+" ("+details.localAddress +", "+details.remoteAddress +", "+details.manualAddress+", "+details.ipv6Address+")");
+            polledDetails = parallelPollPc(details);
+            LimeLog.info("Parallel poll for "+details.name+" returned address: "+details.activeAddress);
+        }
 
         if (polledDetails != null) {
             details.update(polledDetails);

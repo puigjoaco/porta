@@ -41,6 +41,8 @@ public class MoonBridge {
     public static final int CAPABILITY_REFERENCE_FRAME_INVALIDATION_AVC = 2;
     public static final int CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC = 4;
     public static final int CAPABILITY_REFERENCE_FRAME_INVALIDATION_AV1 = 0x40;
+    // Porta: the client keeps its picture without new frames (static-screen idle).
+    public static final int CAPABILITY_PORTA_STATIC_IDLE = 0x00800000;
 
     public static final int DR_OK = 0;
     public static final int DR_NEED_IDR = -1;
@@ -130,6 +132,8 @@ public class MoonBridge {
     public static native int sendResizeRequest(int sequence, int width, int height);
     public static native boolean supportsCamera();
     public static native int sendCameraChunk(byte[] packet);
+    /** True once after the host resumes a paused camera; the next frame should be an IDR. */
+    public static native boolean takeCameraKeyframeRequest();
     public static native boolean supportsMicrophone();
     public static native int getMicrophoneProtocolVersion();
     public static native long createMicrophoneEncoder(int version);

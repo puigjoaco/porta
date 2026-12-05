@@ -1888,6 +1888,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             capabilities |= MoonBridge.CAPABILITY_DIRECT_SUBMIT;
         }
 
+        // The SurfaceView keeps showing the last frame and overlays are separate
+        // views, so a Porta host may send nothing while the screen is unchanged.
+        capabilities |= MoonBridge.CAPABILITY_PORTA_STATIC_IDLE;
+
         return capabilities;
     }
 

@@ -26,6 +26,7 @@ namespace microphone {
     std::string opus;  ///< One bounded Opus packet, empty for stop.
 
     int samples = frame_samples;  ///< Negotiated frame duration: v1 960 or v2 240 samples.
+    uint8_t epoch = 0;  ///< Codec epoch (flag bits 2-7); only capture demand clients change it.
   };
 
   /**
@@ -49,12 +50,15 @@ namespace microphone {
    * @return Validated frame, or no value if the envelope is invalid.
    */
   inline std::optional<frame_t> parse(std::string_view data) {
+    // Flags: bit 0 audio (0 = stop), bit 1 reserved, bits 2-7 codec epoch on audio only.
+    const auto flags = data.size() >= 2 ? uint8_t(data[1]) : uint8_t(0);
+    const bool active = flags & 1;
     if (data.size() < 16 || data.size() > 1040 || (data[0] != 1 && data[0] != 2) ||
-        (data[1] != 0 && data[1] != 1) || read_le(data, 2, 2) != (data[0] == 2 ? 240 : frame_samples) ||
-        (data[1] == 0 ? data.size() != 16 : data.size() == 16)) {
+        (flags & 2) || (!active && flags) || read_le(data, 2, 2) != (data[0] == 2 ? 240 : frame_samples) ||
+        (active ? data.size() == 16 : data.size() != 16)) {
       return std::nullopt;
     }
-    return frame_t {data[1] == 1, uint32_t(read_le(data, 4, 4)), read_le(data, 8, 8), std::string(data.substr(16)), int(read_le(data, 2, 2))};
+    return frame_t {active, uint32_t(read_le(data, 4, 4)), read_le(data, 8, 8), std::string(data.substr(16)), int(read_le(data, 2, 2)), uint8_t(flags >> 2)};
   }
 
   /**
@@ -79,6 +83,15 @@ namespace microphone {
       if (active && frame.samples != samples) {
         return false;
       }
+      // A newer codec epoch means the sender reset its encoder (capture demand
+      // resume): restart playout and the decoder exactly as a STOP would, even if
+      // that STOP was lost or never sent. Older-epoch stragglers are never decoded.
+      if (frame.active && active && frame.epoch != epoch) {
+        if (have_sequence && int32_t(frame.sequence - newest) <= 0) {
+          return false;
+        }
+        clear();
+      }
       if (have_sequence && int32_t(frame.sequence - newest) <= 0) {
         if (!frame.active || !active || int32_t(frame.sequence - expected) < 0) {
           return false;
@@ -93,6 +106,7 @@ namespace microphone {
       }
       if (!active) {
         active = true;
+        epoch = frame.epoch;
         samples = frame.samples;
         target = 2;
         expected = frame.sequence;
@@ -239,6 +253,7 @@ namespace microphone {
     }
 
     int samples = frame_samples;  ///< Current frame duration, fixed until STOP or timeout.
+    uint8_t epoch = 0;  ///< Codec epoch of the active stream.
     std::deque<frame_t> frames;  ///< Bounded, ordered Opus frames.
     uint64_t reset_generation = 0;  ///< Reset marker survives STOP immediately followed by new audio.
     uint32_t newest = 0;  ///< Newest accepted sequence, retained as the replay boundary.
@@ -320,6 +335,13 @@ namespace microphone {
      * @param frame Audio or stop frame to enqueue.
      */
     virtual void push(frame_t frame) = 0;
+    /**
+     * @brief Take a pending capture demand change for the control thread to send.
+     * @return True to resume, false to pause, or no value.
+     */
+    virtual std::optional<bool> take_demand() {
+      return std::nullopt;
+    }
   };
 
   /**
@@ -329,9 +351,10 @@ namespace microphone {
   bool available();
   /**
    * @brief Claim the single virtual microphone for a session.
+   * @param demand Client accepts capture demand: pause it while no app records.
    * @return Session receiver, or null if unsupported or already owned by another session.
    */
-  std::unique_ptr<receiver_t> create();
+  std::unique_ptr<receiver_t> create(bool demand = false);
   /**
    * @brief Run the independent default-source guardian.
    * @param fd Inherited pipe descriptor whose EOF signals the end of the parent lifetime.

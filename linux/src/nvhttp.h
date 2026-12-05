@@ -435,6 +435,14 @@ namespace nvhttp {
      * @param key_file Test server private-key path.
      * @return Unstarted server bound to loopback and an ephemeral port on start.
      */
+    /**
+     * @brief Build a paired-client HTTPS server with the production polling routes.
+     *
+     * Uses the production client verification, 401 answer and per-request
+     * re-authorization of kept-alive connections for /serverinfo and /applist.
+     */
+    std::shared_ptr<SimpleWeb::ServerBase<SunshineHTTPS>> paired_poll_server(const std::string &cert_file, const std::string &key_file, unsigned short port = 0);
+
     std::shared_ptr<SimpleWeb::ServerBase<SunshineHTTPS>> session_control_server(const std::string &cert_file, const std::string &key_file);
 
     /**

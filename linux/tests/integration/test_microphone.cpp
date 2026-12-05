@@ -163,4 +163,145 @@ TEST(MicrophoneIntegration, SyntheticOpusV2BecomesARecordableSine) {
 TEST(MicrophoneIntegration, SyntheticOpusV2WithSwitchingDisabled) {
   synthetic_opus_becomes_a_recordable_sine(false, 2);
 }
+
+/** @brief Timings of one emulated v2 client against a real recording app. */
+struct demand_run_t {
+  double first_tone_ms = -1;  ///< Recorder start to first tone sample it receives.
+  double resume_ms = -1;  ///< Recorder start to the host's resume decision.
+  double pause_ms = -1;  ///< Recorder exit to the host's pause decision.
+  int packets = 0;  ///< Data packets the emulated client sent.
+  int initial_pause_packets = -1;  ///< Data packets sent before the first pause.
+};
+
+/**
+ * @brief Emulate a v2 client (STOP on pause, encoder reset on resume) with a pw-record app.
+ * @param demand Negotiated capture demand; false is the old, always-sending behavior.
+ * @return Measured timings and packet counts.
+ */
+static demand_run_t demand_follows_recording(bool demand) {
+  demand_run_t result;
+  const auto previous_policy = config::audio.microphone_switch_default;
+  auto restore = util::fail_guard([&]() {
+    config::audio.microphone_switch_default = previous_policy;
+  });
+  config::audio.microphone_switch_default = false;
+  int error;
+  auto encoder = opus_encoder_create(48000, 1, OPUS_APPLICATION_RESTRICTED_LOWDELAY, &error);
+  EXPECT_NE(encoder, nullptr);
+  opus_encoder_ctl(encoder, OPUS_SET_BITRATE(48000));
+  auto receiver = microphone::create(demand);
+  EXPECT_NE(receiver, nullptr);
+  if (!encoder || !receiver) {
+    return result;
+  }
+  std::array<int16_t, 240> samples {};
+  std::array<unsigned char, 1024> encoded {};
+  uint32_t sequence = 0;
+  uint8_t epoch = 0;
+  bool wanted = true, stop_sent = false;
+  int output[2] = {-1, -1};
+  pid_t recorder = -1;
+  std::thread reader;
+  std::atomic<int64_t> first_tone {0};
+  microphone::clock::time_point started {}, exited {};
+  const auto begin = microphone::clock::now();
+  for (int frame = 0; frame < 1300; ++frame) {  // 6.5 s of 5 ms frames.
+    auto now = microphone::clock::now();
+    if (frame == 200) {  // An app starts recording after 1 s.
+      EXPECT_EQ(pipe2(output, O_CLOEXEC), 0);
+      posix_spawn_file_actions_t actions;
+      posix_spawn_file_actions_init(&actions);
+      posix_spawn_file_actions_adddup2(&actions, output[1], STDOUT_FILENO);
+      char program[] = "stdbuf", unbuffered[] = "-o0", recorder_program[] = "pw-record", target[] = "--target=porta_microphone", rate[] = "--rate=48000", channels[] = "--channels=1", format[] = "--format=s16", raw[] = "--raw", dest[] = "-";
+      char *args[] = {program, unbuffered, recorder_program, target, rate, channels, format, raw, dest, nullptr};
+      started = microphone::clock::now();
+      EXPECT_EQ(posix_spawnp(&recorder, program, &actions, nullptr, args, environ), 0);
+      posix_spawn_file_actions_destroy(&actions);
+      close(output[1]);
+      reader = std::thread([&, fd = output[0]] {
+        std::array<int16_t, 480> chunk;
+        ssize_t bytes;
+        while ((bytes = read(fd, chunk.data(), sizeof(chunk))) > 0) {
+          for (size_t i = 0; i < size_t(bytes) / sizeof(int16_t); ++i) {
+            if (std::abs(int(chunk[i])) > 1000 && first_tone.load() == 0) {
+              first_tone = microphone::clock::now().time_since_epoch().count();
+            }
+          }
+        }
+        close(fd);
+      });
+    }
+    if (frame == 500 && recorder > 0) {  // The app stops after 1.5 s of recording.
+      kill(recorder, SIGINT);
+      waitpid(recorder, nullptr, 0);
+      exited = microphone::clock::now();
+    }
+    if (frame % 2 == 0) {  // The host control loop polls every 10 ms.
+      if (auto decision = receiver->take_demand()) {
+        if (!*decision && result.initial_pause_packets < 0) {
+          result.initial_pause_packets = result.packets;
+        }
+        if (*decision && !wanted && started != microphone::clock::time_point {} && result.resume_ms < 0) {
+          result.resume_ms = std::chrono::duration<double, std::milli>(now - started).count();
+        }
+        if (!*decision && wanted && exited != microphone::clock::time_point {} && result.pause_ms < 0) {
+          result.pause_ms = std::chrono::duration<double, std::milli>(now - exited).count();
+        }
+        if (*decision && !wanted) {
+          opus_encoder_ctl(encoder, OPUS_RESET_STATE);  // New codec epoch, like the real clients.
+          epoch = uint8_t((epoch + 1) & 63);
+        }
+        wanted = *decision;
+        stop_sent = stop_sent && !wanted;
+      }
+    }
+    for (int i = 0; i < 240; ++i) {
+      samples[i] = int16_t(12000 * std::sin(2 * std::numbers::pi * 733 * (frame * 240 + i) / 48000.0));
+    }
+    int size = opus_encode(encoder, samples.data(), 240, encoded.data(), encoded.size());
+    EXPECT_GT(size, 0);
+    if (wanted) {
+      receiver->push({true, sequence++, uint64_t(frame) * 240, std::string(reinterpret_cast<char *>(encoded.data()), size_t(size)), 240, epoch});
+      ++result.packets;
+    } else if (!stop_sent) {
+      receiver->push({false, sequence++, uint64_t(frame) * 240, {}, 240});
+      stop_sent = true;
+    }
+    std::this_thread::sleep_until(begin + std::chrono::milliseconds(5 * (frame + 1)));
+  }
+  if (reader.joinable()) {
+    reader.join();
+  }
+  receiver.reset();
+  opus_encoder_destroy(encoder);
+  if (first_tone.load()) {
+    result.first_tone_ms = std::chrono::duration<double, std::milli>(microphone::clock::duration(first_tone.load()) - started.time_since_epoch()).count();
+  }
+  return result;
+}
+
+TEST(MicrophoneIntegration, DemandFollowsARecordingApp) {
+  if (!std::getenv("SUNSHINE_TEST_MICROPHONE_INTEGRATION")) {
+    GTEST_SKIP() << "Requires a private PipeWire/Pulse session";
+  }
+  auto legacy = demand_follows_recording(false);
+  auto gated = demand_follows_recording(true);
+  std::cout << "Microphone demand legacy first_tone_ms=" << legacy.first_tone_ms << " packets=" << legacy.packets << std::endl;
+  std::cout << "Microphone demand gated first_tone_ms=" << gated.first_tone_ms << " resume_ms=" << gated.resume_ms
+            << " pause_ms=" << gated.pause_ms << " packets=" << gated.packets << " initial_pause_packets=" << gated.initial_pause_packets << std::endl;
+  // Without negotiation nothing changes: every frame is sent.
+  EXPECT_EQ(legacy.packets, 1300);
+  EXPECT_LT(legacy.resume_ms, 0);
+  // Paused before the app, resumed by it, paused again after the 3 s hangover.
+  EXPECT_GE(gated.initial_pause_packets, 0);
+  EXPECT_LT(gated.initial_pause_packets, 40);  // At most 200 ms of audio before the first pause.
+  EXPECT_GE(gated.resume_ms, 0);
+  EXPECT_GE(gated.pause_ms, 3000);
+  EXPECT_LT(gated.pause_ms, 3200);
+  EXPECT_GT(legacy.first_tone_ms, 0);
+  EXPECT_GT(gated.first_tone_ms, 0);
+  // Sent only while the app records (1.5 s = 300 frames) plus the 3 s hangover (600 frames).
+  EXPECT_LE(gated.packets, 2 + 300 + 600 + 10);
+  EXPECT_LT(gated.first_tone_ms, legacy.first_tone_ms + 40);  // Host-side resume cost, before network RTT.
+}
 #endif

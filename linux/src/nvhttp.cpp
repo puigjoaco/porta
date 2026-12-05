@@ -28,6 +28,7 @@
 #include "display_device.h"
 #include "file_handler.h"
 #include "globals.h"
+#include "http_compression.h"
 #include "httpcommon.h"
 #include "logging.h"
 #include "network.h"
@@ -110,6 +111,35 @@ namespace nvhttp {
         return certificate ? crypto::pem(certificate) : std::string {};
       }
       return {};
+    }
+
+    /**
+     * @brief Re-run client verification for a request on a kept-alive connection.
+     *
+     * The handshake verifies the certificate once per connection. A connection
+     * that stays open across polls must not outlive an unpair or a disable, so
+     * each request is checked against the current paired-client state.
+     * @param request Request whose local and remote endpoints (the TCP 4-tuple)
+     *        identify exactly one live TLS socket.
+     * @return Whether the connection's client is still authorized.
+     */
+    bool reverify(const std::shared_ptr<Request> &request) {
+      if (!verify) {
+        return true;
+      }
+      const auto remote = request->remote_endpoint();
+      const auto local = request->local_endpoint();
+      SimpleWeb::LockGuard lock(connections->mutex);
+      for (auto *connection : connections->set) {
+        boost::system::error_code remote_error, local_error;
+        const auto &socket = connection->socket->lowest_layer();
+        if (socket.remote_endpoint(remote_error) != remote || remote_error ||
+            socket.local_endpoint(local_error) != local || local_error) {
+          continue;
+        }
+        return verify(connection->socket->native_handle()) != 0;
+      }
+      return false;
     }
 
     std::function<int(SSL *)> verify;  ///< Callback that validates a client's TLS certificate after handshake.
@@ -1342,8 +1372,10 @@ namespace nvhttp {
     std::ostringstream data;
 
     pt::write_xml(data, tree);
-    response->write(data.str());
-    response->close_connection_after_response = true;
+    // Polled every few seconds: keep the connection (no TLS handshake per poll)
+    // and answer an unchanged body with 304. Paired HTTPS connections are
+    // re-authorized per request by keep_alive_authorized().
+    http_opt::write_optimized_response(response, request, SimpleWeb::StatusCode::success_ok, data.str());
   }
 
   nlohmann::json get_all_clients() {
@@ -1375,8 +1407,7 @@ namespace nvhttp {
       std::ostringstream data;
 
       pt::write_xml(data, tree);
-      response->write(data.str());
-      response->close_connection_after_response = true;
+      http_opt::write_optimized_response(response, request, SimpleWeb::StatusCode::success_ok, data.str());
     });
 
     auto &apps = tree.add_child("root", pt::ptree {});
@@ -1715,8 +1746,98 @@ namespace nvhttp {
     std::ifstream in(app_image, std::ios::binary);
     SimpleWeb::CaseInsensitiveMultimap headers;
     headers.emplace("Content-Type", "image/png");
+    // Box art is fetched per app in a burst: keep the authorized connection.
     response->write(SimpleWeb::StatusCode::success_ok, in, headers);
-    response->close_connection_after_response = true;
+  }
+
+  /**
+   * @brief Verify that a TLS connection belongs to an enabled paired client.
+   * @param ssl Live TLS connection.
+   * @return 1 when authorized, 0 otherwise.
+   */
+  int verify_paired_client(SSL *ssl) {
+    crypto::x509_t x509 {
+#if OPENSSL_VERSION_MAJOR >= 3
+      SSL_get1_peer_certificate(ssl)
+#else
+      SSL_get_peer_certificate(ssl)
+#endif
+    };
+    if (!x509) {
+      BOOST_LOG(info) << "unknown -- denied"sv;
+      return 0;
+    }
+
+    int verified = 0;
+
+    auto fg = util::fail_guard([&]() {
+      char subject_name[256];
+
+      X509_NAME_oneline(X509_get_subject_name(x509.get()), subject_name, sizeof(subject_name));
+
+      BOOST_LOG(debug) << subject_name << " -- "sv << (verified ? "verified"sv : "denied"sv);
+    });
+
+    std::lock_guard lock {client_auth_mutex()};
+    auto err_str = verify_client_certificate(x509.get());
+    if (err_str) {
+      BOOST_LOG(warning) << "SSL Verification error :: "sv << err_str;
+
+      return verified;
+    }
+
+    // Check if this client is enabled
+    auto pem = crypto::pem(x509);
+    auto [enabled, client_name] = get_client_status(pem);
+    if (!enabled) {
+      BOOST_LOG(info) << "Client is disabled -- denied"sv;
+      return verified;
+    }
+
+    verified = 1;
+
+    return verified;
+  }
+
+  /**
+   * @brief Answer a client whose certificate is not (or no longer) authorized, then close.
+   * @param resp HTTP response object to populate.
+   * @param req HTTP request data from the client.
+   */
+  void write_unauthorized_client(resp_https_t resp, req_https_t req) {
+    pt::ptree tree;
+    auto g = util::fail_guard([&]() {
+      std::ostringstream data;
+
+      pt::write_xml(data, tree);
+      resp->write(data.str());
+      resp->close_connection_after_response = true;
+    });
+
+    tree.put("root.<xmlattr>.status_code"s, 401);
+    tree.put("root.<xmlattr>.query"s, req->path);
+    tree.put("root.<xmlattr>.status_message"s, "The client is not authorized. Certificate verification failed."s);
+  }
+
+  /**
+   * @brief Wrap a GameStream HTTPS handler that keeps its connection open.
+   *
+   * Connections are verified at the TLS handshake. When a connection is reused
+   * for later requests, re-check the client so an unpaired or disabled client
+   * gets the same 401 (and closed connection) it would get on a new connection.
+   * @param server Server owning the connection.
+   * @param handler Handler to run for an authorized request.
+   * @return Resource function for the server.
+   */
+  template<class Handler>
+  auto keep_alive_authorized(https_server_t &server, Handler handler) {
+    return [&server, handler = std::move(handler)](resp_https_t response, req_https_t request) {
+      if (!server.reverify(request)) {
+        server.on_verify_failed(std::move(response), std::move(request));
+        return;
+      }
+      handler(std::move(response), std::move(request));
+    };
   }
 
   void setup(const std::string &pkey, const std::string &cert) {
@@ -1787,84 +1908,31 @@ namespace nvhttp {
     http_server_t http_server;
 
     // Verify certificates after establishing connection
-    https_server.verify = [](SSL *ssl) {
-      crypto::x509_t x509 {
-#if OPENSSL_VERSION_MAJOR >= 3
-        SSL_get1_peer_certificate(ssl)
-#else
-        SSL_get_peer_certificate(ssl)
-#endif
-      };
-      if (!x509) {
-        BOOST_LOG(info) << "unknown -- denied"sv;
-        return 0;
-      }
+    https_server.verify = verify_paired_client;
 
-      int verified = 0;
+    https_server.on_verify_failed = write_unauthorized_client;
 
-      auto fg = util::fail_guard([&]() {
-        char subject_name[256];
-
-        X509_NAME_oneline(X509_get_subject_name(x509.get()), subject_name, sizeof(subject_name));
-
-        BOOST_LOG(debug) << subject_name << " -- "sv << (verified ? "verified"sv : "denied"sv);
-      });
-
-      std::lock_guard lock {client_auth_mutex()};
-      auto err_str = verify_client_certificate(x509.get());
-      if (err_str) {
-        BOOST_LOG(warning) << "SSL Verification error :: "sv << err_str;
-
-        return verified;
-      }
-
-      // Check if this client is enabled
-      auto pem = crypto::pem(x509);
-      auto [enabled, client_name] = get_client_status(pem);
-      if (!enabled) {
-        BOOST_LOG(info) << "Client is disabled -- denied"sv;
-        return verified;
-      }
-
-      verified = 1;
-
-      return verified;
-    };
-
-    https_server.on_verify_failed = [](resp_https_t resp, req_https_t req) {
-      pt::ptree tree;
-      auto g = util::fail_guard([&]() {
-        std::ostringstream data;
-
-        pt::write_xml(data, tree);
-        resp->write(data.str());
-        resp->close_connection_after_response = true;
-      });
-
-      tree.put("root.<xmlattr>.status_code"s, 401);
-      tree.put("root.<xmlattr>.query"s, req->path);
-      tree.put("root.<xmlattr>.status_message"s, "The client is not authorized. Certificate verification failed."s);
-    };
-
-    https_server.default_resource["GET"] = not_found<SunshineHTTPS>;
-    https_server.resource["^/serverinfo$"]["GET"] = serverinfo<SunshineHTTPS>;
-    https_server.resource["^/pair$"]["GET"] = [](auto resp, auto req) {
+    // Every HTTPS route goes through keep_alive_authorized(): a kept-alive
+    // connection is re-checked per request, exactly like a fresh handshake.
+    https_server.default_resource["GET"] = keep_alive_authorized(https_server, not_found<SunshineHTTPS>);
+    https_server.resource["^/serverinfo$"]["GET"] = keep_alive_authorized(https_server, serverinfo<SunshineHTTPS>);
+    https_server.resource["^/pair$"]["GET"] = keep_alive_authorized(https_server, [](resp_https_t resp, req_https_t req) {
       pair<SunshineHTTPS>(resp, req);
-    };
-    https_server.resource["^/applist$"]["GET"] = applist;
-    https_server.resource["^/appasset$"]["GET"] = appasset;
-    https_server.resource["^/launch$"]["GET"] = [&host_audio, &https_server](auto resp, auto req) {
+    });
+    https_server.resource["^/applist$"]["GET"] = keep_alive_authorized(https_server, applist);
+    https_server.resource["^/appasset$"]["GET"] = keep_alive_authorized(https_server, appasset);
+    https_server.resource["^/launch$"]["GET"] = keep_alive_authorized(https_server, [&host_audio, &https_server](resp_https_t resp, req_https_t req) {
       launch(host_audio, resp, req, https_server.peer_certificate(req));
-    };
-    https_server.resource["^/resume$"]["GET"] = [&host_audio, &https_server](auto resp, auto req) {
+    });
+    https_server.resource["^/resume$"]["GET"] = keep_alive_authorized(https_server, [&host_audio, &https_server](resp_https_t resp, req_https_t req) {
       resume(host_audio, resp, req, https_server.peer_certificate(req));
-    };
-    https_server.resource["^/cancel$"]["GET"] = [&https_server](auto response, auto request) {
+    });
+    https_server.resource["^/cancel$"]["GET"] = keep_alive_authorized(https_server, [&https_server](resp_https_t response, req_https_t request) {
       cancel(response, request, https_server.peer_certificate(request));
-    };
+    });
     // A hint never stops the app or stream. The fresh launch key binds it to
     // this exact connection; another paired client cannot arm its grace period.
-    https_server.resource["^/rotation-reconnect$"]["GET"] = [](resp_https_t response, req_https_t request) {
+    https_server.resource["^/rotation-reconnect$"]["GET"] = keep_alive_authorized(https_server, [](resp_https_t response, req_https_t request) {
       const auto args = request->parse_query_string();
       const auto encoded = get_arg(args, "rikey", "");
       const bool valid = encoded.size() == 32 && std::all_of(encoded.begin(), encoded.end(), [](unsigned char c) {
@@ -1877,11 +1945,12 @@ namespace nvhttp {
       std::ostringstream body;
       pt::write_xml(body, tree);
       response->write(body.str());
-    };
+    });
 
     https_server.config.reuse_address = true;
     https_server.config.address = net::get_bind_address(address_family);
     https_server.config.port = port_https;
+    https_server.config.timeout_request = http_opt::KEEP_ALIVE_TIMEOUT_SECONDS;
 
     http_server.default_resource["GET"] = not_found<SimpleWeb::HTTP>;
     http_server.resource["^/serverinfo$"]["GET"] = serverinfo<SimpleWeb::HTTP>;
@@ -1892,6 +1961,7 @@ namespace nvhttp {
     http_server.config.reuse_address = true;
     http_server.config.address = net::get_bind_address(address_family);
     http_server.config.port = port_http;
+    http_server.config.timeout_request = http_opt::KEEP_ALIVE_TIMEOUT_SECONDS;
 
     auto accept_and_run = [&](auto *http_server) {
       try {
@@ -2055,6 +2125,18 @@ namespace nvhttp {
 
       std::lock_guard lock {client_auth_mutex()};
       return verify_client_certificate(certificate.get()) == nullptr;
+    }
+
+    std::shared_ptr<SimpleWeb::ServerBase<SunshineHTTPS>> paired_poll_server(const std::string &cert_file, const std::string &key_file, unsigned short port) {
+      auto server = std::make_shared<https_server_t>(cert_file, key_file);
+      server->config.address = "127.0.0.1";
+      server->config.port = port;
+      server->config.timeout_request = http_opt::KEEP_ALIVE_TIMEOUT_SECONDS;
+      server->verify = verify_paired_client;
+      server->on_verify_failed = write_unauthorized_client;
+      server->resource["^/serverinfo$"]["GET"] = keep_alive_authorized(*server, serverinfo<SunshineHTTPS>);
+      server->resource["^/applist$"]["GET"] = keep_alive_authorized(*server, applist);
+      return server;
     }
 
     std::shared_ptr<SimpleWeb::ServerBase<SunshineHTTPS>> session_control_server(const std::string &cert_file, const std::string &key_file) {

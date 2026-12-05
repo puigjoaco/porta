@@ -867,9 +867,9 @@ Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *prefere
       m_OverlayScalePermille(1000),
       m_SlowConnectionChipVisible(false),
 #ifdef Q_OS_LINUX
-      m_Microphone(LiSendMicrophoneFrame),
+      m_Microphone(LiSendMicrophoneFrame, LiTakeMicrophoneResetRequest),
 #ifdef HAVE_FFMPEG
-      m_Camera(LiSendCameraChunk),
+      m_Camera(LiSendCameraChunk, LiTakeCameraKeyframeRequest),
 #endif
 #endif
       m_OpusDecoder(nullptr),
@@ -2263,7 +2263,7 @@ void Session::exec()
         return;
     }
 
-    // Pump the Qt event loop one last time before we create our SDL window
+    // Pump the Qt event loop before we create our SDL window
     // This is sometimes necessary for the QML code to process any signals
     // we've emitted from the async connection thread.
     QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
@@ -2426,8 +2426,9 @@ void Session::exec()
     // Switch to async logging mode when we enter the SDL loop
     StreamUtils::enterAsyncLoggingMode();
 
-    // Hijack this thread to be the SDL main thread. We have to do this
-    // because we want to suspend all Qt processing until the stream is over.
+    // SDL owns input and rendering while streaming. Qt must still dispatch
+    // native events (including Wayland compositor pings) and finish the QML
+    // transition that hides its window.
 #ifdef Q_OS_LINUX
     m_DesktopGestures = std::make_unique<DesktopGestures>();
     if (m_Preferences->desktopGestures) {
@@ -2441,6 +2442,7 @@ void Session::exec()
 #endif
     m_ChipReducedMotion=SystemProperties::isReducedMotion();
     SDL_Event event;
+    Uint32 lastQtEventPump = SDL_GetTicks();
 #ifdef HAVE_FFMPEG
     LatencyProbe::Run latencyProbeRun;
 #endif
@@ -2448,6 +2450,15 @@ void Session::exec()
     uint64_t lastGestureActivity = 0;
 #endif
     for (;;) {
+        // Service Qt even with no video/input, and also when SDL's queue never
+        // empties. This is non-blocking and adds no wait to frame delivery.
+        // Qt has its own native connection, so this does not consume SDL input.
+        // Include Qt close events, which Qt classifies as user input too.
+        const Uint32 now = SDL_GetTicks();
+        if (now - lastQtEventPump >= 100) {
+            lastQtEventPump = now;
+            QCoreApplication::processEvents();
+        }
 #ifdef Q_OS_LINUX
         const uint64_t gestureActivity = m_DesktopGestures->pointerActivity();
         if (gestureActivity != lastGestureActivity) {
@@ -2468,6 +2479,10 @@ void Session::exec()
         // and other problems.
         if (!SDL_WaitEventTimeout(&event, 100)) {
             presence.runCallbacks();
+            // Main-thread renderers retry a pending idle-stream redraw here.
+            if (m_VideoDecoder != nullptr) {
+                m_VideoDecoder->renderFrameOnMainThread();
+            }
             continue;
         }
 #else
@@ -2484,6 +2499,9 @@ void Session::exec()
             SDL_Delay(10);
 #endif
             presence.runCallbacks();
+            if (m_VideoDecoder != nullptr) {
+                m_VideoDecoder->renderFrameOnMainThread();
+            }
             continue;
         }
 #endif
@@ -2595,6 +2613,12 @@ void Session::exec()
             case SDL_WINDOWEVENT_SIZE_CHANGED:
                 updateOverlayGeometry();
                 break;
+            case SDL_WINDOWEVENT_EXPOSED:
+                // The host may be sending nothing for an unchanged screen.
+                if (m_VideoDecoder != nullptr) {
+                    m_VideoDecoder->requestRedraw();
+                }
+                break;
             }
 
             presence.runCallbacks();
@@ -2674,6 +2698,8 @@ void Session::exec()
                 }
 
                 if (!forceRecreation && m_VideoDecoder->notifyWindowChanged(&windowChangeInfo)) {
+                    // Draw the new size now; no frame may come for an unchanged screen.
+                    m_VideoDecoder->requestRedraw();
                     // Update the window display mode based on our current monitor
                     // NB: Avoid a useless modeset by only doing this if it changed.
                     if (newDisplayIndex != currentDisplayIndex) {

@@ -17,6 +17,7 @@ struct Device {
     QString transport;
     // Physical serial when known; never infer identity from a model name.
     QString identity;
+    QString transportId = {};
 };
 
 struct WirelessService {
@@ -35,6 +36,9 @@ public:
     void remember(const QString& serial, const QStringList& endpoints);
     void connectionFailed(const QString& endpoint, qint64 now);
     QVector<WirelessService> rememberedServices() const;
+    void syncConnectedEndpoints(const QVector<Device>& devices);
+    QString cachedIdentity(const QString& endpoint, qint64 now) const;
+    void cacheIdentity(const QString& endpoint, const QString& serial, const QString& transportId, qint64 now);
     bool shouldIdentify(const QString& endpoint, qint64 now);
     // One endpoint per phone, at most two attempts per pass, 30s per endpoint.
     // now is UTC milliseconds, so persisted cooldowns survive restarts.
@@ -44,9 +48,15 @@ private:
         QString serial, address;
         qint64 attempted = -1, failedSince = -1;
     };
+    struct CachedIdentity {
+        QString serial;
+        QString transportId;
+        qint64 verifiedAt = -1;
+    };
     void save() const;
     QVector<Endpoint> m_Remembered;
     QHash<QString, qint64> m_Attempts, m_IdentityAttempts;
+    QHash<QString, CachedIdentity> m_CachedIdentities;
 };
 
 QVector<Device> parseDevices(const QByteArray& output);

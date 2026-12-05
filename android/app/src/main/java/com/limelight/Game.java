@@ -665,7 +665,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     cameraState.unavailable(reason); getIntent().putExtra("phoneCameraRequested", false);
                     getIntent().putExtra("phoneCameraUnavailable", reason.name());
                     Toast.makeText(this, cameraUnavailableMessage(), Toast.LENGTH_LONG).show(); refreshCamera();
-                }));
+                }), conn::takeCameraKeyframeRequest);
         keyboardOverlay = new KeyboardOverlay(this, streamView, conn, this::sendVirtualKey);
         conn.setInputObserver(new NvConnection.InputObserver() {
             @Override public void nonModifierDown() { keyboardOverlay.modifiers().nonModifierDown(); }

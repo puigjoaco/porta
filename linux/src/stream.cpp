@@ -24,6 +24,7 @@ extern "C" {
 
 // local includes
 #include "camera.h"
+#include "capture_demand.h"
 #include "config.h"
 #include "control_peer_drain.h"
 #include "display_device.h"
@@ -40,6 +41,7 @@ extern "C" {
 #include "system_tray.h"
 #include "thread_safe.h"
 #include "utility.h"
+#include "video_nalu.h"
 #ifdef SUNSHINE_BUILD_KWIN
   #include "platform/linux/kwin_exclusive.h"
 #endif
@@ -525,6 +527,8 @@ namespace stream {
       safe::mail_raw_t::event_t<bool> idr_events;  ///< Event requesting an instantaneous decoder refresh frame.
       safe::mail_raw_t::event_t<std::pair<int64_t, int64_t>> invalidate_ref_frames_events;  ///< Event carrying the reference-frame range to invalidate.
 
+      std::shared_ptr<void> last_frame;  ///< Static-idle clients only: sent datagrams of the last frame; broadcast thread only.
+
       std::unique_ptr<platf::deinit_t> qos;  ///< Lifetime guard for video-socket QoS configuration.
     } video;  ///< Video worker thread state for the active stream.
 
@@ -835,11 +839,22 @@ namespace stream {
 
       size_t blocksize;  ///< Bytes reserved for the payload portion of each shard.
       size_t prefixsize;  ///< Bytes reserved before each shard payload for protocol headers.
+      size_t last_data_shard_size;  ///< Exact unpadded wire size of the final (FLAG_EOF) data shard.
       util::buffer_t<char> shards;  ///< Contiguous backing storage for all encoded FEC shards.
       util::buffer_t<char> headers;  ///< Backing storage for the RTP/FEC headers attached to shards.
       util::buffer_t<uint8_t *> shards_p;  ///< Pointer table passed to the Reed-Solomon encoder.
 
       std::vector<platf::buffer_descriptor_t> payload_buffers;  ///< Platform send descriptors for FEC payload buffers.
+
+      /**
+       * @brief Return the exact on-the-wire payload byte length for a shard.
+       *
+       * Full data shards and parity shards are transmitted at `blocksize`; the final
+       * `FLAG_EOF` data shard is transmitted unpadded at `last_data_shard_size`.
+       */
+      size_t wire_size(size_t el) const {
+        return (el + 1 == data_shards) ? last_data_shard_size : blocksize;
+      }
 
       /**
        * @brief Return the FEC shard data pointer for a packet-group element.
@@ -878,6 +893,7 @@ namespace stream {
 
       auto aligned_data_shards = payload_size / blocksize;
       auto data_shards = aligned_data_shards + (pad ? 1 : 0);
+      auto last_data_shard_size = pad ? (payload_size % blocksize) : blocksize;
       auto parity_shards = (data_shards * fecpercentage + 99) / 100;
 
       // increase the FEC percentage for this frame if the parity shard minimum is not met
@@ -942,6 +958,7 @@ namespace stream {
         fecpercentage,
         blocksize,
         prefixsize,
+        last_data_shard_size,
         std::move(shards),
         util::buffer_t<char> {nr_shards * prefixsize},
         std::move(shards_p),
@@ -949,6 +966,71 @@ namespace stream {
       };
     }
   }  // namespace fec
+
+  /**
+   * @brief Exact wire datagrams of one sent frame, kept for a verbatim resend.
+   */
+  struct sent_frame_t {
+    std::vector<uint8_t> payload;  ///< Data shards; FEC block descriptors point into this storage.
+    std::vector<fec::fec_t> blocks;  ///< Encrypted data and parity shards with their prefixes, per FEC block.
+  };
+
+  /**
+   * @brief Send a previously sent frame again with identical bytes.
+   *
+   * Same sequence numbers, frame index and ciphertext: a client that already has
+   * the frame discards the copies; one that lost it completes the frame.
+   *
+   * @param sock Video socket.
+   * @param session Destination session.
+   * @param sent Datagrams kept from the original send.
+   */
+  void resend_frame(udp::socket &sock, session_t &session, sent_frame_t &sent) {
+    auto peer_address = session.video.peer.address();
+    for (auto &shards : sent.blocks) {
+      const size_t batch_size = std::max<size_t>(1, std::min<size_t>(64, 64 * 1024 / shards.blocksize));
+      const bool has_short_eof = shards.last_data_shard_size < shards.blocksize;
+      for (size_t first = 0; first < shards.size();) {
+        auto count = std::min(batch_size, shards.size() - first);
+        // Resend the unpadded FLAG_EOF shard at its original wire size. GSO can only
+        // shorten the last segment of a send, so that shard ends its batch, as when sent.
+        bool short_tail = false;
+        if (has_short_eof && first < shards.data_shards && first + count >= shards.data_shards) {
+          count = shards.data_shards - first;
+          short_tail = true;
+        }
+        auto batch_info = platf::batched_send_info_t {
+          shards.headers.begin(),
+          shards.prefixsize,
+          shards.payload_buffers,
+          shards.blocksize,
+          first,
+          count,
+          (uintptr_t) sock.native_handle(),
+          peer_address,
+          session.video.peer.port(),
+          session.localAddress,
+        };
+        batch_info.last_payload_size = short_tail ? shards.last_data_shard_size : 0;
+        if (!platf::send_batch(batch_info)) {
+          for (size_t x = first; x < first + count; ++x) {
+            auto send_info = platf::send_info_t {
+              shards.prefix(x),
+              shards.prefixsize,
+              shards.data(x),
+              shards.wire_size(x),
+              (uintptr_t) sock.native_handle(),
+              peer_address,
+              session.video.peer.port(),
+              session.localAddress,
+            };
+            platf::send(send_info);
+          }
+        }
+        first += count;
+      }
+    }
+  }
 
   /**
    * @brief Combines two buffers and inserts new buffers at each slice boundary of the result.
@@ -1163,6 +1245,20 @@ namespace stream {
     BOOST_LOG(info) << "[resize] Result sequence=" << result.mode.sequence << " status=" << (result.failed ? "failed" : "applied") << " size=" << result.mode.width << 'x' << result.mode.height;
   }
 
+  /** @brief Ask a negotiated client to pause or resume one reverse capture, reliably. */
+  void send_capture_demand(session_t *session, capture_demand::kind_e kind, bool wanted) {
+    const auto body = capture_demand::payload(kind, wanted);
+    std::string plaintext(4, '\0');
+    plaintext[0] = char(capture_demand::packet_type);
+    plaintext[1] = char(capture_demand::packet_type >> 8);
+    plaintext[2] = char(body.size());
+    plaintext.append(body.data(), body.size());
+    std::array<uint8_t, 64> encrypted {};
+    auto payload = encode_control(session, plaintext, encrypted);
+    session->broadcast_ref->control_server.send(payload, session->control.peer);
+    BOOST_LOG(debug) << "Capture demand " << (kind == capture_demand::kind_e::camera ? "camera" : "microphone") << (wanted ? " resume" : " pause");
+  }
+
   /**
    * @brief Send the selected HDR mode to the connected client over the control channel.
    *
@@ -1303,7 +1399,7 @@ namespace stream {
           session->camera_stop_sequence = chunk->sequence;
           return;
         }
-        session->camera = camera::create();
+        session->camera = camera::create(session->config.capture_demand);
       }
       if (session->camera) {
         session->camera->push(std::move(*chunk));
@@ -1327,7 +1423,7 @@ namespace stream {
           session->microphone_stop_sequence = frame->sequence;
           return;
         }
-        session->microphone = microphone::create();
+        session->microphone = microphone::create(session->config.capture_demand);
       }
       if (session->microphone) {
         session->microphone->push(std::move(*frame));
@@ -1423,6 +1519,7 @@ namespace stream {
     while (!shutdown_event->peek() && !broadcast_shutdown_event->peek()) {
       bool has_session_awaiting_peer = false;
       bool has_session_draining = false;
+      bool has_capture_demand = false;
 
       {
         auto lg = server->_sessions.lock();
@@ -1498,6 +1595,17 @@ namespace stream {
               send_resize_result(session, *result);
             }
 
+            if (session->config.capture_demand && (session->camera || session->microphone)) {
+              // Poll faster so a resume reaches the client within 10 ms of an app opening the device.
+              has_capture_demand = true;
+              if (auto wanted = session->camera ? session->camera->take_demand() : std::nullopt) {
+                send_capture_demand(session, capture_demand::kind_e::camera, *wanted);
+              }
+              if (auto wanted = session->microphone ? session->microphone->take_demand() : std::nullopt) {
+                send_capture_demand(session, capture_demand::kind_e::microphone, *wanted);
+              }
+            }
+
             auto &hdr_queue = session->control.hdr_queue;
             while (session->control.peer && hdr_queue->peek()) {
               auto hdr_info = hdr_queue->pop();
@@ -1516,7 +1624,7 @@ namespace stream {
         break;
       }
 
-      server->iterate(has_session_draining ? 10ms : 150ms);
+      server->iterate(has_session_draining || has_capture_demand ? 10ms : 150ms);
     }
 
     // Let all remaining connections know the server is shutting down
@@ -1687,9 +1795,21 @@ namespace stream {
         break;
       }
 
+      auto session = (session_t *) packet->channel_data;
+      if (packet->resend_last_frame) {
+        if (auto sent = std::static_pointer_cast<sent_frame_t>(session->video.last_frame)) {
+          try {
+            resend_frame(sock, *session, *sent);
+            BOOST_LOG(verbose) << "Resent final static frame ["sv << packet->frame_index() << ']';
+          } catch (const std::exception &e) {
+            BOOST_LOG(error) << "Video resend failed "sv << e.what();
+          }
+        }
+        continue;
+      }
+
       frame_network_latency_logger.first_point_now();
 
-      auto session = (session_t *) packet->channel_data;
       auto lowseq = session->video.lowseq;
       const auto trace_origin = packet->frame_timestamp;
       host_latency::mark("packetize", trace_origin, packet->frame_index());
@@ -1710,6 +1830,9 @@ namespace stream {
           payload = {(char *) payload_with_replacements.data(), payload_with_replacements.size()};
         }
       }
+
+      // CBR filler NAL units at the end of the frame carry nothing for the decoder.
+      payload = trim_trailing_filler_nalus(session->config.monitor.videoFormat, payload);
 
       video_short_frame_header_t frame_header = {};
       frame_header.headerType = 0x01;  // Short header type
@@ -1814,6 +1937,13 @@ namespace stream {
         size_t ratecontrol_frame_packets_sent = 0;
         size_t ratecontrol_group_packets_sent = 0;
 
+        // Static-idle clients may need this frame again once the stream goes quiet.
+        std::shared_ptr<sent_frame_t> sent;
+        if (session->config.monitor.static_idle) {
+          sent = std::make_shared<sent_frame_t>();
+          sent->blocks.reserve(fec_blocks_needed);
+        }
+
         auto blockIndex = 0;
         std::for_each(fec_blocks_begin, fec_blocks_end, [&](std::string_view &current_payload) {
           auto packets = (current_payload.size() + (blocksize - 1)) / blocksize;
@@ -1839,7 +1969,15 @@ namespace stream {
 
           frame_fec_latency_logger.first_point_now();
           // If video encryption is enabled, we allocate space for the encryption header before each shard
-          auto shards = fec::encode(current_payload, blocksize, fecPercentage, session->config.minRequiredFecPackets, session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
+          // A block that fits in one shard is coded over its real length. Parity bytes past it
+          // would be zero, and receivers zero-pad short shards before Reed-Solomon recovery, so
+          // the same losses stay recoverable. Only clients that announce it get short parity:
+          // older debug clients assert that every non-EOF packet is full size.
+          auto shard_blocksize = blocksize;
+          if (session->config.fec_short_parity && current_payload.size() < blocksize) {
+            shard_blocksize = current_payload.size();
+          }
+          auto shards = fec::encode(current_payload, shard_blocksize, fecPercentage, session->config.minRequiredFecPackets, session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
           frame_fec_latency_logger.second_point_now_and_log();
 
           auto peer_address = session->video.peer.address();
@@ -1857,6 +1995,7 @@ namespace stream {
           };
 
           size_t next_shard_to_send = 0;
+          size_t batch_first_shard = 0;
 
           // RTP video timestamps use a 90 KHz clock and the frame_timestamp from when the frame was captured
           // When a timestamp isn't available (duplicate frames), the timestamp from rate control is used instead.
@@ -1869,7 +2008,8 @@ namespace stream {
           uint32_t timestamp = std::chrono::round<rtp_tick>(*packet->frame_timestamp - video_epoch).count();
 
           // set FEC info now that we know for sure what our percentage will be for this frame
-          for (auto x = 0; x < shards.size(); ++x) {
+          const bool has_short_eof = shards.last_data_shard_size < shards.blocksize;
+          for (size_t x = 0; x < shards.size(); ++x) {
             auto *inspect = (video_packet_raw_t *) shards.data(x);
 
             inspect->packet.fecInfo =
@@ -1884,7 +2024,9 @@ namespace stream {
             inspect->packet.multiFecBlocks = (blockIndex << 4) | ((fec_blocks_needed - 1) << 6);
             inspect->packet.frameIndex = (uint32_t) packet->frame_index();
 
-            // Encrypt this shard if video encryption is enabled
+            // Encrypt this shard if video encryption is enabled. Encrypt the exact transmitted
+            // wire length so the AES-GCM tag matches unpadded FLAG_EOF packets on receive.
+            const auto shard_wire_size = shards.wire_size(x);
             if (session->video.cipher) {
               // We use the deterministic IV construction algorithm specified in NIST SP 800-38D
               // Section 8.2.1. The sequence number is our "invocation" field and the 'V' in the
@@ -1902,14 +2044,20 @@ namespace stream {
               auto *prefix = (video_packet_enc_prefix_t *) shards.prefix(x);
               prefix->frameNumber = (std::uint32_t) packet->frame_index();
               std::copy(std::begin(iv), std::end(iv), prefix->iv);
-              session->video.cipher->encrypt(std::string_view {(char *) inspect, (size_t) blocksize}, prefix->tag, (uint8_t *) inspect, &iv);
+              session->video.cipher->encrypt(std::string_view {(char *) inspect, shard_wire_size}, prefix->tag, (uint8_t *) inspect, &iv);
             }
 
-            if (x - next_shard_to_send + 1 >= send_batch_size || x + 1 == shards.size()) {
+            // GSO can only shorten the last segment of a send, so a short FLAG_EOF shard also
+            // ends a send. The rest of that batch follows at once: pacing still runs once per
+            // batch, at the same points as with padded shards.
+            const bool batch_end = x - batch_first_shard + 1 >= send_batch_size || x + 1 == shards.size();
+            const bool is_short_eof_shard = has_short_eof && (x + 1 == shards.data_shards);
+            if (batch_end || is_short_eof_shard) {
               // Do pacing within the frame.
               // Also trigger pacing before the first send_batch() of the frame
               // to account for the last send_batch() of the previous frame.
-              if (ratecontrol_group_packets_sent >= ratecontrol_packets_in_1ms || ratecontrol_frame_packets_sent == 0) {
+              if (next_shard_to_send == batch_first_shard &&
+                  (ratecontrol_group_packets_sent >= ratecontrol_packets_in_1ms || ratecontrol_frame_packets_sent == 0)) {
                 auto due = ratecontrol_frame_start +
                            std::chrono::duration_cast<std::chrono::nanoseconds>(1ms) *
                              ratecontrol_frame_packets_sent / ratecontrol_packets_in_1ms;
@@ -1925,18 +2073,20 @@ namespace stream {
               size_t current_batch_size = x - next_shard_to_send + 1;
               batch_info.block_offset = next_shard_to_send;
               batch_info.block_count = current_batch_size;
+              batch_info.last_payload_size = is_short_eof_shard ? shards.last_data_shard_size : 0;
 
               frame_send_batch_latency_logger.first_point_now();
               // Use a batched send if it's supported on this platform
               if (!platf::send_batch(batch_info)) {
                 // Batched send is not available, so send each packet individually
                 BOOST_LOG(verbose) << "Falling back to unbatched send"sv;
-                for (auto y = 0; y < current_batch_size; y++) {
+                for (size_t y = 0; y < current_batch_size; y++) {
+                  const auto shard_index = next_shard_to_send + y;
                   auto send_info = platf::send_info_t {
-                    shards.prefix(next_shard_to_send + y),
+                    shards.prefix(shard_index),
                     shards.prefixsize,
-                    shards.data(next_shard_to_send + y),
-                    shards.blocksize,
+                    shards.data(shard_index),
+                    shards.wire_size(shard_index),
                     (uintptr_t) sock.native_handle(),
                     peer_address,
                     session->video.peer.port(),
@@ -1951,6 +2101,9 @@ namespace stream {
               ratecontrol_group_packets_sent += current_batch_size;
               ratecontrol_frame_packets_sent += current_batch_size;
               next_shard_to_send = x + 1;
+              if (batch_end) {
+                batch_first_shard = x + 1;
+              }
             }
           }
 
@@ -1969,9 +2122,17 @@ namespace stream {
 
           ++blockIndex;
           lowseq += shards.size();
+          if (sent) {
+            sent->blocks.push_back(std::move(shards));
+          }
         });
 
         session->video.lowseq = lowseq;
+        if (sent) {
+          // Data shard descriptors point into payload_new's heap buffer, which moves intact.
+          sent->payload = std::move(payload_new);
+          session->video.last_frame = std::move(sent);
+        }
         host_latency::mark("sent", trace_origin, packet->frame_index());
       } catch (const std::exception &e) {
         BOOST_LOG(error) << "Broadcast video failed "sv << e.what();
@@ -1984,13 +2145,58 @@ namespace stream {
 
 #ifdef SUNSHINE_TESTS
   namespace testing {
+    struct fec_test_result_t {
+      size_t data_shards;
+      size_t nr_shards;
+      size_t percentage;
+      size_t blocksize;
+      size_t prefixsize;
+      size_t last_data_shard_size;
+      std::vector<std::vector<uint8_t>> wire_shards;
+      std::vector<std::vector<uint8_t>> full_shards;
+    };
+
+    /**
+     * @brief Run production `fec::encode()` and return both wire-length and full-length shard views.
+     */
+    fec_test_result_t encode_fec_block_for_test(
+      const std::string_view &payload,
+      size_t blocksize,
+      size_t fecpercentage,
+      size_t minparityshards,
+      size_t prefixsize
+    ) {
+      reed_solomon_init();
+      auto shards = fec::encode(payload, blocksize, fecpercentage, minparityshards, prefixsize);
+      fec_test_result_t out {
+        shards.data_shards,
+        shards.nr_shards,
+        shards.percentage,
+        shards.blocksize,
+        shards.prefixsize,
+        shards.last_data_shard_size,
+        {},
+        {},
+      };
+      out.wire_shards.reserve(shards.size());
+      out.full_shards.reserve(shards.size());
+      for (size_t i = 0; i < shards.size(); ++i) {
+        const auto *ptr = reinterpret_cast<const uint8_t *>(shards.data(i));
+        out.wire_shards.emplace_back(ptr, ptr + shards.wire_size(i));
+        out.full_shards.emplace_back(ptr, ptr + shards.blocksize);
+      }
+      return out;
+    }
+
     /**
      * @brief Create video-only loopback state without input, discovery or live-service ports.
      * @param peer Private loopback receiver bound to an ephemeral port.
+     * @param static_idle Whether the simulated client negotiated static-screen idle.
      * @return State accepted by the production video sender and capture pipeline.
      */
-    std::shared_ptr<session_t> loopback_video_session(const udp::endpoint &peer) {
+    std::shared_ptr<session_t> loopback_video_session(const udp::endpoint &peer, bool static_idle) {
       auto session = std::make_shared<session_t>();
+      session->config.monitor.static_idle = static_idle;
       session->config.packetsize = 1392;
       session->config.minRequiredFecPackets = 0;
       session->video.lowseq = 0;

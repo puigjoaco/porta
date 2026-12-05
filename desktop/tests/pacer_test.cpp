@@ -9,17 +9,38 @@
 #include "../app/streaming/video/ffmpeg-renderers/pacer/pacer.h"
 QAtomicInt g_AsyncLoggingEnabled;
 
+// Like EglImageFactory::exportVAImages(): every render chains a new export onto
+// the rendered frame's opaque_ref, released when that frame is freed.
+static int g_LiveExports = 0;
+static void freeExport(void* chained, uint8_t* data) {
+    g_LiveExports--;
+    av_free(data);
+    av_buffer_unref(reinterpret_cast<AVBufferRef**>(&chained));
+}
+
 class Renderer : public IFFmpegRenderer {
 public:
     Renderer() : IFFmpegRenderer(RendererType::Unknown) {}
     bool initialize(PDECODER_PARAMETERS) override { return true; }
     bool prepareDecoderContext(AVCodecContext*, AVDictionary**) override { return true; }
-    void renderFrame(AVFrame* frame) override { last = frame->pts; if (onRender) onRender(); }
+    void renderFrame(AVFrame* frame) override {
+        last = frame->pts; renders++;
+        if (chainExports) {
+            g_LiveExports++;
+            frame->opaque_ref = av_buffer_create(static_cast<uint8_t*>(av_malloc(1)), 1, freeExport,
+                                                 frame->opaque_ref, AV_BUFFER_FLAG_READONLY);
+        }
+        if (onRender) onRender();
+    }
+    bool chainExports = false;
+    void notifyOverlayUpdated(Overlay::OverlayType) override { overlayUpdates++; }
     bool isRenderThreadSupported() override { return false; }
     bool isPixelFormatSupported(int, AVPixelFormat) override { return true; }
     AVPixelFormat getPreferredPixelFormat(int) override { return AV_PIX_FMT_NV12; }
     std::function<void()> onRender;
     int last = 0;
+    int renders = 0;
+    int overlayUpdates = 0;
 };
 class Vsync : public IVsyncSource {
     bool initialize(SDL_Window*, int) override { return true; }
@@ -27,6 +48,14 @@ class Vsync : public IVsyncSource {
 };
 static AVFrame* frame(int id) {
     auto frame = av_frame_alloc(); frame->pts = id; frame->pkt_dts = LiGetMicroseconds(); return frame;
+}
+// Decoded frames own a buffer reference, which an idle redraw clones.
+static AVFrame* decodedFrame(int id) {
+    auto result = frame(id);
+    result->buf[0] = av_buffer_alloc(1);
+    assert(result->buf[0]);
+    result->data[0] = result->buf[0]->data;
+    return result;
 }
 int main(int argc, char** argv) {
     QGuiApplication app(argc, argv);
@@ -80,6 +109,78 @@ int main(int argc, char** argv) {
         assert(freed && pacer.m_RenderQueue.isEmpty());
         assert(SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_USEREVENT, SDL_USEREVENT) == 0);
     }
+    {
+        // Static-idle host: no frames arrive for an unchanged screen, so overlay
+        // and window changes must redraw the last frame once the stream is idle.
+        VIDEO_STATS idleStats = {};
+        Pacer pacer(&renderer, &idleStats);
+        assert(pacer.initialize(window, 120, false));
+        SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+
+        // LiGetMicroseconds() counts from process start; get past one idle period.
+        while (LiGetMicroseconds() <= 2 * PACER_REDRAW_IDLE_US) SDL_Delay(10);
+
+        // Nothing rendered yet: a redraw has no picture and does nothing.
+        pacer.m_LastSubmitUs = 0;
+        pacer.requestRedraw();
+        int before = renderer.renders;
+        pacer.renderOnMainThread();
+        assert(renderer.renders == before && !pacer.m_RedrawRequested);
+
+        pacer.submitFrame(decodedFrame(20));
+        pacer.renderOnMainThread();
+        assert(renderer.last == 20 && idleStats.renderedFrames == 1);
+
+        // Overlay updates reach the renderer through the Pacer.
+        assert(Session::get()->getOverlayManager().m_Renderer == &pacer);
+        const int updates = renderer.overlayUpdates;
+        pacer.notifyOverlayUpdated(Overlay::OverlayNotice);
+        assert(renderer.overlayUpdates == updates + 1 && pacer.m_RedrawRequested);
+
+        // Video is still flowing: wait for the next real frame instead.
+        before = renderer.renders;
+        pacer.renderOnMainThread();
+        assert(renderer.renders == before && pacer.m_RedrawRequested);
+
+        // A real frame arriving first carries the change; the redraw is dropped.
+        pacer.submitFrame(decodedFrame(21));
+        pacer.renderOnMainThread();
+        assert(renderer.last == 21 && renderer.renders == before + 1 && !pacer.m_RedrawRequested);
+
+        // Idle stream: the last frame is drawn again and not counted as video.
+        pacer.requestRedraw();
+        pacer.m_LastSubmitUs = LiGetMicroseconds() - PACER_REDRAW_IDLE_US - 1;
+        before = renderer.renders;
+        pacer.renderOnMainThread();
+        assert(renderer.renders == before + 1 && renderer.last == 21);
+        assert(idleStats.renderedFrames == 2 && !pacer.m_RedrawRequested);
+
+        // A redraw is one render, not a loop.
+        pacer.renderOnMainThread();
+        assert(renderer.renders == before + 1);
+
+        // Repeated redraws (chip animation, resizes) must not keep every
+        // earlier per-render export alive until video resumes.
+        renderer.chainExports = true;
+        pacer.submitFrame(decodedFrame(22));
+        pacer.renderOnMainThread();
+        assert(renderer.last == 22 && g_LiveExports == 1);
+        for (int i = 0; i < 50; i++) {
+            pacer.requestRedraw();
+            pacer.m_LastSubmitUs = LiGetMicroseconds() - PACER_REDRAW_IDLE_US - 1;
+            pacer.renderOnMainThread();
+            assert(renderer.last == 22);
+            assert(g_LiveExports <= 2); // the real frame's export + the latest redraw's
+        }
+        // A real frame releases the redraw copy too.
+        pacer.submitFrame(decodedFrame(23));
+        pacer.renderOnMainThread();
+        assert(renderer.last == 23 && g_LiveExports <= 2);
+        renderer.chainExports = false;
+        SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+    }
+    // Pacer teardown frees every frame it held, and their exports with them.
+    assert(g_LiveExports == 0);
     const auto summary = latency.summary("test", "test", 0, 0);
     assert(summary["network_rtt_ms"].toInt() == 3);
     assert(summary["network_rtt_variance_ms"].toInt() == 1);
@@ -108,5 +209,5 @@ int main(int argc, char** argv) {
     }
     Session::s_ActiveSession = nullptr;
     SDL_DestroyWindow(window);
-    std::cout << "Pacer newest-frame replacement, notification coalescing, arrival during render and paced capacity passed\n";
+    std::cout << "Pacer newest-frame replacement, notification coalescing, arrival during render, idle redraw and paced capacity passed\n";
 }
