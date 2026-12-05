@@ -989,8 +989,16 @@ namespace stream {
     auto peer_address = session.video.peer.address();
     for (auto &shards : sent.blocks) {
       const size_t batch_size = std::max<size_t>(1, std::min<size_t>(64, 64 * 1024 / shards.blocksize));
-      for (size_t first = 0; first < shards.size(); first += batch_size) {
-        const auto count = std::min(batch_size, shards.size() - first);
+      const bool has_short_eof = shards.last_data_shard_size < shards.blocksize;
+      for (size_t first = 0; first < shards.size();) {
+        auto count = std::min(batch_size, shards.size() - first);
+        // Resend the unpadded FLAG_EOF shard at its original wire size. GSO can only
+        // shorten the last segment of a send, so that shard ends its batch, as when sent.
+        bool short_tail = false;
+        if (has_short_eof && first < shards.data_shards && first + count >= shards.data_shards) {
+          count = shards.data_shards - first;
+          short_tail = true;
+        }
         auto batch_info = platf::batched_send_info_t {
           shards.headers.begin(),
           shards.prefixsize,
@@ -1003,13 +1011,14 @@ namespace stream {
           session.video.peer.port(),
           session.localAddress,
         };
+        batch_info.last_payload_size = short_tail ? shards.last_data_shard_size : 0;
         if (!platf::send_batch(batch_info)) {
           for (size_t x = first; x < first + count; ++x) {
             auto send_info = platf::send_info_t {
               shards.prefix(x),
               shards.prefixsize,
               shards.data(x),
-              shards.blocksize,
+              shards.wire_size(x),
               (uintptr_t) sock.native_handle(),
               peer_address,
               session.video.peer.port(),
@@ -1018,6 +1027,7 @@ namespace stream {
             platf::send(send_info);
           }
         }
+        first += count;
       }
     }
   }

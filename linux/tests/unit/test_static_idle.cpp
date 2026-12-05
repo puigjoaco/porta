@@ -6,6 +6,7 @@
 #include "../tests_common.h"
 
 // standard includes
+#include <algorithm>
 #include <array>
 #include <thread>
 #include <vector>
@@ -219,6 +220,14 @@ TEST(StaticIdleResendTest, ResendsTheLastFrameVerbatimOnlyForStaticIdleClients) 
   ASSERT_EQ(datagrams.size() % 3, 0u);
   const auto half = datagrams.size() / 3;
   ASSERT_GE(half, 4u);  // 5000 bytes over 1392-byte packets plus parity
+  // The final data shard goes out unpadded; its replays must keep that short size.
+  std::size_t full_size = 0;
+  for (std::size_t i = 0; i < half; ++i) {
+    full_size = std::max(full_size, datagrams[i].size());
+  }
+  EXPECT_TRUE(std::any_of(datagrams.begin(), datagrams.begin() + half, [&](const auto &d) {
+    return d.size() < full_size;
+  })) << "no short FLAG_EOF shard in the original send";
   for (std::size_t i = 0; i < half; ++i) {
     EXPECT_EQ(datagrams[i], datagrams[half + i]) << "datagram " << i;
     EXPECT_EQ(datagrams[i], datagrams[2 * half + i]) << "datagram " << i;
