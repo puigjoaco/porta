@@ -1304,6 +1304,10 @@ namespace rtsp_stream {
     stream::config_t config;
     config.touch_mouse_source = args.contains("x-ss-input.touchMouseSource"sv) &&
                                 args.at("x-ss-input.touchMouseSource"sv) == "1"sv;
+    // Porta clients that redraw their own overlays without new video frames
+    // accept a quiet stream on an unchanged screen. Older clients omit it.
+    config.monitor.static_idle = args.contains("x-porta-video.staticIdle"sv) &&
+                                 args.at("x-porta-video.staticIdle"sv) == "1"sv;
     config.monitor.virtual_display_scale = session.virtual_display_scale;
 
     std::int64_t configuredBitrateKbps;

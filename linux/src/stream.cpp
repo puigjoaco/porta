@@ -525,6 +525,8 @@ namespace stream {
       safe::mail_raw_t::event_t<bool> idr_events;  ///< Event requesting an instantaneous decoder refresh frame.
       safe::mail_raw_t::event_t<std::pair<int64_t, int64_t>> invalidate_ref_frames_events;  ///< Event carrying the reference-frame range to invalidate.
 
+      std::shared_ptr<void> last_frame;  ///< Static-idle clients only: sent datagrams of the last frame; broadcast thread only.
+
       std::unique_ptr<platf::deinit_t> qos;  ///< Lifetime guard for video-socket QoS configuration.
     } video;  ///< Video worker thread state for the active stream.
 
@@ -949,6 +951,61 @@ namespace stream {
       };
     }
   }  // namespace fec
+
+  /**
+   * @brief Exact wire datagrams of one sent frame, kept for a verbatim resend.
+   */
+  struct sent_frame_t {
+    std::vector<uint8_t> payload;  ///< Data shards; FEC block descriptors point into this storage.
+    std::vector<fec::fec_t> blocks;  ///< Encrypted data and parity shards with their prefixes, per FEC block.
+  };
+
+  /**
+   * @brief Send a previously sent frame again with identical bytes.
+   *
+   * Same sequence numbers, frame index and ciphertext: a client that already has
+   * the frame discards the copies; one that lost it completes the frame.
+   *
+   * @param sock Video socket.
+   * @param session Destination session.
+   * @param sent Datagrams kept from the original send.
+   */
+  void resend_frame(udp::socket &sock, session_t &session, sent_frame_t &sent) {
+    auto peer_address = session.video.peer.address();
+    for (auto &shards : sent.blocks) {
+      const size_t batch_size = std::max<size_t>(1, std::min<size_t>(64, 64 * 1024 / shards.blocksize));
+      for (size_t first = 0; first < shards.size(); first += batch_size) {
+        const auto count = std::min(batch_size, shards.size() - first);
+        auto batch_info = platf::batched_send_info_t {
+          shards.headers.begin(),
+          shards.prefixsize,
+          shards.payload_buffers,
+          shards.blocksize,
+          first,
+          count,
+          (uintptr_t) sock.native_handle(),
+          peer_address,
+          session.video.peer.port(),
+          session.localAddress,
+        };
+        if (!platf::send_batch(batch_info)) {
+          for (size_t x = first; x < first + count; ++x) {
+            auto send_info = platf::send_info_t {
+              shards.prefix(x),
+              shards.prefixsize,
+              shards.data(x),
+              shards.blocksize,
+              (uintptr_t) sock.native_handle(),
+              peer_address,
+              session.video.peer.port(),
+              session.localAddress,
+            };
+            platf::send(send_info);
+          }
+        }
+      }
+    }
+  }
 
   /**
    * @brief Combines two buffers and inserts new buffers at each slice boundary of the result.
@@ -1687,9 +1744,21 @@ namespace stream {
         break;
       }
 
+      auto session = (session_t *) packet->channel_data;
+      if (packet->resend_last_frame) {
+        if (auto sent = std::static_pointer_cast<sent_frame_t>(session->video.last_frame)) {
+          try {
+            resend_frame(sock, *session, *sent);
+            BOOST_LOG(verbose) << "Resent final static frame ["sv << packet->frame_index() << ']';
+          } catch (const std::exception &e) {
+            BOOST_LOG(error) << "Video resend failed "sv << e.what();
+          }
+        }
+        continue;
+      }
+
       frame_network_latency_logger.first_point_now();
 
-      auto session = (session_t *) packet->channel_data;
       auto lowseq = session->video.lowseq;
       const auto trace_origin = packet->frame_timestamp;
       host_latency::mark("packetize", trace_origin, packet->frame_index());
@@ -1813,6 +1882,13 @@ namespace stream {
 
         size_t ratecontrol_frame_packets_sent = 0;
         size_t ratecontrol_group_packets_sent = 0;
+
+        // Static-idle clients may need this frame again once the stream goes quiet.
+        std::shared_ptr<sent_frame_t> sent;
+        if (session->config.monitor.static_idle) {
+          sent = std::make_shared<sent_frame_t>();
+          sent->blocks.reserve(fec_blocks_needed);
+        }
 
         auto blockIndex = 0;
         std::for_each(fec_blocks_begin, fec_blocks_end, [&](std::string_view &current_payload) {
@@ -1969,9 +2045,17 @@ namespace stream {
 
           ++blockIndex;
           lowseq += shards.size();
+          if (sent) {
+            sent->blocks.push_back(std::move(shards));
+          }
         });
 
         session->video.lowseq = lowseq;
+        if (sent) {
+          // Data shard descriptors point into payload_new's heap buffer, which moves intact.
+          sent->payload = std::move(payload_new);
+          session->video.last_frame = std::move(sent);
+        }
         host_latency::mark("sent", trace_origin, packet->frame_index());
       } catch (const std::exception &e) {
         BOOST_LOG(error) << "Broadcast video failed "sv << e.what();
@@ -1987,10 +2071,12 @@ namespace stream {
     /**
      * @brief Create video-only loopback state without input, discovery or live-service ports.
      * @param peer Private loopback receiver bound to an ephemeral port.
+     * @param static_idle Whether the simulated client negotiated static-screen idle.
      * @return State accepted by the production video sender and capture pipeline.
      */
-    std::shared_ptr<session_t> loopback_video_session(const udp::endpoint &peer) {
+    std::shared_ptr<session_t> loopback_video_session(const udp::endpoint &peer, bool static_idle) {
       auto session = std::make_shared<session_t>();
+      session->config.monitor.static_idle = static_idle;
       session->config.packetsize = 1392;
       session->config.minRequiredFecPackets = 0;
       session->video.lowseq = 0;

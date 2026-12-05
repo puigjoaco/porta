@@ -272,6 +272,11 @@ static PSDP_OPTION getAttributesList(char*urlSafeAddr) {
         // Hosts without this extension ignore the attribute and reserved packet field.
         err |= addAttributeString(&optionHead, "x-ss-input.touchMouseSource", "1");
 
+        // Porta hosts may go quiet on an unchanged screen; other hosts ignore this.
+        if (VideoCallbacks.capabilities & CAPABILITY_PORTA_STATIC_IDLE) {
+            err |= addAttributeString(&optionHead, "x-porta-video.staticIdle", "1");
+        }
+
         // Send client feature flags to Sunshine hosts
         uint32_t moonlightFeatureFlags = ML_FF_FEC_STATUS | ML_FF_SESSION_ID_V1;
         snprintf(payloadStr, sizeof(payloadStr), "%" PRIu32, moonlightFeatureFlags);

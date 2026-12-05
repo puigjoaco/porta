@@ -6,6 +6,7 @@
 
 // standard includes
 #include <chrono>
+#include <optional>
 #include <string_view>
 
 // local includes
@@ -43,6 +44,7 @@ namespace video {
     int virtual_display_scale = 0;  ///< Optional per-client scale percentage; zero uses host configuration.
     std::shared_ptr<platf::display_recovery_t> display_recovery;  ///< Session-owned late-compositor attempt; probes leave empty.
     bool client_stream = false;  ///< True only for real capture, never encoder capability probes.
+    bool static_idle = false;  ///< Client accepts no repeat frames once an unchanged image has converged.
     std::shared_ptr<stream_resize::state_t> resize;  ///< Session-local Porta resize mailbox; probes leave it empty.
   };
 
@@ -454,6 +456,24 @@ namespace video {
      * @param last_frame Last frame.
      */
     virtual void invalidate_ref_frames(int64_t first_frame, int64_t last_frame) = 0;
+
+    /**
+     * @brief Encoder-reported QP of the most recently encoded frame.
+     *
+     * @return QP, or empty when the encoder does not report one.
+     */
+    virtual std::optional<int> last_frame_qp() const {
+      return std::nullopt;
+    }
+
+    /**
+     * @brief Size of the most recently encoded frame.
+     *
+     * @return Encoded bytes.
+     */
+    virtual std::size_t last_frame_bytes() const {
+      return 0;
+    }
   };
 
   // encoders
@@ -536,6 +556,7 @@ namespace video {
     void *channel_data = nullptr;  ///< Platform or protocol state carried with this packet.
     bool after_ref_frame_invalidation = false;  ///< Whether the frame follows reference-frame invalidation.
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp;  ///< Capture timestamp associated with the frame.
+    bool resend_last_frame = false;  ///< Carries no frame: resend the session's last sent frame verbatim.
   };
 
   /**

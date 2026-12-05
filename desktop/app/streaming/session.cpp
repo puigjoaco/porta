@@ -2479,6 +2479,10 @@ void Session::exec()
         // and other problems.
         if (!SDL_WaitEventTimeout(&event, 100)) {
             presence.runCallbacks();
+            // Main-thread renderers retry a pending idle-stream redraw here.
+            if (m_VideoDecoder != nullptr) {
+                m_VideoDecoder->renderFrameOnMainThread();
+            }
             continue;
         }
 #else
@@ -2495,6 +2499,9 @@ void Session::exec()
             SDL_Delay(10);
 #endif
             presence.runCallbacks();
+            if (m_VideoDecoder != nullptr) {
+                m_VideoDecoder->renderFrameOnMainThread();
+            }
             continue;
         }
 #endif
@@ -2606,6 +2613,12 @@ void Session::exec()
             case SDL_WINDOWEVENT_SIZE_CHANGED:
                 updateOverlayGeometry();
                 break;
+            case SDL_WINDOWEVENT_EXPOSED:
+                // The host may be sending nothing for an unchanged screen.
+                if (m_VideoDecoder != nullptr) {
+                    m_VideoDecoder->requestRedraw();
+                }
+                break;
             }
 
             presence.runCallbacks();
@@ -2685,6 +2698,8 @@ void Session::exec()
                 }
 
                 if (!forceRecreation && m_VideoDecoder->notifyWindowChanged(&windowChangeInfo)) {
+                    // Draw the new size now; no frame may come for an unchanged screen.
+                    m_VideoDecoder->requestRedraw();
                     // Update the window display mode based on our current monitor
                     // NB: Avoid a useless modeset by only doing this if it changed.
                     if (newDisplayIndex != currentDisplayIndex) {
