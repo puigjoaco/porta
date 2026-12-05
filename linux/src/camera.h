@@ -3,6 +3,7 @@
  * @brief Bounded phone camera v1 parsing and loss recovery.
  */
 #pragma once
+#include "capture_demand.h"
 #include "microphone.h"
 
 #include <vector>
@@ -127,6 +128,15 @@ namespace camera {
       return f;
     }
 
+    /**
+     * @brief Check the replay boundary without consuming the chunk.
+     * @param c Validated wire chunk.
+     * @return False for a chunk older than the newest sequence, which push() ignores.
+     */
+    bool accepts(const chunk_t &c) const {
+      return !have || int32_t(c.sequence - newest) >= 0;
+    }
+
     /** @brief Forget partial compressed state after queue overflow or decoder failure, retaining replay boundary. */
     void invalidate() {
       parts.clear();
@@ -144,6 +154,25 @@ namespace camera {
     bool waiting = true;  ///< Require an IDR before output.
   };
 
+  /**
+   * @brief Reassemble a chunk and record client arming for capture demand.
+   *
+   * Stale chunks, such as a STOP reordered behind a camera restart, change
+   * neither the frame state nor demand: they must not disarm a live camera.
+   * @param assembler Frame reassembly state.
+   * @param gate Capture demand decisions.
+   * @param c Validated wire chunk.
+   * @param now Arrival time.
+   * @return Complete frame or stop, otherwise no value.
+   */
+  inline std::optional<frame_t> push_with_demand(assembler_t &assembler, capture_demand::gate_t &gate, chunk_t c, capture_demand::clock::time_point now) {
+    if (!assembler.accepts(c)) {
+      return std::nullopt;
+    }
+    gate.data(c.stop, now);
+    return assembler.push(std::move(c));
+  }
+
   /** @brief Session-owned asynchronous camera receiver. */
   class receiver_t {
   public:
@@ -153,6 +182,13 @@ namespace camera {
      * @param chunk Camera data or stop.
      */
     virtual void push(chunk_t chunk) = 0;
+    /**
+     * @brief Take a pending capture demand change for the control thread to send.
+     * @return True to resume, false to pause, or no value.
+     */
+    virtual std::optional<bool> take_demand() {
+      return std::nullopt;
+    }
   };
 
   /**
@@ -175,11 +211,12 @@ namespace camera {
   /** @brief Probe private filesystem fixtures without touching the system camera runtime. */
   void refresh_for_test(const std::string &runtime, const std::string &sysfs, const std::string &dev, const std::string &ffmpeg, unsigned owner);
   /** @brief Claim an explicitly test-owned device; never enabled in the host binary. */
-  std::unique_ptr<receiver_t> create_for_test(const std::string &device);
+  std::unique_ptr<receiver_t> create_for_test(const std::string &device, bool demand = false);
 #endif
   /**
    * @brief Claim the single virtual webcam for one session.
+   * @param demand Client accepts capture demand: pause it while no app reads the device.
    * @return Single-owner receiver, or null while another session owns it.
    */
-  std::unique_ptr<receiver_t> create();
+  std::unique_ptr<receiver_t> create(bool demand = false);
 }  // namespace camera

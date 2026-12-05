@@ -1060,6 +1060,19 @@ bool LiSupportsMicrophone(void);
 uint32_t LiGetMicrophoneProtocolVersion(void);
 int LiSendMicrophoneFrame(const unsigned char* opus, int length, uint32_t sequence, uint64_t timestamp);
 
+// Capture demand v1: a host that offered it may pause the microphone or camera
+// while no host application uses it. The send functions above then return zero
+// and drop the data (a paused microphone sends one STOP first); keep capturing.
+// After every explicit STOP the next data is sent again so the host sees it.
+bool LiSupportsCaptureDemand(void);
+// True once after the host resumes the microphone: reset the Opus encoder state
+// before the next encode (the host decoder restarts). Until then resumed frames
+// are dropped, so poll immediately before every encode.
+bool LiTakeMicrophoneResetRequest(void);
+// True once after the host resumes the camera: encode the next frame as an IDR.
+// Paused and resumed P frames are dropped until an IDR, so polling only saves time.
+bool LiTakeCameraKeyframeRequest(void);
+
 #ifdef __cplusplus
 }
 #endif

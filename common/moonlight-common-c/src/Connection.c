@@ -37,6 +37,7 @@ uint32_t MicrophoneProtocolVersion;
 uint32_t CameraProtocolVersion;
 uint32_t ResizeProtocolVersion;
 uint32_t Utf8TextBatchVersion;
+uint32_t CaptureDemandProtocolVersion;
 uint32_t EncryptionFeaturesSupported;
 uint32_t EncryptionFeaturesRequested;
 uint32_t EncryptionFeaturesEnabled;

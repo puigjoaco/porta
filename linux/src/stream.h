@@ -34,6 +34,7 @@ namespace stream {
     int mlFeatureFlags;  ///< Moonlight feature flags negotiated for this session.
     bool touch_mouse_source = false;  ///< Client explicitly distinguishes touch-as-mouse from physical absolute pointers.
     bool fec_short_parity = false;  ///< Client accepts parity shards shorter than the packet size.
+    bool capture_demand = false;  ///< Client accepts pause/resume of reverse microphone and camera.
     int controlProtocolType;  ///< GameStream control protocol variant selected by the client.
     int audioQosType;  ///< Audio QoS type.
     int videoQosType;  ///< Video QoS type.

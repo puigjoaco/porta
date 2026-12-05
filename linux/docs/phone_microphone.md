@@ -15,7 +15,7 @@ The encrypted payload is a 16-byte header followed by one raw Opus packet
 | Offset | Size | Value |
 | --- | --- | --- |
 | 0 | 1 | Version, 1 or 2 |
-| 1 | 1 | 1 = audio, 0 = stop/mute |
+| 1 | 1 | Bit 0: 1 = audio, 0 = stop/mute. Bit 1 reserved (0). Bits 2–7: codec epoch on audio, 0 on stop |
 | 2 | 2 | Samples per frame: v1 = 960; v2 = 240 |
 | 4 | 4 | Packet sequence, modulo 2^32 |
 | 8 | 8 | Capture timestamp, 48 kHz sample clock |
@@ -40,6 +40,11 @@ overrun still evicts complete frames. If hardware imposes larger graph quanta,
 v2 allows the observed quantum plus two frames, capped at 40 ms, so a declined
 latency request does not create permanent truncation. Stop clears queued speech.
 Decoding and PipeWire/Pulse work run outside the ENet thread.
+
+With negotiated capture demand (see [phone camera](phone_camera.md#capture-demand-v1)),
+a client sends nothing while no application records from the source. Recording
+applications see silence for about 10–25 ms plus one network round trip after they
+start, until the resumed audio arrives; once flowing, latency is unchanged.
 
 The virtual source requests per-stream `node.latency=240/48000` for v2 (5 ms),
 or the existing `480/48000` for v1. This is a request; the driver and other streams

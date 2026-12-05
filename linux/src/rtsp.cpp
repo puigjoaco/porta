@@ -1092,6 +1092,10 @@ namespace rtsp_stream {
     // several complete code points into one packet.
     ss << "a=x-ss-utf8-text.batch:1" << std::endl;
 
+    if (camera::available() || microphone::available()) {
+      ss << "a=x-ss-capture.demand:1" << std::endl;
+    }
+
     // Always request new control stream encryption if the client supports it
     uint32_t encryption_flags_supported = SS_ENC_CONTROL_V2 | SS_ENC_AUDIO;
     uint32_t encryption_flags_requested = SS_ENC_CONTROL_V2;
@@ -1314,6 +1318,7 @@ namespace rtsp_stream {
     // accept a quiet stream on an unchanged screen. Older clients omit it.
     config.monitor.static_idle = args.contains("x-porta-video.staticIdle"sv) &&
                                  args.at("x-porta-video.staticIdle"sv) == "1"sv;
+    config.capture_demand = args.contains("x-ss-capture.demand"sv) && args.at("x-ss-capture.demand"sv) == "1"sv;
     config.monitor.virtual_display_scale = session.virtual_display_scale;
 
     std::int64_t configuredBitrateKbps;

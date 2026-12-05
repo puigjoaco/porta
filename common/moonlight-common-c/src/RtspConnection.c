@@ -2,6 +2,7 @@
 #include "CameraProtocol.h"
 #include "ResizeProtocol.h"
 #include "TextProtocol.h"
+#include "CaptureDemandProtocol.h"
 #include "Limelight-internal.h"
 #include "Rtsp.h"
 
@@ -1155,6 +1156,7 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
         CameraProtocolVersion = cameraVersionFromSdp(response.payload);
         ResizeProtocolVersion = resizeVersionFromSdp(response.payload);
         Utf8TextBatchVersion = utf8TextBatchVersionFromSdp(response.payload);
+        CaptureDemandProtocolVersion = captureDemandVersionFromSdp(response.payload);
 
         // Look for the Sunshine encryption flags in the SDP attributes
         if (!parseSdpAttributeToUInt(response.payload, "x-ss-general.encryptionSupported", &EncryptionFeaturesSupported)) {

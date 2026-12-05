@@ -24,6 +24,7 @@ extern "C" {
 
 // local includes
 #include "camera.h"
+#include "capture_demand.h"
 #include "config.h"
 #include "control_peer_drain.h"
 #include "display_device.h"
@@ -1234,6 +1235,20 @@ namespace stream {
     BOOST_LOG(info) << "[resize] Result sequence=" << result.mode.sequence << " status=" << (result.failed ? "failed" : "applied") << " size=" << result.mode.width << 'x' << result.mode.height;
   }
 
+  /** @brief Ask a negotiated client to pause or resume one reverse capture, reliably. */
+  void send_capture_demand(session_t *session, capture_demand::kind_e kind, bool wanted) {
+    const auto body = capture_demand::payload(kind, wanted);
+    std::string plaintext(4, '\0');
+    plaintext[0] = char(capture_demand::packet_type);
+    plaintext[1] = char(capture_demand::packet_type >> 8);
+    plaintext[2] = char(body.size());
+    plaintext.append(body.data(), body.size());
+    std::array<uint8_t, 64> encrypted {};
+    auto payload = encode_control(session, plaintext, encrypted);
+    session->broadcast_ref->control_server.send(payload, session->control.peer);
+    BOOST_LOG(debug) << "Capture demand " << (kind == capture_demand::kind_e::camera ? "camera" : "microphone") << (wanted ? " resume" : " pause");
+  }
+
   /**
    * @brief Send the selected HDR mode to the connected client over the control channel.
    *
@@ -1374,7 +1389,7 @@ namespace stream {
           session->camera_stop_sequence = chunk->sequence;
           return;
         }
-        session->camera = camera::create();
+        session->camera = camera::create(session->config.capture_demand);
       }
       if (session->camera) {
         session->camera->push(std::move(*chunk));
@@ -1398,7 +1413,7 @@ namespace stream {
           session->microphone_stop_sequence = frame->sequence;
           return;
         }
-        session->microphone = microphone::create();
+        session->microphone = microphone::create(session->config.capture_demand);
       }
       if (session->microphone) {
         session->microphone->push(std::move(*frame));
@@ -1494,6 +1509,7 @@ namespace stream {
     while (!shutdown_event->peek() && !broadcast_shutdown_event->peek()) {
       bool has_session_awaiting_peer = false;
       bool has_session_draining = false;
+      bool has_capture_demand = false;
 
       {
         auto lg = server->_sessions.lock();
@@ -1569,6 +1585,17 @@ namespace stream {
               send_resize_result(session, *result);
             }
 
+            if (session->config.capture_demand && (session->camera || session->microphone)) {
+              // Poll faster so a resume reaches the client within 10 ms of an app opening the device.
+              has_capture_demand = true;
+              if (auto wanted = session->camera ? session->camera->take_demand() : std::nullopt) {
+                send_capture_demand(session, capture_demand::kind_e::camera, *wanted);
+              }
+              if (auto wanted = session->microphone ? session->microphone->take_demand() : std::nullopt) {
+                send_capture_demand(session, capture_demand::kind_e::microphone, *wanted);
+              }
+            }
+
             auto &hdr_queue = session->control.hdr_queue;
             while (session->control.peer && hdr_queue->peek()) {
               auto hdr_info = hdr_queue->pop();
@@ -1587,7 +1614,7 @@ namespace stream {
         break;
       }
 
-      server->iterate(has_session_draining ? 10ms : 150ms);
+      server->iterate(has_session_draining || has_capture_demand ? 10ms : 150ms);
     }
 
     // Let all remaining connections know the server is shutting down

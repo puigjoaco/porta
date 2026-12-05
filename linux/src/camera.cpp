@@ -4,6 +4,7 @@
  */
 #include "camera.h"
 
+#include "capture_demand.h"
 #include "logging.h"
 #ifdef __linux__
   #include <array>
@@ -17,6 +18,9 @@
   #include <poll.h>
   #include <signal.h>
   #include <spawn.h>
+  #include <cstring>
+  #include <linux/videodev2.h>
+  #include <sys/ioctl.h>
   #include <sys/stat.h>
   #include <sys/wait.h>
   #include <thread>
@@ -29,6 +33,9 @@ namespace camera {
     std::mutex readiness_mutex;  ///< Protect cached capability and resolved device.
     status_t readiness {false, "not_prepared"};  ///< Refreshed outside control/RTSP callbacks.
     std::string prepared_device;  ///< Validated device belonging to this Porta runtime.
+    /// v4l2loopback (0.12.6+) private event: count is 1 while a reader streams, else 0.
+    constexpr uint32_t client_usage_event = V4L2_EVENT_PRIVATE_START + 0x08E00000 + 1;
+    constexpr auto demand_hangover = std::chrono::seconds(3);  ///< Keep sending after the last reader leaves.
 
     /** @brief Read a small root-owned JSON file without following a substituted symlink. */
     nlohmann::json read_root_json(const char *path, uid_t owner) {
@@ -54,11 +61,17 @@ namespace camera {
     /** @brief Worker owns decoder, all pipes and all device I/O. */
     class receiver_impl final: public receiver_t {
     public:
-      explicit receiver_impl(std::string test_device = {}):
+      explicit receiver_impl(std::string test_device = {}, bool demand = false):
           test_device(std::move(test_device)),
           worker([this] {
             run();
-          }) {}  ///< Start asynchronous discovery.
+          }) {
+        if (demand) {
+          watcher = std::thread([this] {
+            monitor();
+          });
+        }
+      }  ///< Start asynchronous discovery and, with demand, reader monitoring.
 
       /** @brief Join the worker after it blacks, closes and reaps its children. */
       ~receiver_impl() override {
@@ -68,7 +81,17 @@ namespace camera {
         }
         wake.notify_one();
         worker.join();
+        if (watcher.joinable()) {
+          watcher.join();
+        }
         claimed = false;
+      }
+
+      std::optional<bool> take_demand() override {
+        std::lock_guard lock(mutex);
+        // Never pause before apps can discover the device: with exclusive caps it
+        // only appears once a writer streams (decoder or placeholder). Resume is never held.
+        return monitored ? gate.take(microphone::clock::now(), published) : std::nullopt;
       }
 
       /**
@@ -80,7 +103,7 @@ namespace camera {
         if (!c.stop) {
           last_packet = microphone::clock::now();
         }
-        auto f = assembler.push(std::move(c));
+        auto f = push_with_demand(assembler, gate, std::move(c), microphone::clock::now());
         if (!f) {
           return;
         }
@@ -107,7 +130,13 @@ namespace camera {
           input = -1;
         }
         if (child <= 0) {
+          standby = false;
           return;
+        }
+        if (standby) {
+          // The placeholder never exits on its own; replacing it must not wait.
+          kill(child, SIGKILL);
+          standby = false;
         }
         auto until = microphone::clock::now() + std::chrono::milliseconds(400);
         while (true) {
@@ -197,6 +226,21 @@ namespace camera {
         return spawn({"/usr/bin/ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-fflags", "+discardcorrupt", "-flags", "low_delay", "-threads", "1", "-probesize", "32", "-analyzeduration", "0", "-f", "h264", "-r", "30", "-i", "pipe:0", "-vf", filter, "-threads", "1", "-pix_fmt", "yuv420p", "-c:v", "rawvideo", "-fps_mode", "passthrough", "-f", "v4l2", device}, true);
       }
 
+      /**
+       * @brief Keep a black writer streaming while capture demand paused the client.
+       *
+       * With exclusive caps, apps only discover and can only start reading the
+       * device while a writer streams. The placeholder keeps it discoverable at
+       * 5 fps of local black, with no network data; an IDR replaces it at once.
+       */
+      void hold() {
+        reap();
+        shown = false;
+        if (spawn({"/usr/bin/ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi", "-i", "color=c=black:s=1280x720:r=5", "-threads", "1", "-pix_fmt", "yuv420p", "-c:v", "rawvideo", "-f", "v4l2", device}, false)) {
+          standby = true;
+        }
+      }
+
       /** @brief Send black on explicit off, input idle and teardown, then release the device. */
       void stop() {
         bool was_active = shown;
@@ -238,6 +282,90 @@ namespace camera {
           }
         }
         return true;
+      }
+
+      /** @brief Fail open when reader events stop: resume the client until they return. */
+      void lost() {
+        std::lock_guard lock(mutex);
+        if (monitored) {
+          gate.consumers(true, microphone::clock::now());
+        }
+      }
+
+      /** @brief Track v4l2loopback readers through its client-usage event; never touches frames. */
+      void monitor() {
+        int fd = -1;
+        std::string opened;
+        auto retry = microphone::clock::now();
+        bool warned = false;
+        while (true) {
+          {
+            std::lock_guard lock(mutex);
+            if (quitting) {
+              break;
+            }
+          }
+          auto path = test_device.empty() ? device_path() : test_device;
+          if (fd >= 0 && path != opened) {
+            close(fd);
+            fd = -1;
+            lost();
+          }
+          if (fd < 0 && !path.empty() && microphone::clock::now() >= retry) {
+            fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+            v4l2_event_subscription subscription {};
+            subscription.type = client_usage_event;
+            subscription.flags = V4L2_EVENT_SUB_FL_SEND_INITIAL;
+            if (fd >= 0 && ioctl(fd, VIDIOC_SUBSCRIBE_EVENT, &subscription) == 0) {
+              opened = path;
+              std::lock_guard lock(mutex);
+              monitored = true;
+            } else {
+              if (fd >= 0) {
+                close(fd);
+                fd = -1;
+              }
+              retry = microphone::clock::now() + std::chrono::seconds(1);
+              if (!warned) {
+                warned = true;
+                BOOST_LOG(info) << "Phone camera demand unavailable; camera streams continuously";
+              }
+            }
+          }
+          if (fd < 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            continue;
+          }
+          {
+            // Exclusive caps report CAPTURE exactly while a writer streams, as apps see it.
+            v4l2_capability capability {};
+            const bool capture = ioctl(fd, VIDIOC_QUERYCAP, &capability) == 0 &&
+                                 (capability.device_caps & V4L2_CAP_VIDEO_CAPTURE);
+            std::lock_guard lock(mutex);
+            published = capture;
+          }
+          pollfd watch {fd, POLLPRI, 0};
+          auto ready = poll(&watch, 1, 100);
+          if (ready > 0 && (watch.revents & POLLPRI)) {
+            v4l2_event event {};
+            while (ioctl(fd, VIDIOC_DQEVENT, &event) == 0) {
+              if (event.type == client_usage_event) {
+                uint32_t count;
+                std::memcpy(&count, event.u.data, sizeof(count));
+                std::lock_guard lock(mutex);
+                gate.consumers(count != 0, microphone::clock::now());
+              }
+            }
+          } else if (ready > 0 && (watch.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+            close(fd);
+            fd = -1;
+            retry = microphone::clock::now() + std::chrono::seconds(1);
+            lost();
+          }
+        }
+        if (fd >= 0) {
+          close(fd);
+        }
       }
 
       /** @brief Use cached readiness and run bounded frame processing until session teardown. */
@@ -283,7 +411,18 @@ namespace camera {
             continue;
           }
           if (!f) {
-            if (shown && idle) {
+            bool keep = false;
+            if (idle) {
+              std::lock_guard lock(mutex);
+              keep = monitored && gate.is_armed();
+            }
+            if (keep && !standby) {
+              // Paused by demand (or stalled while armed): stay discoverable.
+              hold();
+              need_idr = true;
+              std::lock_guard lock(mutex);
+              assembler.invalidate();
+            } else if (!keep && (shown || standby) && idle) {
               stop();
               need_idr = true;
               std::lock_guard lock(mutex);
@@ -296,10 +435,10 @@ namespace camera {
             need_idr = true;
             continue;
           }
-          if ((need_idr || child <= 0 || rotation != f->rotation) && !f->keyframe) {
+          if ((need_idr || child <= 0 || standby || rotation != f->rotation) && !f->keyframe) {
             continue;
           }
-          if (child <= 0 || rotation != f->rotation) {
+          if (child <= 0 || standby || rotation != f->rotation) {
             if (!start(f->rotation)) {
               need_idr = true;
               continue;
@@ -331,8 +470,13 @@ namespace camera {
       pid_t child = -1;  ///< Owned decoder/black-generator process, worker only.
       uint16_t rotation = 0;  ///< Current decoder rotation.
       bool shown = false;  ///< The device may still show a phone image that stop() must black out, worker only.
+      bool standby = false;  ///< The child is the paused-demand black placeholder, worker only.
+      capture_demand::gate_t gate {demand_hangover};  ///< Pause/resume decisions, under mutex.
+      bool monitored = false;  ///< Reader events were subscribed at least once, under mutex.
+      bool published = false;  ///< Apps can discover the device (CAPTURE caps), under mutex.
       std::string test_device;  ///< Explicit test-only factory path, empty in production.
       std::thread worker;  ///< Joined before session resources disappear.
+      std::thread watcher;  ///< Reader monitor, only with negotiated demand.
     };
   }  // namespace
 
@@ -412,12 +556,12 @@ namespace camera {
     refresh_paths("/run/porta-camera", "/sys/class/video4linux", "/dev", "/usr/bin/ffmpeg", 0);
   }
 
-  std::unique_ptr<receiver_t> create() {
+  std::unique_ptr<receiver_t> create(bool demand) {
     if (claimed.exchange(true)) {
       return nullptr;
     }
     try {
-      return std::make_unique<receiver_impl>();
+      return std::make_unique<receiver_impl>(std::string {}, demand);
     } catch (...) {
       claimed = false;
       throw;
@@ -428,12 +572,12 @@ namespace camera {
     refresh_paths(runtime, sysfs, dev, ffmpeg, owner);
   }
 
-  std::unique_ptr<receiver_t> create_for_test(const std::string &device) {
+  std::unique_ptr<receiver_t> create_for_test(const std::string &device, bool demand) {
     if (claimed.exchange(true)) {
       return nullptr;
     }
     try {
-      return std::make_unique<receiver_impl>(device);
+      return std::make_unique<receiver_impl>(device, demand);
     } catch (...) {
       claimed = false;
       throw;
@@ -453,7 +597,7 @@ namespace camera {
     return {false, "unsupported_platform"};
   }
 
-  std::unique_ptr<receiver_t> create() {
+  std::unique_ptr<receiver_t> create(bool) {
     return nullptr;
   }
 }  // namespace camera

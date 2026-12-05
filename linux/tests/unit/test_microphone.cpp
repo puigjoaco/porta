@@ -412,3 +412,123 @@ TEST(Microphone, StopRestartRetainsAResetMarkerUntilWorkerObservesIt) {
   EXPECT_EQ(q.generation(), current);
   EXPECT_EQ(q.pop(t + 11ms), "v2");
 }
+
+TEST(Microphone, CodecEpochFlagsParseOnlyOnAudio) {
+  std::string packet(19, '\0');
+  packet[0] = 2;
+  packet[2] = char(240);
+  packet[1] = char(1 | (5 << 2));
+  auto audio = microphone::parse(packet);
+  ASSERT_TRUE(audio);
+  EXPECT_TRUE(audio->active);
+  EXPECT_EQ(audio->epoch, 5);
+  packet[1] = char(1 | 2);  // Reserved bit.
+  EXPECT_FALSE(microphone::parse(packet));
+  packet.resize(16);
+  packet[1] = char(5 << 2);  // A STOP carries no epoch.
+  EXPECT_FALSE(microphone::parse(packet));
+  packet[1] = 0;
+  EXPECT_TRUE(microphone::parse(packet));
+}
+
+TEST(Microphone, NewCodecEpochRestartsPlayoutWithoutAStop) {
+  // Capture demand resume whose STOP was lost (or never sent): the sender reset
+  // its encoder, so the receiver must restart its queue and decoder at once.
+  microphone::jitter_t q;
+  auto t = microphone::clock::time_point {};
+  auto v2 = [](uint32_t seq, uint8_t epoch) {
+    return microphone::frame_t {true, seq, uint64_t(seq) * 240, "opus", 240, epoch};
+  };
+  ASSERT_TRUE(q.push(v2(0, 0), t));
+  ASSERT_TRUE(q.push(v2(1, 0), t));
+  EXPECT_FALSE(q.pop(t));
+  EXPECT_EQ(q.pop(t + std::chrono::milliseconds(10)), "opus");
+  const auto generation = q.generation();
+  ASSERT_TRUE(q.push(v2(30, 1), t + std::chrono::milliseconds(50)));  // Paused 25 frames, no STOP seen.
+  EXPECT_EQ(q.generation(), generation + 1);  // The worker resets the decoder before the next decode.
+  EXPECT_FALSE(q.push(v2(2, 0), t + std::chrono::milliseconds(50)));  // Old-epoch straggler.
+  EXPECT_FALSE(q.pop(t + std::chrono::milliseconds(55)));  // Same 10 ms prime as any fresh start.
+  EXPECT_EQ(q.pop(t + std::chrono::milliseconds(60)), "opus");
+  ASSERT_TRUE(q.push(v2(31, 1), t + std::chrono::milliseconds(60)));
+  EXPECT_EQ(q.generation(), generation + 1);  // Same epoch: no further reset.
+}
+
+#ifdef SUNSHINE_BUILD_MICROPHONE
+  #include <cmath>
+  #include <map>
+  #include <opus/opus.h>
+
+/**
+ * @brief Capture demand resume with a lost STOP: decode like the receiver worker
+ * (reset on generation change) and match a fresh decoder of the resumed packets.
+ */
+TEST(Microphone, ResumeWithLostStopKeepsDecoderInStepWithResetEncoder) {
+  int error;
+  auto encoder = opus_encoder_create(48000, 1, OPUS_APPLICATION_RESTRICTED_LOWDELAY, &error);
+  auto decoder = opus_decoder_create(48000, 1, &error);
+  auto reference = opus_decoder_create(48000, 1, &error);
+  ASSERT_TRUE(encoder && decoder && reference);
+  opus_encoder_ctl(encoder, OPUS_SET_BITRATE(48000));
+  auto encode = [&](int n) {
+    std::array<int16_t, 240> pcm;
+    for (int i = 0; i < 240; ++i) {
+      pcm[i] = int16_t(9000 * std::sin(2 * M_PI * 733 * (n * 240 + i) / 48000.0) + 2000 * std::sin(2 * M_PI * 3100 * (n * 240 + i) / 48000.0));
+    }
+    std::array<unsigned char, 1024> packet;
+    int size = opus_encode(encoder, pcm.data(), 240, packet.data(), packet.size());
+    return std::string(reinterpret_cast<char *>(packet.data()), size_t(size));
+  };
+  microphone::jitter_t q;
+  auto t = microphone::clock::time_point {};
+  uint64_t seen = q.generation();
+  std::map<std::string, int> resumed;  // Epoch-1 packet -> index.
+  std::vector<std::vector<int16_t>> decoded(30), expected(30);
+  auto tick = [&](int n) {
+    auto now = t + std::chrono::milliseconds(5 * n);
+    if (q.generation() != seen) {
+      seen = q.generation();
+      opus_decoder_ctl(decoder, OPUS_RESET_STATE);  // The worker's reset on a new generation.
+    }
+    if (auto packet = q.pop(now)) {
+      std::vector<int16_t> pcm(240);
+      opus_decode(decoder, packet->empty() ? nullptr : reinterpret_cast<const unsigned char *>(packet->data()), int(packet->size()), pcm.data(), 240, 0);
+      if (auto it = resumed.find(*packet); it != resumed.end()) {
+        decoded[it->second] = pcm;
+      }
+    }
+  };
+  int n = 0;
+  for (; n < 40; ++n) {  // Epoch 0 flowing.
+    ASSERT_TRUE(q.push({true, uint32_t(n), uint64_t(n) * 240, encode(n), 240, 0}, t + std::chrono::milliseconds(5 * n)));
+    tick(n);
+  }
+  for (; n < 46; ++n) {  // Paused 30 ms: client encodes but sends nothing, and its STOP is lost.
+    encode(n);
+    tick(n);
+  }
+  opus_encoder_ctl(encoder, OPUS_RESET_STATE);  // Resume: client resets its encoder, epoch 1.
+  for (int k = 0; k < 30; ++k, ++n) {
+    auto packet = encode(n);
+    resumed[packet] = k;
+    std::vector<int16_t> pcm(240);
+    opus_decode(reference, reinterpret_cast<const unsigned char *>(packet.data()), int(packet.size()), pcm.data(), 240, 0);
+    expected[k] = pcm;
+    ASSERT_TRUE(q.push({true, uint32_t(n), uint64_t(n) * 240, packet, 240, 1}, t + std::chrono::milliseconds(5 * n)));
+    tick(n);
+  }
+  for (int k = 0; k < 4; ++k, ++n) {
+    tick(n);
+  }
+  int compared = 0;
+  for (int k = 0; k < 30; ++k) {
+    if (!decoded[k].empty()) {
+      EXPECT_EQ(decoded[k], expected[k]) << "resumed frame " << k;
+      ++compared;
+    }
+  }
+  EXPECT_GE(compared, 27);
+  opus_encoder_destroy(encoder);
+  opus_decoder_destroy(decoder);
+  opus_decoder_destroy(reference);
+}
+#endif

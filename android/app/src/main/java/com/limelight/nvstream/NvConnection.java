@@ -118,6 +118,7 @@ public class NvConnection {
         return MoonBridge.sendResizeRequest(sequence, width, height);
     }
     public boolean supportsCamera() { return MoonBridge.supportsCamera(); }
+    public boolean takeCameraKeyframeRequest() { return MoonBridge.takeCameraKeyframeRequest(); }
     public boolean sendCameraFrame(byte[] frame, boolean key, int rotation, long timestampUs) {
         return com.limelight.binding.video.CameraPacketizer.send(frame, key, rotation,
                 cameraSequence.getAndIncrement(), timestampUs, MoonBridge::sendCameraChunk);

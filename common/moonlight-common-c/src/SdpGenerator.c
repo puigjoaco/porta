@@ -281,6 +281,11 @@ static PSDP_OPTION getAttributesList(char*urlSafeAddr) {
             err |= addAttributeString(&optionHead, "x-porta-video.staticIdle", "1");
         }
 
+        // Accept host pause/resume of reverse capture only from a host that offered it.
+        if (CaptureDemandProtocolVersion == 1) {
+            err |= addAttributeString(&optionHead, "x-ss-capture.demand", "1");
+        }
+
         // Send client feature flags to Sunshine hosts
         uint32_t moonlightFeatureFlags = ML_FF_FEC_STATUS | ML_FF_SESSION_ID_V1;
         snprintf(payloadStr, sizeof(payloadStr), "%" PRIu32, moonlightFeatureFlags);

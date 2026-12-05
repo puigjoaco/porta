@@ -3,8 +3,8 @@
 #include <SDL.h>
 #include <utility>
 
-MicrophoneCapture::MicrophoneCapture(MicrophoneEncoder::Sender send)
-    : m_Send(std::move(send))
+MicrophoneCapture::MicrophoneCapture(MicrophoneEncoder::Sender send, std::function<bool()> resetRequested)
+    : m_Send(std::move(send)), m_ResetRequested(std::move(resetRequested))
 {
     setObjectName("Porta microphone");
 }
@@ -42,6 +42,7 @@ void MicrophoneCapture::run()
     bool failed = device == 0;
     if (device) {
         MicrophoneEncoder encoder(m_Sequence, m_Timestamp, m_ProtocolVersion);
+        encoder.setResetRequest(m_ResetRequested);
         failed = !encoder.isValid();
         if (!failed && !m_Stopping.load()) {
             SDL_PauseAudioDevice(device, 0);

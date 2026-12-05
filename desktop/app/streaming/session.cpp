@@ -867,9 +867,9 @@ Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *prefere
       m_OverlayScalePermille(1000),
       m_SlowConnectionChipVisible(false),
 #ifdef Q_OS_LINUX
-      m_Microphone(LiSendMicrophoneFrame),
+      m_Microphone(LiSendMicrophoneFrame, LiTakeMicrophoneResetRequest),
 #ifdef HAVE_FFMPEG
-      m_Camera(LiSendCameraChunk),
+      m_Camera(LiSendCameraChunk, LiTakeCameraKeyframeRequest),
 #endif
 #endif
       m_OpusDecoder(nullptr),

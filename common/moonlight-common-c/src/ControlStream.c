@@ -1,6 +1,7 @@
 #include "MicrophoneProtocol.h"
 #include "CameraProtocol.h"
 #include "ResizeProtocol.h"
+#include "CaptureDemandProtocol.h"
 #include "Limelight-internal.h"
 #include "MicrophoneTransport.h"
 
@@ -102,6 +103,10 @@ static SOCKET ctlSock = INVALID_SOCKET;
 static ENetHost* client;
 static ENetPeer* peer;
 static PLT_MUTEX enetMutex;
+
+// Host pause/resume of reverse capture, shared by the receive and capture threads.
+static PLT_MUTEX captureDemandMutex;
+static CAPTURE_DEMAND_STATE captureDemand;
 static bool usePeriodicPing;
 
 static PLT_THREAD lossStatsThread;
@@ -316,6 +321,8 @@ int initializeControlStream(void) {
     LbqInitializeLinkedBlockingQueue(&frameFecStatusQueue, 8); // Limits number of frame status reports per periodic ping interval
     LbqInitializeLinkedBlockingQueue(&asyncCallbackQueue, 30);
     PltCreateMutex(&enetMutex);
+    PltCreateMutex(&captureDemandMutex);
+    captureDemandReset(&captureDemand);
 
     encryptedControlStream = APP_VERSION_AT_LEAST(7, 1, 431);
 
@@ -392,6 +399,7 @@ void destroyControlStream(void) {
     freeBasicLbqList(LbqDestroyLinkedBlockingQueue(&asyncCallbackQueue));
 
     PltDeleteMutex(&enetMutex);
+    PltDeleteMutex(&captureDemandMutex);
 }
 
 static void queueFrameInvalidationTuple(uint32_t startFrame, uint32_t endFrame) {
@@ -1321,8 +1329,22 @@ static void controlReceiveThreadFunc(void* context) {
                 hdrEnabled = (enableByte != 0);
             }
 
+            if (ctlHdr->type == CAPTURE_DEMAND_TYPE) {
+                uint8_t kind;
+                bool wanted;
+
+                // Accepted only through the negotiated encrypted transport, like resize.
+                if (LiSupportsCaptureDemand() && parseCaptureDemand((const unsigned char*)(ctlHdr + 1),
+                        packetLength - (int)sizeof(*ctlHdr), &kind, &wanted)) {
+                    PltLockMutex(&captureDemandMutex);
+                    captureDemandApply(&captureDemand, kind, wanted);
+                    PltUnlockMutex(&captureDemandMutex);
+                    Limelog("Host %s %s\n", wanted ? "resumed" : "paused",
+                            kind == CAPTURE_DEMAND_CAMERA ? "camera" : "microphone");
+                }
+            }
             // Process client callbacks in a separate thread
-            if (needsAsyncCallback(ctlHdr->type)) {
+            else if (needsAsyncCallback(ctlHdr->type)) {
                 queueAsyncCallback(ctlHdr, packetLength);
             }
             else if (ctlHdr->type == packetTypes[IDX_TERMINATION]) {
@@ -1745,9 +1767,22 @@ uint32_t LiGetMicrophoneProtocolVersion(void) {
 
 int LiSendMicrophoneFrame(const unsigned char* opus, int length, uint32_t sequence, uint64_t timestamp) {
     unsigned char packet[1040];
+    int decision;
+    unsigned char flags;
     if (!LiSupportsMicrophone()) return LI_ERR_UNSUPPORTED;
     int packetLength = buildMicrophoneFrameVersion(packet, opus, length, sequence, timestamp, MicrophoneProtocolVersion);
     if (packetLength < 0 || stopping || peer == NULL) return -1;
+    PltLockMutex(&captureDemandMutex);
+    decision = captureDemandMicrophone(&captureDemand, opus == NULL || length == 0);
+    flags = captureDemandMicrophoneFlags(&captureDemand);
+    PltUnlockMutex(&captureDemandMutex);
+    // Audio frames carry the codec epoch; it is nonzero only after a negotiated resume.
+    if (decision == CAPTURE_DEMAND_SEND && length) packet[1] = flags;
+    if (decision == CAPTURE_DEMAND_DROP) return 0;
+    if (decision == CAPTURE_DEMAND_SEND_STOP) {
+        packetLength = buildMicrophoneFrameVersion(packet, NULL, 0, sequence, timestamp, MicrophoneProtocolVersion);
+        if (packetLength < 0) return -1;
+    }
     return sendMessageAndForget(0x5505, (short)packetLength, packet,
                                 0x06, ENET_PACKET_FLAG_UNSEQUENCED, false) ? 0 : -1;
 }
@@ -1758,11 +1793,39 @@ bool LiSupportsCamera(void) {
 }
 
 int LiSendCameraChunk(const unsigned char* packet, int length) {
+    int decision;
     if (!LiSupportsCamera()) return LI_ERR_UNSUPPORTED;
     if (!validCameraChunk(packet, length) || stopping || peer == NULL) return -1;
+    PltLockMutex(&captureDemandMutex);
+    decision = captureDemandCamera(&captureDemand, packet);
+    PltUnlockMutex(&captureDemandMutex);
+    if (decision == CAPTURE_DEMAND_DROP) return 0;
     // CTRL_CHANNEL_COUNT is 0x30; 0x06 is already allocated for reverse media.
     return sendMessageAndForget(0x5506, (short)length, packet, 0x06,
         ENET_PACKET_FLAG_UNSEQUENCED | ENET_PACKET_FLAG_UNRELIABLE_FRAGMENT, false) ? 0 : -1;
+}
+
+bool LiSupportsCaptureDemand(void) {
+    return IS_SUNSHINE() && CaptureDemandProtocolVersion == 1 && encryptedControlStream &&
+           (EncryptionFeaturesEnabled & SS_ENC_CONTROL_V2) != 0;
+}
+
+bool LiTakeMicrophoneResetRequest(void) {
+    bool request;
+    if (!LiSupportsCaptureDemand() || stopping) return false;
+    PltLockMutex(&captureDemandMutex);
+    request = captureDemandTakeMicrophoneReset(&captureDemand);
+    PltUnlockMutex(&captureDemandMutex);
+    return request;
+}
+
+bool LiTakeCameraKeyframeRequest(void) {
+    bool request;
+    if (!LiSupportsCaptureDemand() || stopping) return false;
+    PltLockMutex(&captureDemandMutex);
+    request = captureDemandTakeKeyRequest(&captureDemand);
+    PltUnlockMutex(&captureDemandMutex);
+    return request;
 }
 
 int sendInputPacketOnControlStream(unsigned char* data, int length, uint8_t channelId, uint32_t flags, bool moreData) {

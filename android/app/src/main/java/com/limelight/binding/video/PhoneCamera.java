@@ -25,6 +25,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 
 /** Session-owned Camera2 surface encoder; no preview window and no frame backlog. */
@@ -34,12 +35,18 @@ public final class PhoneCamera {
     private final Sink sink;
     private final IntSupplier displayDegrees;
     private final BiConsumer<CameraState.Unavailable, Exception> failure;
+    private final BooleanSupplier keyframeRequested;
     private volatile boolean running;
     private Thread worker;
     public PhoneCamera(Context context, Sink sink, IntSupplier displayDegrees,
                        BiConsumer<CameraState.Unavailable, Exception> failure) {
+        this(context, sink, displayDegrees, failure, () -> false);
+    }
+    /** keyframeRequested is polled every encoder wake; true once when the host resumes a paused camera. */
+    public PhoneCamera(Context context, Sink sink, IntSupplier displayDegrees,
+                       BiConsumer<CameraState.Unavailable, Exception> failure, BooleanSupplier keyframeRequested) {
         this.context = context.getApplicationContext(); this.sink = sink;
-        this.displayDegrees = displayDegrees; this.failure = failure;
+        this.displayDegrees = displayDegrees; this.failure = failure; this.keyframeRequested = keyframeRequested;
     }
     public synchronized void start(boolean front) {
         if (worker != null) return;
@@ -172,6 +179,8 @@ public final class PhoneCamera {
             long clockOffset = Long.MIN_VALUE;
             while (running) {
                 if (asyncError.get() != null) throw asyncError.get();
+                // A host app opened the paused camera: the next frame must be an IDR.
+                if (keyframeRequested.getAsBoolean()) { waitingIdr = true; requestIdr(codec); }
                 int index = codec.dequeueOutputBuffer(info, 10000);
                 if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     MediaFormat output = codec.getOutputFormat(); config = new byte[0];
