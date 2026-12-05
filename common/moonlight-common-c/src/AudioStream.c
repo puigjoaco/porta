@@ -15,7 +15,7 @@ static uint32_t avRiKeyId;
 static unsigned short lastSeq;
 
 static bool pingThreadStarted;
-static bool receivedDataFromPeer;
+static volatile bool receivedDataFromPeer;
 static uint64_t firstReceiveTime;
 
 #ifdef LC_DEBUG
@@ -60,7 +60,10 @@ static void AudioPingThreadProc(void* context) {
             sendto(rtpSocket, legacyPingData, sizeof(legacyPingData), 0, (struct sockaddr*)&saddr, AddrLen);
         }
 
-        PltSleepMsInterruptible(&udpPingThread, 500);
+        // Keep 500 ms fast pings until the first valid audio packet arrives, then relax to a 10 s NAT keepalive.
+        // PltSleepMsInterruptible checks thread cancellation every 50 ms so teardown stays prompt.
+        PltSleepMsInterruptible(&udpPingThread,
+                                receivedDataFromPeer ? UDP_PING_INTERVAL_ESTABLISHED_MS : UDP_PING_INTERVAL_STARTUP_MS);
     }
 }
 

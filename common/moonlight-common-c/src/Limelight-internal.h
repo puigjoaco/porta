@@ -95,6 +95,14 @@ extern uint32_t EncryptionFeaturesEnabled;
 
 #define UDP_RECV_POLL_TIMEOUT_MS 100
 
+#define LOSS_REPORT_INTERVAL_MS 50
+#define PERIODIC_PING_INTERVAL_MS 100
+#define SUNSHINE_PERIODIC_PING_INTERVAL_MS 500
+#define SUNSHINE_PING_ACTIVITY_SUPPRESS_MS 400
+
+#define UDP_PING_INTERVAL_STARTUP_MS 500
+#define UDP_PING_INTERVAL_ESTABLISHED_MS 10000
+
 // At this value or above, we will request high quality audio unless CAPABILITY_SLOW_OPUS_DECODER
 // is set on the audio renderer.
 #define HIGH_AUDIO_BITRATE_THRESHOLD 15000
@@ -130,6 +138,12 @@ void connectionSendFrameFecStatus(PSS_FRAME_FEC_STATUS fecStatus);
 int sendInputPacketOnControlStream(unsigned char* data, int length, uint8_t channelId, uint32_t flags, bool moreData);
 void flushInputOnControlStream(void);
 bool isControlDataInTransit(void);
+bool shouldSendControlPeriodicPing(uint64_t nowMs,
+                                   bool hasSentPeriodicPing,
+                                   uint64_t lastPeriodicPingMs,
+                                   bool hasSentControlPacket,
+                                   uint64_t lastControlPacketMs,
+                                   bool isSunshine);
 
 int performRtspHandshake(PSERVER_INFORMATION serverInfo);
 
