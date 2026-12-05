@@ -13,6 +13,7 @@ public final class SurfaceSessionRenderer extends VideoDecoderRenderer {
     private volatile MediaCodecDecoderRenderer decoder;
     private final Supplier<MediaCodecDecoderRenderer> factory;
     private final Consumer<MediaCodecDecoderRenderer> onDecoder;
+    private final Runnable requestIdr;
     private SurfaceHolder surface;
     private int format, width, height, rate;
     private boolean configured, initialized, started, ended, needsIdr;
@@ -22,9 +23,17 @@ public final class SurfaceSessionRenderer extends VideoDecoderRenderer {
     public SurfaceSessionRenderer(MediaCodecDecoderRenderer initial,
                                   Supplier<MediaCodecDecoderRenderer> factory,
                                   Consumer<MediaCodecDecoderRenderer> onDecoder) {
+        this(initial, factory, onDecoder, MoonBridge::requestIdrFrame);
+    }
+
+    SurfaceSessionRenderer(MediaCodecDecoderRenderer initial,
+                           Supplier<MediaCodecDecoderRenderer> factory,
+                           Consumer<MediaCodecDecoderRenderer> onDecoder,
+                           Runnable requestIdr) {
         decoder = initial;
         this.factory = factory;
         this.onDecoder = onDecoder;
+        this.requestIdr = requestIdr;
     }
 
     public synchronized boolean attach(SurfaceHolder surface) {
@@ -35,7 +44,12 @@ public final class SurfaceSessionRenderer extends VideoDecoderRenderer {
         if (configured && !initialized) {
             if (initialize() != 0) return false;
             needsIdr = true;
-            if (started) decoder.start();
+            if (started) {
+                decoder.start();
+                // A static-idle host sends no new frame while its screen is unchanged
+                // (only replays the client drops), so ask now instead of waiting for one.
+                requestIdr.run();
+            }
         }
         return true;
     }
@@ -112,7 +126,8 @@ public final class SurfaceSessionRenderer extends VideoDecoderRenderer {
         if (!initialized) return MoonBridge.DR_NEED_IDR;
         if (needsIdr) {
             needsIdr = false;
-            return MoonBridge.DR_NEED_IDR;
+            // The requested IDR may already be the first frame; decode it.
+            if (frameType != MoonBridge.FRAME_TYPE_IDR) return MoonBridge.DR_NEED_IDR;
         }
         return decoder.submitDecodeUnit(data, length, type, number, frameType, latency, received, enqueued);
     }

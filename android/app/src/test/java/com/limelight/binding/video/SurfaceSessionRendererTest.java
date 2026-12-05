@@ -12,6 +12,7 @@ public class SurfaceSessionRendererTest {
     private MediaCodecDecoderRenderer first, next;
     private SurfaceSessionRenderer session;
     private SurfaceHolder surface;
+    private int idrRequests;
 
     @Before public void setup() {
         first = mock(MediaCodecDecoderRenderer.class);
@@ -19,11 +20,15 @@ public class SurfaceSessionRendererTest {
         surface = mock(SurfaceHolder.class);
         when(first.getStreamWidth()).thenReturn(1440);
         when(first.getStreamHeight()).thenReturn(3120);
-        session = new SurfaceSessionRenderer(first, () -> next, ignored -> {});
+        session = new SurfaceSessionRenderer(first, () -> next, ignored -> {}, () -> idrRequests++);
     }
 
     private int packet() {
         return session.submitDecodeUnit(new byte[1], 1, 0, 5, 0, (char)0, 0, 0);
+    }
+
+    private int idr() {
+        return session.submitDecodeUnit(new byte[1], 1, 0, 6, MoonBridge.FRAME_TYPE_IDR, (char)0, 0, 0);
     }
 
     private void start() {
@@ -115,5 +120,32 @@ public class SurfaceSessionRendererTest {
         assertTrue(session.attach(surface));
         verify(next).setup(1, 1440, 3120, 60);
         verify(next).start();
+    }
+
+    @Test public void returnOnStaticScreenAsksHostForIdrAndDecodesIt() {
+        // A static-idle host sends nothing new while the screen is unchanged, so the
+        // restored decoder must ask for the IDR instead of waiting for a frame to reject.
+        start();
+        assertEquals(0, idrRequests);
+        session.detach();
+        assertEquals(0, idrRequests);
+        assertTrue(session.attach(surface));
+        assertEquals(1, idrRequests);
+        assertEquals(MoonBridge.DR_OK, idr());
+        verify(next).submitDecodeUnit(any(), eq(1), eq(0), eq(6), eq(MoonBridge.FRAME_TYPE_IDR), eq((char)0), eq(0L), eq(0L));
+        assertTrue(session.attach(surface));
+        assertEquals(1, idrRequests);
+    }
+
+    @Test public void returnBeforeNativeStartDoesNotAskForIdr() {
+        assertTrue(session.attach(surface));
+        assertEquals(0, session.setup(1, 1920, 1080, 60));
+        session.detach();
+        assertTrue(session.attach(surface));
+        assertEquals(0, idrRequests);
+        session.stop();
+        session.cleanup();
+        assertFalse(session.attach(surface));
+        assertEquals(0, idrRequests);
     }
 }

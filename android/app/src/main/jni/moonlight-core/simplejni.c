@@ -357,6 +357,11 @@ Java_com_limelight_nvstream_jni_MoonBridge_sendResizeRequest(JNIEnv *env, jclass
     return LiSendResizeRequest((uint32_t)sequence, (uint16_t)width, (uint16_t)height);
 }
 
+JNIEXPORT void JNICALL
+Java_com_limelight_nvstream_jni_MoonBridge_requestIdrFrame(JNIEnv *env, jclass clazz) {
+    LiRequestIdrFrame();
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_limelight_nvstream_jni_MoonBridge_takeCameraKeyframeRequest(JNIEnv *env, jclass clazz) {
     return LiTakeCameraKeyframeRequest();
