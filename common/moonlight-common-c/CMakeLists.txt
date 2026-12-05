@@ -161,3 +161,28 @@ if(BUILD_INPUT_TESTS)
   target_link_libraries(test_touch_mouse_protocol PRIVATE moonlight-common-c enet)
   add_test(NAME touch_mouse_protocol COMMAND test_touch_mouse_protocol)
 endif()
+
+option(BUILD_VIDEO_FEC_TESTS "Build standalone video FEC short-shard tests" OFF)
+if(BUILD_VIDEO_FEC_TESTS)
+  enable_testing()
+  foreach(variant release debug)
+    add_executable(test_video_fec_short_shards_${variant}
+      tests/video_fec_short_shards.c
+      nanors/rs.c
+      nanors/deps/obl/oblas_common.c
+      nanors/deps/obl/oblas_lite.c
+    )
+    target_include_directories(test_video_fec_short_shards_${variant} PRIVATE
+      src
+      nanors
+      nanors/deps
+      nanors/deps/obl
+      enet/include
+    )
+    if(variant STREQUAL "debug")
+      # Debug clients run FEC validation mode and assert on host data.
+      target_compile_definitions(test_video_fec_short_shards_${variant} PRIVATE LC_DEBUG)
+    endif()
+    add_test(NAME video_fec_short_shards_${variant} COMMAND test_video_fec_short_shards_${variant})
+  endforeach()
+endif()

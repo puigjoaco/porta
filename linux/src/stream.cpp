@@ -40,6 +40,7 @@ extern "C" {
 #include "system_tray.h"
 #include "thread_safe.h"
 #include "utility.h"
+#include "video_nalu.h"
 #ifdef SUNSHINE_BUILD_KWIN
   #include "platform/linux/kwin_exclusive.h"
 #endif
@@ -835,11 +836,22 @@ namespace stream {
 
       size_t blocksize;  ///< Bytes reserved for the payload portion of each shard.
       size_t prefixsize;  ///< Bytes reserved before each shard payload for protocol headers.
+      size_t last_data_shard_size;  ///< Exact unpadded wire size of the final (FLAG_EOF) data shard.
       util::buffer_t<char> shards;  ///< Contiguous backing storage for all encoded FEC shards.
       util::buffer_t<char> headers;  ///< Backing storage for the RTP/FEC headers attached to shards.
       util::buffer_t<uint8_t *> shards_p;  ///< Pointer table passed to the Reed-Solomon encoder.
 
       std::vector<platf::buffer_descriptor_t> payload_buffers;  ///< Platform send descriptors for FEC payload buffers.
+
+      /**
+       * @brief Return the exact on-the-wire payload byte length for a shard.
+       *
+       * Full data shards and parity shards are transmitted at `blocksize`; the final
+       * `FLAG_EOF` data shard is transmitted unpadded at `last_data_shard_size`.
+       */
+      size_t wire_size(size_t el) const {
+        return (el + 1 == data_shards) ? last_data_shard_size : blocksize;
+      }
 
       /**
        * @brief Return the FEC shard data pointer for a packet-group element.
@@ -878,6 +890,7 @@ namespace stream {
 
       auto aligned_data_shards = payload_size / blocksize;
       auto data_shards = aligned_data_shards + (pad ? 1 : 0);
+      auto last_data_shard_size = pad ? (payload_size % blocksize) : blocksize;
       auto parity_shards = (data_shards * fecpercentage + 99) / 100;
 
       // increase the FEC percentage for this frame if the parity shard minimum is not met
@@ -942,6 +955,7 @@ namespace stream {
         fecpercentage,
         blocksize,
         prefixsize,
+        last_data_shard_size,
         std::move(shards),
         util::buffer_t<char> {nr_shards * prefixsize},
         std::move(shards_p),
@@ -1711,6 +1725,9 @@ namespace stream {
         }
       }
 
+      // CBR filler NAL units at the end of the frame carry nothing for the decoder.
+      payload = trim_trailing_filler_nalus(session->config.monitor.videoFormat, payload);
+
       video_short_frame_header_t frame_header = {};
       frame_header.headerType = 0x01;  // Short header type
       frame_header.frameType = packet->is_idr()                     ? 2 :
@@ -1839,7 +1856,15 @@ namespace stream {
 
           frame_fec_latency_logger.first_point_now();
           // If video encryption is enabled, we allocate space for the encryption header before each shard
-          auto shards = fec::encode(current_payload, blocksize, fecPercentage, session->config.minRequiredFecPackets, session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
+          // A block that fits in one shard is coded over its real length. Parity bytes past it
+          // would be zero, and receivers zero-pad short shards before Reed-Solomon recovery, so
+          // the same losses stay recoverable. Only clients that announce it get short parity:
+          // older debug clients assert that every non-EOF packet is full size.
+          auto shard_blocksize = blocksize;
+          if (session->config.fec_short_parity && current_payload.size() < blocksize) {
+            shard_blocksize = current_payload.size();
+          }
+          auto shards = fec::encode(current_payload, shard_blocksize, fecPercentage, session->config.minRequiredFecPackets, session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
           frame_fec_latency_logger.second_point_now_and_log();
 
           auto peer_address = session->video.peer.address();
@@ -1857,6 +1882,7 @@ namespace stream {
           };
 
           size_t next_shard_to_send = 0;
+          size_t batch_first_shard = 0;
 
           // RTP video timestamps use a 90 KHz clock and the frame_timestamp from when the frame was captured
           // When a timestamp isn't available (duplicate frames), the timestamp from rate control is used instead.
@@ -1869,7 +1895,8 @@ namespace stream {
           uint32_t timestamp = std::chrono::round<rtp_tick>(*packet->frame_timestamp - video_epoch).count();
 
           // set FEC info now that we know for sure what our percentage will be for this frame
-          for (auto x = 0; x < shards.size(); ++x) {
+          const bool has_short_eof = shards.last_data_shard_size < shards.blocksize;
+          for (size_t x = 0; x < shards.size(); ++x) {
             auto *inspect = (video_packet_raw_t *) shards.data(x);
 
             inspect->packet.fecInfo =
@@ -1884,7 +1911,9 @@ namespace stream {
             inspect->packet.multiFecBlocks = (blockIndex << 4) | ((fec_blocks_needed - 1) << 6);
             inspect->packet.frameIndex = (uint32_t) packet->frame_index();
 
-            // Encrypt this shard if video encryption is enabled
+            // Encrypt this shard if video encryption is enabled. Encrypt the exact transmitted
+            // wire length so the AES-GCM tag matches unpadded FLAG_EOF packets on receive.
+            const auto shard_wire_size = shards.wire_size(x);
             if (session->video.cipher) {
               // We use the deterministic IV construction algorithm specified in NIST SP 800-38D
               // Section 8.2.1. The sequence number is our "invocation" field and the 'V' in the
@@ -1902,14 +1931,20 @@ namespace stream {
               auto *prefix = (video_packet_enc_prefix_t *) shards.prefix(x);
               prefix->frameNumber = (std::uint32_t) packet->frame_index();
               std::copy(std::begin(iv), std::end(iv), prefix->iv);
-              session->video.cipher->encrypt(std::string_view {(char *) inspect, (size_t) blocksize}, prefix->tag, (uint8_t *) inspect, &iv);
+              session->video.cipher->encrypt(std::string_view {(char *) inspect, shard_wire_size}, prefix->tag, (uint8_t *) inspect, &iv);
             }
 
-            if (x - next_shard_to_send + 1 >= send_batch_size || x + 1 == shards.size()) {
+            // GSO can only shorten the last segment of a send, so a short FLAG_EOF shard also
+            // ends a send. The rest of that batch follows at once: pacing still runs once per
+            // batch, at the same points as with padded shards.
+            const bool batch_end = x - batch_first_shard + 1 >= send_batch_size || x + 1 == shards.size();
+            const bool is_short_eof_shard = has_short_eof && (x + 1 == shards.data_shards);
+            if (batch_end || is_short_eof_shard) {
               // Do pacing within the frame.
               // Also trigger pacing before the first send_batch() of the frame
               // to account for the last send_batch() of the previous frame.
-              if (ratecontrol_group_packets_sent >= ratecontrol_packets_in_1ms || ratecontrol_frame_packets_sent == 0) {
+              if (next_shard_to_send == batch_first_shard &&
+                  (ratecontrol_group_packets_sent >= ratecontrol_packets_in_1ms || ratecontrol_frame_packets_sent == 0)) {
                 auto due = ratecontrol_frame_start +
                            std::chrono::duration_cast<std::chrono::nanoseconds>(1ms) *
                              ratecontrol_frame_packets_sent / ratecontrol_packets_in_1ms;
@@ -1925,18 +1960,20 @@ namespace stream {
               size_t current_batch_size = x - next_shard_to_send + 1;
               batch_info.block_offset = next_shard_to_send;
               batch_info.block_count = current_batch_size;
+              batch_info.last_payload_size = is_short_eof_shard ? shards.last_data_shard_size : 0;
 
               frame_send_batch_latency_logger.first_point_now();
               // Use a batched send if it's supported on this platform
               if (!platf::send_batch(batch_info)) {
                 // Batched send is not available, so send each packet individually
                 BOOST_LOG(verbose) << "Falling back to unbatched send"sv;
-                for (auto y = 0; y < current_batch_size; y++) {
+                for (size_t y = 0; y < current_batch_size; y++) {
+                  const auto shard_index = next_shard_to_send + y;
                   auto send_info = platf::send_info_t {
-                    shards.prefix(next_shard_to_send + y),
+                    shards.prefix(shard_index),
                     shards.prefixsize,
-                    shards.data(next_shard_to_send + y),
-                    shards.blocksize,
+                    shards.data(shard_index),
+                    shards.wire_size(shard_index),
                     (uintptr_t) sock.native_handle(),
                     peer_address,
                     session->video.peer.port(),
@@ -1951,6 +1988,9 @@ namespace stream {
               ratecontrol_group_packets_sent += current_batch_size;
               ratecontrol_frame_packets_sent += current_batch_size;
               next_shard_to_send = x + 1;
+              if (batch_end) {
+                batch_first_shard = x + 1;
+              }
             }
           }
 
@@ -1984,6 +2024,49 @@ namespace stream {
 
 #ifdef SUNSHINE_TESTS
   namespace testing {
+    struct fec_test_result_t {
+      size_t data_shards;
+      size_t nr_shards;
+      size_t percentage;
+      size_t blocksize;
+      size_t prefixsize;
+      size_t last_data_shard_size;
+      std::vector<std::vector<uint8_t>> wire_shards;
+      std::vector<std::vector<uint8_t>> full_shards;
+    };
+
+    /**
+     * @brief Run production `fec::encode()` and return both wire-length and full-length shard views.
+     */
+    fec_test_result_t encode_fec_block_for_test(
+      const std::string_view &payload,
+      size_t blocksize,
+      size_t fecpercentage,
+      size_t minparityshards,
+      size_t prefixsize
+    ) {
+      reed_solomon_init();
+      auto shards = fec::encode(payload, blocksize, fecpercentage, minparityshards, prefixsize);
+      fec_test_result_t out {
+        shards.data_shards,
+        shards.nr_shards,
+        shards.percentage,
+        shards.blocksize,
+        shards.prefixsize,
+        shards.last_data_shard_size,
+        {},
+        {},
+      };
+      out.wire_shards.reserve(shards.size());
+      out.full_shards.reserve(shards.size());
+      for (size_t i = 0; i < shards.size(); ++i) {
+        const auto *ptr = reinterpret_cast<const uint8_t *>(shards.data(i));
+        out.wire_shards.emplace_back(ptr, ptr + shards.wire_size(i));
+        out.full_shards.emplace_back(ptr, ptr + shards.blocksize);
+      }
+      return out;
+    }
+
     /**
      * @brief Create video-only loopback state without input, discovery or live-service ports.
      * @param peer Private loopback receiver bound to an ephemeral port.
