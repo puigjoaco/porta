@@ -38,6 +38,7 @@ namespace confighttp {
 
   void print_req(const req_https_t &request);
   void send_response(const resp_https_t &response, const nlohmann::json &output_tree);
+  void send_response(const resp_https_t &response, const req_https_t &request, const nlohmann::json &output_tree, bool enable_etag = false);
   void send_unauthorized(const resp_https_t &response, const req_https_t &request);
   void send_redirect(const resp_https_t &response, const req_https_t &request, const char *path);
   bool authenticate(const resp_https_t &response, const req_https_t &request);

@@ -188,6 +188,8 @@ public:
     QVector<NvDisplayMode>
     getDisplayModeList(QString serverInfo);
 
+    static void clearEtagCache();
+
     void setCancellation(std::shared_ptr<std::atomic_bool> token) { m_Cancelled = std::move(token); }
 
     QUrl m_BaseUrlHttp;
@@ -204,7 +206,8 @@ private:
                    QString command,
                    QString arguments,
                    int timeoutMs,
-                   NvLogLevel logLevel);
+                   NvLogLevel logLevel,
+                   const QByteArray& ifNoneMatch = QByteArray());
 
     std::shared_ptr<std::atomic_bool> m_Cancelled;
     NvAddress m_Address;

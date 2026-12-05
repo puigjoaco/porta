@@ -96,6 +96,47 @@ protected:
     }
 };
 
+// Keeps connections open (Content-Length, no close) and counts them.
+class KeepAliveTlsPeer : public QTcpServer
+{
+public:
+    QSslCertificate certificate;
+    QSslKey key;
+    QByteArray body;
+    int connections = 0;
+protected:
+    void incomingConnection(qintptr descriptor) override
+    {
+        auto* socket = new QSslSocket(this);
+        if (!socket->setSocketDescriptor(descriptor)) { delete socket; return; }
+        ++connections;
+        socket->setLocalCertificate(certificate);
+        socket->setPrivateKey(key);
+        socket->setPeerVerifyMode(QSslSocket::VerifyNone);
+        QObject::connect(socket, &QSslSocket::readyRead, socket, [this, socket] {
+            socket->readAll();
+            socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+        });
+        QObject::connect(socket, &QSslSocket::disconnected, socket, &QObject::deleteLater);
+        socket->startServerEncryption();
+    }
+};
+
+static bool makeCertificate(const QString& directory, const QString& name, QSslCertificate& certificate, QSslKey& key)
+{
+    const auto certPath = directory + "/" + name + "-cert.pem";
+    const auto keyPath = directory + "/" + name + "-key.pem";
+    QProcess openssl;
+    openssl.start("openssl", {"req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                  "-subj", "/CN=" + name, "-keyout", keyPath, "-out", certPath});
+    if (!openssl.waitForFinished(10000) || openssl.exitCode() != 0) return false;
+    QFile certFile(certPath), keyFile(keyPath);
+    if (!certFile.open(QIODevice::ReadOnly) || !keyFile.open(QIODevice::ReadOnly)) return false;
+    certificate = QSslCertificate(certFile.readAll());
+    key = QSslKey(keyFile.readAll(), QSsl::Rsa);
+    return !certificate.isNull() && !key.isNull();
+}
+
 class EndpointsTest : public QObject
 {
     Q_OBJECT
@@ -383,6 +424,148 @@ private slots:
         QVERIFY(host.pollAddresses(&network, changed));
         QCOMPARE(network.contacted, QStringList{lan});
         QCOMPARE(host.activeAddress.address(), lan);
+    }
+    void pairedHostPollsHttpsDirectlyAndUsesEtag304()
+    {
+        NvHTTP::clearEtagCache();
+        const auto certPath = directory.filePath("direct-https-cert.pem");
+        const auto keyPath = directory.filePath("direct-https-key.pem");
+        QProcess openssl;
+        openssl.start("openssl", {"req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                      "-subj", "/CN=PortaDirectHttpsTest", "-keyout", keyPath, "-out", certPath});
+        QVERIFY(openssl.waitForFinished(10000));
+        QCOMPARE(openssl.exitCode(), 0);
+        QFile certFile(certPath), keyFile(keyPath);
+        QVERIFY(certFile.open(QIODevice::ReadOnly) && keyFile.open(QIODevice::ReadOnly));
+
+        TlsPeer tls;
+        tls.certificate = QSslCertificate(certFile.readAll());
+        tls.key = QSslKey(keyFile.readAll(), QSsl::Rsa);
+        QVERIFY(!tls.certificate.isNull() && !tls.key.isNull());
+        QVERIFY(tls.listen(QHostAddress::LocalHost));
+
+        QTcpServer plain;
+        QVERIFY(plain.listen(QHostAddress::LocalHost));
+        int plainRequests = 0;
+        auto body = info("torre", "192.168.4.27");
+        body.replace("</root>", "<HttpsPort>" + QByteArray::number(tls.serverPort()) + "</HttpsPort><PairStatus>1</PairStatus></root>");
+        serveHttp(plain, body, &plainRequests);
+        tls.body = body;
+
+        QNetworkAccessManager network;
+        const NvAddress endpoint("127.0.0.1", plain.serverPort());
+        NvHTTP initial(endpoint, 0, {}, true, &network);
+        NvComputer host(initial, body);
+        host.serverCert = tls.certificate;
+        host.activeAddress = endpoint;
+        host.activeHttpsPort = tls.serverPort();
+
+        // An unknown/offline host starts with plain HTTP (identity + HTTPS port).
+        host.state = NvComputer::CS_UNKNOWN;
+        bool changed = false;
+        QVERIFY(host.pollAddress(endpoint, &network, changed));
+        QCOMPARE(plainRequests, 1);
+        QCOMPARE(host.pairState, NvComputer::PS_PAIRED);
+
+        // Once online, a paired host is polled over pinned HTTPS only.
+        host.state = NvComputer::CS_ONLINE;
+        changed = false;
+        QVERIFY(host.pollAddress(endpoint, &network, changed));
+        QVERIFY(host.pollAddress(endpoint, &network, changed));
+        QCOMPARE(plainRequests, 1);
+        QCOMPARE(host.pairState, NvComputer::PS_PAIRED);
+
+        // Verify ETag / 304 caching over plain HTTP loopback server
+        QTcpServer etagServer;
+        QVERIFY(etagServer.listen(QHostAddress::LocalHost));
+        int status200Count = 0;
+        int status304Count = 0;
+        const QByteArray etagBody = info("etag-host", "192.168.4.28");
+        QObject::connect(&etagServer, &QTcpServer::newConnection, &etagServer, [&] {
+            while (etagServer.hasPendingConnections()) {
+                auto* socket = etagServer.nextPendingConnection();
+                QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket, etagBody, &status200Count, &status304Count] {
+                    const QByteArray req = socket->readAll();
+                    if (req.contains("If-None-Match: \"porta-etag-1\"")) {
+                        ++status304Count;
+                        socket->write("HTTP/1.1 304 Not Modified\r\nETag: \"porta-etag-1\"\r\nContent-Length: 0\r\n\r\n");
+                    } else {
+                        ++status200Count;
+                        socket->write("HTTP/1.1 200 OK\r\nETag: \"porta-etag-1\"\r\nContent-Length: " +
+                                      QByteArray::number(etagBody.size()) + "\r\n\r\n" + etagBody);
+                    }
+                    socket->flush();
+                });
+                QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            }
+        });
+
+        NvHTTP etagHttp(NvAddress("127.0.0.1", etagServer.serverPort()), 0, {}, true, &network);
+        const QString first = etagHttp.getServerInfo(NvHTTP::NVLL_NONE, true);
+        const QString second = etagHttp.getServerInfo(NvHTTP::NVLL_NONE, true);
+        QCOMPARE(first, QString::fromUtf8(etagBody));
+        QCOMPARE(second, QString::fromUtf8(etagBody));
+        QCOMPARE(status200Count, 1);
+        QCOMPARE(status304Count, 1);
+        NvHTTP::clearEtagCache();
+    }
+    void keptAliveConnectionIsNeverReusedUnderAnotherPin()
+    {
+        KeepAliveTlsPeer tls;
+        QSslCertificate other;
+        QSslKey otherKey;
+        QVERIFY(makeCertificate(directory.path(), "PinA", tls.certificate, tls.key));
+        QVERIFY(makeCertificate(directory.path(), "PinB", other, otherKey));
+        tls.body = info("torre", "192.168.4.27");
+        QVERIFY(tls.listen(QHostAddress::LocalHost));
+
+        QNetworkAccessManager network;
+        const NvAddress endpoint("127.0.0.1", 1);
+        NvHTTP first(endpoint, tls.serverPort(), tls.certificate, true, &network);
+        QVERIFY(!first.getServerInfo(NvHTTP::NVLL_NONE, true, false).isEmpty());
+        NvHTTP second(endpoint, tls.serverPort(), tls.certificate, true, &network);
+        QVERIFY(!second.getServerInfo(NvHTTP::NVLL_NONE, true, false).isEmpty());
+        QCOMPARE(tls.connections, 1); // Same pin: the connection is reused.
+
+        // A different pin must handshake again and fail the pin check, never
+        // ride the connection that was verified under the first pin.
+        NvHTTP repinned(endpoint, tls.serverPort(), other, true, &network);
+        bool rejected = false;
+        try { repinned.getServerInfo(NvHTTP::NVLL_NONE, true, false); }
+        catch (const GfeHttpResponseException& e) { rejected = e.getStatusCode() == 401; }
+        QVERIFY(rejected);
+        QCOMPARE(tls.connections, 2);
+    }
+    void pinnedHttpsFastFailureWithSameIdentityFailsThePoll()
+    {
+        // The host still answers HTTP with the expected identity and HTTPS
+        // port, but its TLS certificate no longer matches the pin.
+        TlsPeer tls;
+        QSslCertificate pinned;
+        QSslKey pinnedKey;
+        QVERIFY(makeCertificate(directory.path(), "Served", tls.certificate, tls.key));
+        QVERIFY(makeCertificate(directory.path(), "Pinned", pinned, pinnedKey));
+        QVERIFY(tls.listen(QHostAddress::LocalHost));
+        QTcpServer plain;
+        QVERIFY(plain.listen(QHostAddress::LocalHost));
+        int plainRequests = 0;
+        auto body = info("torre", "192.168.4.27");
+        body.replace("</root>", "<HttpsPort>" + QByteArray::number(tls.serverPort()) + "</HttpsPort></root>");
+        serveHttp(plain, body, &plainRequests);
+        tls.body = body;
+
+        QNetworkAccessManager network;
+        const NvAddress endpoint("127.0.0.1", plain.serverPort());
+        NvHTTP initial(endpoint, 0, {}, true, &network);
+        NvComputer host(initial, body);
+        host.serverCert = pinned;
+        host.activeAddress = endpoint;
+        host.activeHttpsPort = tls.serverPort();
+        host.state = NvComputer::CS_ONLINE;
+
+        bool changed = false;
+        QVERIFY(!host.pollAddress(endpoint, &network, changed)); // Fails cleanly, no terminate().
+        QCOMPARE(plainRequests, 1);
     }
 };
 QTEST_GUILESS_MAIN(EndpointsTest)

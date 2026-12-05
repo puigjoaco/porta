@@ -20,12 +20,18 @@ import java.security.Principal;
 import java.security.PrivateKey;
 import java.security.SecureRandom;
 import java.security.cert.Certificate;
+import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.ListIterator;
+import java.util.Map;
+import java.util.Set;
 import java.util.Stack;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 import javax.net.ssl.HostnameVerifier;
@@ -75,6 +81,131 @@ public class NvHTTP {
     public static final int LONG_CONNECTION_TIMEOUT = 5000;
     public static final int READ_TIMEOUT = 7000;
 
+    // Shared bounded HTTP/1.1 keep-alive pool across NvHTTP instances so periodic
+    // serverinfo/applist polls reuse live TCP/mTLS sockets instead of handshaking
+    // on every request. OkHttp reuses a TLS connection only for the same
+    // SSLSocketFactory and HostnameVerifier, i.e. the same pinned host cert and
+    // client identity. Idle connections expire before the host's 15 s idle
+    // timeout; old hosts close every response, so nothing is pooled for them.
+    private static final ConnectionPool SHARED_CONNECTION_POOL = new ConnectionPool(8, 10, TimeUnit.SECONDS);
+    // Never keeps a connection: the previous behaviour, kept for GFE hosts (which
+    // break on persistent connections), for hosts not yet identified, and for
+    // calls without a read timeout (launch, resume, cancel, PIN wait).
+    private static final ConnectionPool NO_REUSE_POOL = new ConnectionPool(0, 1, TimeUnit.MILLISECONDS);
+    // scheme://host:port endpoints whose last /serverinfo came from a non-GFE host.
+    private static final Set<String> POOLABLE_ENDPOINTS = ConcurrentHashMap.newKeySet();
+
+    private static final int MAX_CACHED_TLS_CONTEXTS = 16;
+    private static final int MAX_CACHED_RESPONSES = 64;
+
+    private static final class TlsCacheKey {
+        private final byte[] clientCertDer;
+        private final byte[] serverCertDer;
+        private final int hash;
+
+        TlsCacheKey(byte[] clientCertDer, byte[] serverCertDer) {
+            this.clientCertDer = clientCertDer;
+            this.serverCertDer = serverCertDer;
+            this.hash = 31 * Arrays.hashCode(clientCertDer) + Arrays.hashCode(serverCertDer);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof TlsCacheKey)) return false;
+            TlsCacheKey other = (TlsCacheKey) o;
+            return Arrays.equals(clientCertDer, other.clientCertDer)
+                    && Arrays.equals(serverCertDer, other.serverCertDer);
+        }
+
+        @Override
+        public int hashCode() {
+            return hash;
+        }
+    }
+
+    private static final class CachedTlsConfig {
+        final SSLSocketFactory sslSocketFactory;
+        final X509TrustManager trustManager;
+        final HostnameVerifier hostnameVerifier;
+
+        CachedTlsConfig(SSLSocketFactory sslSocketFactory, X509TrustManager trustManager, HostnameVerifier hostnameVerifier) {
+            this.sslSocketFactory = sslSocketFactory;
+            this.trustManager = trustManager;
+            this.hostnameVerifier = hostnameVerifier;
+        }
+    }
+
+    private static final class CachedResponse {
+        final String etag;
+        final String body;
+
+        CachedResponse(String etag, String body) {
+            this.etag = etag;
+            this.body = body;
+        }
+    }
+
+    private static final Map<TlsCacheKey, CachedTlsConfig> TLS_CONFIG_CACHE =
+            new LinkedHashMap<TlsCacheKey, CachedTlsConfig>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<TlsCacheKey, CachedTlsConfig> eldest) {
+                    return size() > MAX_CACHED_TLS_CONTEXTS;
+                }
+            };
+
+    private static final Map<String, CachedResponse> RESPONSE_CACHE =
+            new LinkedHashMap<String, CachedResponse>(32, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, CachedResponse> eldest) {
+                    return size() > MAX_CACHED_RESPONSES;
+                }
+            };
+
+    static void clearCachesForTesting() {
+        POOLABLE_ENDPOINTS.clear();
+        synchronized (RESPONSE_CACHE) {
+            RESPONSE_CACHE.clear();
+        }
+        synchronized (TLS_CONFIG_CACHE) {
+            TLS_CONFIG_CACHE.clear();
+        }
+    }
+
+    SSLSocketFactory getSslSocketFactoryForTesting() {
+        return httpClientLongConnectTimeout.sslSocketFactory();
+    }
+
+    ConnectionPool getConnectionPoolForTesting() {
+        return httpClientLongConnectTimeout.connectionPool();
+    }
+
+    private static boolean isEtagCacheable(String path, String query) {
+        return query == null && ("serverinfo".equals(path) || "applist".equals(path));
+    }
+
+    private static String etagCacheKey(HttpUrl baseUrl, String path) {
+        return baseUrl.scheme() + "://" + baseUrl.host() + ":" + baseUrl.port() + "/" + path;
+    }
+
+    private static CachedResponse getCachedResponse(String key) {
+        synchronized (RESPONSE_CACHE) {
+            return RESPONSE_CACHE.get(key);
+        }
+    }
+
+    private static void putCachedResponse(String key, String etag, String body) {
+        synchronized (RESPONSE_CACHE) {
+            RESPONSE_CACHE.put(key, new CachedResponse(etag, body));
+        }
+    }
+
+    private static void removeCachedResponse(String key) {
+        synchronized (RESPONSE_CACHE) {
+            RESPONSE_CACHE.remove(key);
+        }
+    }
+
     // Print URL and content to logcat on debug builds
     private static boolean verbose = BuildConfig.DEBUG;
 
@@ -89,7 +220,9 @@ public class NvHTTP {
     private X509TrustManager defaultTrustManager;
     private X509TrustManager trustManager;
     private X509KeyManager keyManager;
+    private SSLSocketFactory sslSocketFactory;
     private X509Certificate serverCert;
+    private final LimelightCryptoProvider cryptoProvider;
 
     private volatile boolean requestsCancelled;
 
@@ -104,6 +237,9 @@ public class NvHTTP {
     synchronized void setServerCert(X509Certificate serverCert) throws IOException {
         if (requestsCancelled) throw new IOException("Pairing cancelled");
         this.serverCert = serverCert;
+        // The pinned TLS configuration is immutable: rebuild it for the new
+        // certificate (re-pairing with a host whose certificate changed).
+        initializeHttpState(cryptoProvider);
     }
 
     private static X509TrustManager getDefaultTrustManager() {
@@ -125,68 +261,177 @@ public class NvHTTP {
         throw new IllegalStateException("No X509 trust manager found");
     }
 
-    private void initializeHttpState(final LimelightCryptoProvider cryptoProvider) {
-        keyManager = new X509KeyManager() {
-            public String chooseClientAlias(String[] keyTypes,
-                    Principal[] issuers, Socket socket) { return "Limelight-RSA"; }
-            public String chooseServerAlias(String keyType, Principal[] issuers,
-                    Socket socket) { return null; }
-            public X509Certificate[] getCertificateChain(String alias) {
-                return new X509Certificate[] {cryptoProvider.getClientCertificate()};
+    private static SSLSocketFactory createSslSocketFactory(X509KeyManager km, X509TrustManager tm) {
+        try {
+            SSLContext sc = SSLContext.getInstance("TLS");
+            sc.init(new KeyManager[] { km }, new TrustManager[] { tm }, new SecureRandom());
+            return sc.getSocketFactory();
+        } catch (NoSuchAlgorithmException | KeyManagementException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static CachedTlsConfig getOrCreatePinnedTlsConfig(
+            final LimelightCryptoProvider cryptoProvider,
+            final X509Certificate pinnedServerCert,
+            final X509TrustManager systemTrustManager) {
+        if (pinnedServerCert == null || cryptoProvider == null) {
+            return null;
+        }
+        final X509Certificate clientCert = cryptoProvider.getClientCertificate();
+        final PrivateKey clientKey = cryptoProvider.getClientPrivateKey();
+        if (clientCert == null || clientKey == null) {
+            return null;
+        }
+        final byte[] clientDer;
+        final byte[] serverDer;
+        try {
+            clientDer = clientCert.getEncoded();
+            serverDer = pinnedServerCert.getEncoded();
+        } catch (CertificateEncodingException e) {
+            return null;
+        }
+        if (clientDer == null || serverDer == null) {
+            return null;
+        }
+
+        final TlsCacheKey cacheKey = new TlsCacheKey(clientDer, serverDer);
+        synchronized (TLS_CONFIG_CACHE) {
+            CachedTlsConfig existing = TLS_CONFIG_CACHE.get(cacheKey);
+            if (existing != null) {
+                return existing;
             }
+        }
+
+        X509KeyManager pinnedKm = new X509KeyManager() {
+            public String chooseClientAlias(String[] keyTypes, Principal[] issuers, Socket socket) { return "Limelight-RSA"; }
+            public String chooseServerAlias(String keyType, Principal[] issuers, Socket socket) { return null; }
+            public X509Certificate[] getCertificateChain(String alias) { return new X509Certificate[] { clientCert }; }
             public String[] getClientAliases(String keyType, Principal[] issuers) { return null; }
-            public PrivateKey getPrivateKey(String alias) {
-                return cryptoProvider.getClientPrivateKey();
-            }
+            public PrivateKey getPrivateKey(String alias) { return clientKey; }
             public String[] getServerAliases(String keyType, Principal[] issuers) { return null; }
         };
-
-        defaultTrustManager = getDefaultTrustManager();
-        trustManager = new X509TrustManager() {
-            public X509Certificate[] getAcceptedIssuers() {
-                return new X509Certificate[0];
-            }
+        X509TrustManager pinnedTm = new X509TrustManager() {
+            public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
             public void checkClientTrusted(X509Certificate[] certs, String authType) {
                 throw new IllegalStateException("Should never be called");
             }
             public void checkServerTrusted(X509Certificate[] certs, String authType) throws CertificateException {
                 try {
-                    // Try the default trust manager first to allow pairing with certificates
-                    // that chain up to a trusted root CA. This will raise CertificateException
-                    // if the certificate is not trusted (expected for GFE's self-signed certs).
-                    defaultTrustManager.checkServerTrusted(certs, authType);
+                    systemTrustManager.checkServerTrusted(certs, authType);
                 } catch (CertificateException e) {
-                    // Check the server certificate if we've paired to this host
-                    if (certs.length == 1 && NvHTTP.this.serverCert != null) {
-                        if (!certs[0].equals(NvHTTP.this.serverCert)) {
+                    if (certs.length == 1) {
+                        if (!certs[0].equals(pinnedServerCert)) {
                             throw new CertificateException("Certificate mismatch");
                         }
-                    }
-                    else {
-                        // The cert chain doesn't look like a self-signed cert or we don't have
-                        // a certificate pinned, so re-throw the original validation error.
+                    } else {
                         throw e;
                     }
                 }
             }
         };
-
-        HostnameVerifier hv = new HostnameVerifier() {
+        HostnameVerifier pinnedHv = new HostnameVerifier() {
             public boolean verify(String hostname, SSLSession session) {
                 try {
                     Certificate[] certificates = session.getPeerCertificates();
-                    if (certificates.length == 1 && certificates[0].equals(NvHTTP.this.serverCert)) {
-                        // Allow any hostname if it's our pinned cert
+                    if (certificates.length == 1 && certificates[0].equals(pinnedServerCert)) {
                         return true;
                     }
                 } catch (SSLPeerUnverifiedException e) {
                     e.printStackTrace();
                 }
-
-                // Fall back to default HostnameVerifier for validating CA-issued certs
                 return HttpsURLConnection.getDefaultHostnameVerifier().verify(hostname, session);
             }
         };
+
+        CachedTlsConfig created = new CachedTlsConfig(
+                createSslSocketFactory(pinnedKm, pinnedTm),
+                pinnedTm,
+                pinnedHv
+        );
+        synchronized (TLS_CONFIG_CACHE) {
+            CachedTlsConfig raced = TLS_CONFIG_CACHE.get(cacheKey);
+            if (raced != null) {
+                return raced;
+            }
+            TLS_CONFIG_CACHE.put(cacheKey, created);
+            return created;
+        }
+    }
+
+    private void initializeHttpState(final LimelightCryptoProvider cryptoProvider) {
+        defaultTrustManager = getDefaultTrustManager();
+
+        HostnameVerifier hv;
+        CachedTlsConfig pinnedTls = getOrCreatePinnedTlsConfig(cryptoProvider, this.serverCert, defaultTrustManager);
+        if (pinnedTls != null) {
+            trustManager = pinnedTls.trustManager;
+            sslSocketFactory = pinnedTls.sslSocketFactory;
+            hv = pinnedTls.hostnameVerifier;
+        } else {
+            keyManager = new X509KeyManager() {
+                public String chooseClientAlias(String[] keyTypes,
+                        Principal[] issuers, Socket socket) { return "Limelight-RSA"; }
+                public String chooseServerAlias(String keyType, Principal[] issuers,
+                        Socket socket) { return null; }
+                public X509Certificate[] getCertificateChain(String alias) {
+                    return new X509Certificate[] {cryptoProvider.getClientCertificate()};
+                }
+                public String[] getClientAliases(String keyType, Principal[] issuers) { return null; }
+                public PrivateKey getPrivateKey(String alias) {
+                    return cryptoProvider.getClientPrivateKey();
+                }
+                public String[] getServerAliases(String keyType, Principal[] issuers) { return null; }
+            };
+
+            trustManager = new X509TrustManager() {
+                public X509Certificate[] getAcceptedIssuers() {
+                    return new X509Certificate[0];
+                }
+                public void checkClientTrusted(X509Certificate[] certs, String authType) {
+                    throw new IllegalStateException("Should never be called");
+                }
+                public void checkServerTrusted(X509Certificate[] certs, String authType) throws CertificateException {
+                    try {
+                        // Try the default trust manager first to allow pairing with certificates
+                        // that chain up to a trusted root CA. This will raise CertificateException
+                        // if the certificate is not trusted (expected for GFE's self-signed certs).
+                        defaultTrustManager.checkServerTrusted(certs, authType);
+                    } catch (CertificateException e) {
+                        // Check the server certificate if we've paired to this host
+                        if (certs.length == 1 && NvHTTP.this.serverCert != null) {
+                            if (!certs[0].equals(NvHTTP.this.serverCert)) {
+                                throw new CertificateException("Certificate mismatch");
+                            }
+                        }
+                        else {
+                            // The cert chain doesn't look like a self-signed cert or we don't have
+                            // a certificate pinned, so re-throw the original validation error.
+                            throw e;
+                        }
+                    }
+                }
+            };
+
+            hv = new HostnameVerifier() {
+                public boolean verify(String hostname, SSLSession session) {
+                    try {
+                        Certificate[] certificates = session.getPeerCertificates();
+                        if (certificates.length == 1 && certificates[0].equals(NvHTTP.this.serverCert)) {
+                            // Allow any hostname if it's our pinned cert
+                            return true;
+                        }
+                    } catch (SSLPeerUnverifiedException e) {
+                        e.printStackTrace();
+                    }
+
+                    // Fall back to default HostnameVerifier for validating CA-issued certs
+                    return HttpsURLConnection.getDefaultHostnameVerifier().verify(hostname, session);
+                }
+            };
+
+            sslSocketFactory = createSslSocketFactory(keyManager, trustManager);
+        }
 
         httpClientLongConnectTimeout = new OkHttpClient.Builder()
                 .addInterceptor(chain -> {
@@ -195,7 +440,8 @@ public class NvHTTP {
                     if (requestsCancelled) throw new IOException("Pairing cancelled");
                     return chain.proceed(chain.request());
                 })
-                .connectionPool(new ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
+                .connectionPool(SHARED_CONNECTION_POOL)
+                .sslSocketFactory(sslSocketFactory, trustManager)
                 .hostnameVerifier(hv)
                 .readTimeout(READ_TIMEOUT, TimeUnit.MILLISECONDS)
                 .connectTimeout(LONG_CONNECTION_TIMEOUT, TimeUnit.MILLISECONDS)
@@ -228,6 +474,7 @@ public class NvHTTP {
         this.uniqueId = "0123456789ABCDEF";
 
         this.serverCert = serverCert;
+        this.cryptoProvider = cryptoProvider;
 
         initializeHttpState(cryptoProvider);
 
@@ -418,18 +665,41 @@ public class NvHTTP {
         return getComputerDetails(getServerInfo(likelyOnline));
     }
 
-    // This hack is Android-specific but we do it on all platforms
-    // because it doesn't really matter
-    private OkHttpClient performAndroidTlsHack(OkHttpClient client) {
-        // Doing this each time we create a socket is required
-        // to avoid the SSLv3 fallback that causes connection failures
+    private static String endpointKey(HttpUrl url) {
+        return url.scheme() + "://" + url.host() + ":" + url.port();
+    }
+
+    /** Pool connections to an endpoint only once its /serverinfo shows a non-GFE host. */
+    private static void rememberHostSoftware(HttpUrl url, String serverInfo) {
+        boolean gfe;
         try {
-            SSLContext sc = SSLContext.getInstance("TLS");
-            sc.init(new KeyManager[] { keyManager }, new TrustManager[] { trustManager }, new SecureRandom());
-            return client.newBuilder().sslSocketFactory(sc.getSocketFactory(), trustManager).build();
-        } catch (NoSuchAlgorithmException | KeyManagementException e) {
-            throw new RuntimeException(e);
+            // The MJOLNIR codename was used by GFE but never by any third-party server
+            gfe = getXmlString(serverInfo, "state", true).contains("MJOLNIR");
+        } catch (Exception e) {
+            gfe = true;
         }
+        if (gfe) {
+            POOLABLE_ENDPOINTS.remove(endpointKey(url));
+        } else {
+            POOLABLE_ENDPOINTS.add(endpointKey(url));
+        }
+    }
+
+    // The cached SSLContext/SSLSocketFactory stays attached to the client, so TLS
+    // session resumption works. Connections are reused only for identified non-GFE
+    // endpoints and only for calls with a read timeout; everything else gets the
+    // old one-connection-per-request behaviour.
+    private OkHttpClient performAndroidTlsHack(OkHttpClient client, HttpUrl url) {
+        if (client.readTimeoutMillis() == 0 || !POOLABLE_ENDPOINTS.contains(endpointKey(url))) {
+            return client.newBuilder().connectionPool(NO_REUSE_POOL).build();
+        }
+        // A reused connection skips the connect phase, so a silently dropped one
+        // would only fail at the read timeout. Cap the read wait at the connect
+        // timeout: a dead path fails no later than a fresh connect used to.
+        if (client.readTimeoutMillis() > client.connectTimeoutMillis()) {
+            return client.newBuilder().readTimeout(client.connectTimeoutMillis(), TimeUnit.MILLISECONDS).build();
+        }
+        return client;
     }
 
     private HttpUrl getCompleteUrl(HttpUrl baseUrl, String path, String query) {
@@ -453,7 +723,7 @@ public class NvHTTP {
     private ResponseBody openHttpConnection(OkHttpClient client, HttpUrl baseUrl, String path, String query) throws IOException {
         HttpUrl completeUrl = getCompleteUrl(baseUrl, path, query);
         Request request = new Request.Builder().url(completeUrl).get().build();
-        Response response = performAndroidTlsHack(client).newCall(request).execute();
+        Response response = performAndroidTlsHack(client, completeUrl).newCall(request).execute();
 
         ResponseBody body = response.body();
         
@@ -479,7 +749,47 @@ public class NvHTTP {
     }
 
     private String openHttpConnectionToString(OkHttpClient client, HttpUrl baseUrl, String path, String query) throws IOException {
+        final boolean cacheable = isEtagCacheable(path, query);
+        final String cacheKey = cacheable ? etagCacheKey(baseUrl, path) : null;
+        final CachedResponse cached = cacheable ? getCachedResponse(cacheKey) : null;
+
         try {
+            if (cacheable) {
+                HttpUrl completeUrl = getCompleteUrl(baseUrl, path, query);
+                Request.Builder requestBuilder = new Request.Builder().url(completeUrl).get();
+                if (cached != null && cached.etag != null && !cached.etag.isEmpty()) {
+                    requestBuilder.header("If-None-Match", cached.etag);
+                }
+
+                try (Response response = performAndroidTlsHack(client, completeUrl).newCall(requestBuilder.build()).execute()) {
+                    if (response.code() == 304 && cached != null) {
+                        if ("serverinfo".equals(path)) rememberHostSoftware(completeUrl, cached.body);
+                        return cached.body;
+                    }
+
+                    if (response.isSuccessful()) {
+                        ResponseBody body = response.body();
+                        String respString = body != null ? body.string() : "";
+                        if ("serverinfo".equals(path)) rememberHostSoftware(completeUrl, respString);
+                        String etag = response.header("ETag");
+                        if (etag != null && !etag.isEmpty()) {
+                            putCachedResponse(cacheKey, etag, respString);
+                        }
+                        if (verbose && !path.equals("serverinfo")) {
+                            LimeLog.info(completeUrl+" -> "+respString);
+                        }
+                        return respString;
+                    }
+
+                    removeCachedResponse(cacheKey);
+                    if (response.code() == 404) {
+                        throw new FileNotFoundException(completeUrl.toString());
+                    } else {
+                        throw new HostHttpResponseException(response.code(), response.message());
+                    }
+                }
+            }
+
             ResponseBody resp = openHttpConnection(client, baseUrl, path, query);
             String respString = resp.string();
             resp.close();
@@ -490,6 +800,9 @@ public class NvHTTP {
 
             return respString;
         } catch (IOException e) {
+            if (cacheable) {
+                removeCachedResponse(cacheKey);
+            }
             if (verbose && !path.equals("serverinfo")) {
                 LimeLog.warning(getCompleteUrl(baseUrl, path, query)+" -> "+e.getMessage());
                 e.printStackTrace();
@@ -716,15 +1029,9 @@ public class NvHTTP {
     }
     
     public LinkedList<NvApp> getAppList() throws HostHttpResponseException, IOException, XmlPullParserException {
-        if (verbose) {
-            // Use the raw function so the app list is printed
-            return getAppListByReader(new StringReader(getAppListRaw()));
-        }
-        else {
-            try (final ResponseBody resp = openHttpConnection(httpClientLongConnectTimeout, getHttpsUrl(true), "applist")) {
-                return getAppListByReader(new InputStreamReader(resp.byteStream()));
-            }
-        }
+        // Always route through getAppListRaw() so ETag / 304 Not Modified caching
+        // works in both debug and release builds.
+        return getAppListByReader(new StringReader(getAppListRaw()));
     }
 
     String executePairingCommand(String additionalArguments, boolean enableReadTimeout) throws HostHttpResponseException, IOException {

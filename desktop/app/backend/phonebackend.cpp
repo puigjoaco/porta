@@ -159,12 +159,53 @@ QVector<WirelessService> ConnectPolicy::rememberedServices() const
     return result;
 }
 
+static constexpr qint64 kIdentityReverifyMs = 15LL * 60 * 1000;
+static constexpr qint64 kIdentityRetryCooldownMs = 30LL * 1000;
+
+void ConnectPolicy::syncConnectedEndpoints(const QVector<Device>& devices)
+{
+    QHash<QString, QString> liveEndpoints;
+    for (const auto& device : devices) {
+        if (device.state == "device" && device.transport == "wireless" && isEndpoint(device.serial)) {
+            liveEndpoints.insert(device.serial, device.transportId);
+        }
+    }
+    for (auto it = m_CachedIdentities.begin(); it != m_CachedIdentities.end();) {
+        const auto liveIt = liveEndpoints.constFind(it.key());
+        if (liveIt == liveEndpoints.cend() ||
+            (!liveIt.value().isEmpty() && !it.value().transportId.isEmpty() && liveIt.value() != it.value().transportId)) {
+            m_IdentityAttempts.remove(it.key());
+            it = m_CachedIdentities.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+QString ConnectPolicy::cachedIdentity(const QString& endpoint, qint64 now) const
+{
+    const auto it = m_CachedIdentities.constFind(endpoint);
+    if (it == m_CachedIdentities.cend()) return {};
+    if (it->verifiedAt >= 0 && now >= it->verifiedAt && now - it->verifiedAt < kIdentityReverifyMs) {
+        return it->serial;
+    }
+    return {};
+}
+
+void ConnectPolicy::cacheIdentity(const QString& endpoint, const QString& serial, const QString& transportId, qint64 now)
+{
+    if (endpoint.isEmpty() || serial.isEmpty()) return;
+    m_CachedIdentities.insert(endpoint, {serial, transportId, now});
+    m_IdentityAttempts.insert(endpoint, now);
+}
+
 bool ConnectPolicy::shouldIdentify(const QString& endpoint, qint64 now)
 {
+    if (!cachedIdentity(endpoint, now).isEmpty()) return false;
     for (auto it = m_IdentityAttempts.begin(); it != m_IdentityAttempts.end();)
-        if (now - it.value() >= 300000) it = m_IdentityAttempts.erase(it); else ++it;
+        if (now - it.value() >= kIdentityReverifyMs) it = m_IdentityAttempts.erase(it); else ++it;
     if (m_IdentityAttempts.contains(endpoint) && now >= m_IdentityAttempts.value(endpoint) &&
-        now - m_IdentityAttempts.value(endpoint) < 30000) return false;
+        now - m_IdentityAttempts.value(endpoint) < kIdentityRetryCooldownMs) return false;
     m_IdentityAttempts.insert(endpoint, now);
     return true;
 }
@@ -240,9 +281,10 @@ QVector<Device> parseDevices(const QByteArray& output)
         const auto tokens = line.trimmed().split(whitespace, Qt::SkipEmptyParts);
         if (tokens.size() < 2 || tokens[0] == "List" || tokens[0].startsWith('*')) continue;
         if (tokens[1] != "device" && tokens[1] != "unauthorized" && tokens[1] != "offline") continue;
-        Device device{tokens[0], QString(), tokens[1], QStringLiteral("usb"), {}};
+        Device device{tokens[0], QString(), tokens[1], QStringLiteral("usb"), {}, {}};
         for (int i = 2; i < tokens.size(); ++i) {
             if (tokens[i].startsWith("model:")) device.model = tokens[i].mid(6).replace('_', ' ');
+            else if (tokens[i].startsWith("transport_id:")) device.transportId = tokens[i].mid(13);
         }
         if (device.model.isEmpty()) device.model = QStringLiteral("Android device");
         if (device.serial.contains("._adb-tls-connect._tcp")) device.transport = QStringLiteral("wireless");
@@ -423,9 +465,12 @@ static void rememberAuthorized(const QString& adb, const QProcessEnvironment& en
         auto serial = wirelessSerial(device.serial);
         if (serial.isEmpty()) serial = endpointSerial(device.serial, services);
         const bool advertised = !serial.isEmpty();
+        if (serial.isEmpty()) serial = policy->cachedIdentity(device.serial, now);
         if (serial.isEmpty()) serial = endpointSerial(device.serial, remembered);
-        // Revalidate cached IP identity periodically: DHCP can reuse an address
-        // for another authorized phone. Failed reads keep the prior association.
+        // DHCP can reuse an address for another authorized phone, but only after
+        // the old adb transport drops. Cache ro.serialno for the live transport
+        // (dropped or new transport_id: probe again) and re-verify every 15 min.
+        // Failed reads keep the prior association.
         if (!advertised && isEndpoint(device.serial) && probes < 2 && policy->shouldIdentify(device.serial, now)) {
             QString probedSerial;
             ++probes;
@@ -445,7 +490,10 @@ static void rememberAuthorized(const QString& adb, const QProcessEnvironment& en
                 const auto reported = QString::fromUtf8(output).trimmed();
                 if (reported != "unknown" && QRegularExpression(QStringLiteral("^[A-Za-z0-9_.-]+$")).match(reported).hasMatch()) probedSerial = reported;
             }
-            if (!probedSerial.isEmpty()) serial = probedSerial;
+            if (!probedSerial.isEmpty()) {
+                serial = probedSerial;
+                policy->cacheIdentity(device.serial, probedSerial, device.transportId, now);
+            }
         }
         if (serial.isEmpty()) continue;
         device.identity = "serial:" + serial;
@@ -475,6 +523,7 @@ Discovery discover(const QString& configured, const std::shared_ptr<std::atomic_
     if (policy && !(cancelled && cancelled->load())) {
         const auto now = QDateTime::currentMSecsSinceEpoch();
         int probes = 0;
+        policy->syncConnectedEndpoints(result.devices);
         rememberAuthorized(result.adb, environment, result.devices, services, policy, now, probes, cancelled);
         if (cancelled && cancelled->load()) return result;
         const auto endpoints = policy->candidates(services, result.devices, now);
@@ -490,6 +539,7 @@ Discovery discover(const QString& configured, const std::shared_ptr<std::atomic_
             if (!checkAdbServer(result.adb, environment, &result.error)) return result;
             if (runAdb(result.adb, environment, {"devices", "-l"}, 5000, cancelled, &output, &result.error)) {
                 result.devices = parseDevices(output);
+                policy->syncConnectedEndpoints(result.devices);
                 rememberAuthorized(result.adb, environment, result.devices, services, policy, now, probes, cancelled);
                 auto associations = policy->rememberedServices();
                 associations += services;
