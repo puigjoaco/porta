@@ -267,4 +267,81 @@ public class ComputerRoutesTest {
         }
     }
 
+    @Test public void onlineHostOnPreferredAddressPollsOnlyThatAddress() throws Exception {
+        ComputerDetails c = host();
+        c.manualAddress = new AddressTuple("100.97.8.59", 47989);
+        c.remoteAddress = new AddressTuple("203.0.113.10", 47989);
+        c.ipv6Address = new AddressTuple("2001:db8::1", 47989);
+        c.activeAddress = c.localAddress;
+        c.state = ComputerDetails.State.ONLINE;
+
+        doAnswer(invocation -> host()).when(service).tryPollIp(any(), any());
+
+        assertTrue(service.pollComputer(c, true));
+        verify(service, times(1)).tryPollIp(same(c), eq(c.localAddress));
+        verify(service, never()).tryPollIp(same(c), eq(c.manualAddress));
+        verify(service, never()).parallelPollPc(any());
+        verify(service, never()).parallelPollPc(any(), any());
+        assertEquals(c.localAddress, c.activeAddress);
+    }
+
+    @Test public void activeAddressFailureFailsOverWithinTheSamePoll() throws Exception {
+        ComputerDetails c = host();
+        c.manualAddress = new AddressTuple("100.97.8.59", 47989);
+        c.activeAddress = c.localAddress;
+        c.state = ComputerDetails.State.ONLINE;
+
+        doAnswer(invocation -> {
+            AddressTuple addr = invocation.getArgument(1);
+            return c.manualAddress.equals(addr) ? host() : null;
+        }).when(service).tryPollIp(any(), any());
+
+        assertTrue(service.pollComputer(c, true));
+        assertEquals(c.manualAddress, c.activeAddress);
+        // The failed active address is not polled a second time.
+        verify(service, times(1)).tryPollIp(same(c), eq(c.localAddress));
+        verify(service, times(1)).tryPollIp(same(c), eq(c.manualAddress));
+    }
+
+    @Test public void slowActiveAddressStartsTheOtherAddressesWithoutWaitingForIt() throws Exception {
+        ComputerDetails c = host();
+        c.manualAddress = new AddressTuple("100.97.8.59", 47989);
+        c.activeAddress = c.localAddress;
+        c.state = ComputerDetails.State.ONLINE;
+        CountDownLatch manualPolled = new CountDownLatch(1);
+
+        doAnswer(invocation -> {
+            AddressTuple addr = invocation.getArgument(1);
+            if (c.manualAddress.equals(addr)) {
+                manualPolled.countDown();
+                return host();
+            }
+            // The active address hangs until the other address has been polled,
+            // then fails: the old parallel poll also waited for it first.
+            assertTrue(manualPolled.await(5, TimeUnit.SECONDS));
+            return null;
+        }).when(service).tryPollIp(any(), any());
+
+        long start = System.nanoTime();
+        assertTrue(service.pollComputer(c, true));
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+        assertEquals(c.manualAddress, c.activeAddress);
+        assertTrue("hedged after " + elapsedMs + " ms",
+                elapsedMs >= ComputerManagerService.ACTIVE_ADDRESS_HEDGE_MS - 50 && elapsedMs < 4000);
+        verify(service, times(1)).tryPollIp(same(c), eq(c.localAddress));
+    }
+
+    @Test public void onlineHostOnNonPreferredAddressStillLooksForTheLan() throws Exception {
+        ComputerDetails c = host();
+        c.manualAddress = new AddressTuple("100.97.8.59", 47989);
+        c.activeAddress = c.manualAddress;
+        c.state = ComputerDetails.State.ONLINE;
+
+        doAnswer(invocation -> host()).when(service).tryPollIp(any(), any());
+
+        assertTrue(service.pollComputer(c, true));
+        verify(service, times(1)).parallelPollPc(same(c));
+        assertEquals(c.localAddress, c.activeAddress);
+    }
+
 }

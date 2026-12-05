@@ -2,6 +2,8 @@
 #include "nvapp.h"
 #include "settings/compatfetcher.h"
 
+#include <exception>
+
 #include <QUdpSocket>
 #include <QHostInfo>
 #include <QNetworkInterface>
@@ -87,6 +89,44 @@ QString queryIdentity(NvHTTP& http, const QSslCertificate& certificate, const QS
         timer->start(25);
         if (stopping()) reply->abort();
     });
+
+    // The caller passes a known HTTPS port only for an online paired host: poll
+    // pinned HTTPS directly instead of plain HTTP + HTTPS on every cycle.
+    if (!certificate.isNull() && http.httpsPort() != 0) {
+        std::exception_ptr httpsFailure;
+        try {
+            http.setServerCert(certificate);
+            auto info = http.getServerInfo(NvHTTP::NVLL_NONE, true, /*allowHttpFallback=*/false);
+            mismatch = NvHTTP::getXmlString(info, "uniqueid") != uuid;
+            return info;
+        } catch (const QtNetworkReplyException& e) {
+            // A timeout means the endpoint is not answering: a second (HTTP)
+            // timeout would only delay offline detection. Fast failures fall
+            // through to the HTTP identity check below.
+            if ((stopping && stopping()) || e.getError() == QNetworkReply::TimeoutError) throw;
+            httpsFailure = std::current_exception();
+        } catch (...) {
+            if (stopping && stopping()) throw;
+            httpsFailure = std::current_exception();
+        }
+        {
+            // Fall back to HTTP only to detect a different PC on this endpoint
+            // (so it can be rejected) or a changed HTTPS port after host restart.
+            // Never accept plain HTTP if the UUID matches and the pinned TLS check failed.
+            const uint16_t failedHttpsPort = http.httpsPort();
+            http.setServerCert({});
+            http.setHttpsPort(0);
+            auto httpInfo = http.getServerInfo(NvHTTP::NVLL_NONE, true);
+            mismatch = NvHTTP::getXmlString(httpInfo, "uniqueid") != uuid;
+            if (mismatch) return httpInfo;
+            if (http.httpsPort() == failedHttpsPort) std::rethrow_exception(httpsFailure);
+            http.setServerCert(certificate);
+            auto info = http.getServerInfo(NvHTTP::NVLL_NONE, true, /*allowHttpFallback=*/false);
+            mismatch = NvHTTP::getXmlString(info, "uniqueid") != uuid;
+            return info;
+        }
+    }
+
     auto info = http.getServerInfo(NvHTTP::NVLL_NONE, true);
     mismatch = NvHTTP::getXmlString(info, "uniqueid") != uuid;
     if (!mismatch && !certificate.isNull()) {
@@ -126,16 +166,26 @@ bool NvComputer::pollAddress(NvAddress address, QNetworkAccessManager* manager, 
     QSslCertificate certificate;
     bool nvidia;
     QString expectedUuid, expectedName;
+    uint16_t knownHttpsPort = 0;
     {
         QReadLocker guard(&lock);
         certificate = serverCert;
         nvidia = isNvidiaServerSoftware;
         expectedUuid = uuid;
         expectedName = name;
+        // Sunshine-derived hosts place HTTPS at a fixed offset from the HTTP
+        // port, so an endpoint with the active HTTP port shares its HTTPS port.
+        // Only while online: an offline or unknown host starts with HTTP, which
+        // also rediscovers a changed HTTPS port.
+        if (state == CS_ONLINE && !certificate.isNull() && activeHttpsPort != 0 && !activeAddress.isNull() &&
+            address.port() == activeAddress.port()) {
+            knownHttpsPort = activeHttpsPort;
+        }
     }
-    // Check HTTP identity before TLS: another host's pinned certificate would
-    // otherwise fail first and leave a stale wrong endpoint in the poll list.
-    NvHTTP http(address, 0, {}, !nvidia, manager);
+    // Without a known HTTPS port, check HTTP identity before TLS: another host's
+    // pinned certificate would otherwise fail first and leave a stale wrong
+    // endpoint in the poll list.
+    NvHTTP http(address, knownHttpsPort, knownHttpsPort ? certificate : QSslCertificate{}, !nvidia, manager);
     try {
         bool mismatch;
         const auto info = queryIdentity(http, certificate, expectedUuid, mismatch, stopping);

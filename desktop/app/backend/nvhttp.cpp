@@ -11,7 +11,33 @@
 #include <QImageReader>
 #include <QtEndian>
 #include <QNetworkProxy>
+#include <QCryptographicHash>
+#include <QMutex>
+#include <QHash>
 #include <QtMath>
+
+namespace {
+struct CachedHttpResponse {
+    QByteArray etag;
+    QString body;
+};
+
+QMutex g_EtagCacheMutex;
+QHash<QString, CachedHttpResponse> g_EtagCache;
+constexpr int kMaxEtagCacheEntries = 64;
+
+bool isEtagCacheable(const QString& command, const QString& arguments)
+{
+    return arguments.isEmpty() &&
+           (command == QStringLiteral("serverinfo") || command == QStringLiteral("applist"));
+}
+
+QString etagCacheKey(const QUrl& baseUrl, const QString& command)
+{
+    return baseUrl.scheme() + QStringLiteral("://") + baseUrl.host() + QLatin1Char(':') +
+           QString::number(baseUrl.port()) + QLatin1Char('/') + command;
+}
+}
 
 #define FAST_FAIL_TIMEOUT_MS 2000
 #define REQUEST_TIMEOUT_MS 5000
@@ -478,6 +504,13 @@ void NvHTTP::handleSslErrors(QNetworkReply* reply, const QList<QSslError>& error
     }
 }
 
+void
+NvHTTP::clearEtagCache()
+{
+    QMutexLocker locker(&g_EtagCacheMutex);
+    g_EtagCache.clear();
+}
+
 QString
 NvHTTP::openConnectionToString(QUrl baseUrl,
                                QString command,
@@ -485,7 +518,32 @@ NvHTTP::openConnectionToString(QUrl baseUrl,
                                int timeoutMs,
                                NvLogLevel logLevel)
 {
-    QNetworkReply* reply = openConnection(baseUrl, command, arguments, timeoutMs, logLevel);
+    const bool cacheable = isEtagCacheable(command, arguments);
+    QString cacheKey;
+    CachedHttpResponse cached;
+    if (cacheable) {
+        cacheKey = etagCacheKey(baseUrl, command);
+        QMutexLocker locker(&g_EtagCacheMutex);
+        cached = g_EtagCache.value(cacheKey);
+    }
+
+    QNetworkReply* reply = nullptr;
+    try {
+        reply = openConnection(baseUrl, command, arguments, timeoutMs, logLevel, cached.etag);
+    } catch (...) {
+        if (cacheable) {
+            QMutexLocker locker(&g_EtagCacheMutex);
+            g_EtagCache.remove(cacheKey);
+        }
+        throw;
+    }
+
+    const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    if (cacheable && statusCode == 304 && !cached.body.isEmpty()) {
+        delete reply;
+        return cached.body;
+    }
+
     QString ret;
 
     QTextStream stream(reply);
@@ -497,6 +555,16 @@ NvHTTP::openConnectionToString(QUrl baseUrl,
 #endif
 
     ret = stream.readAll();
+    if (cacheable && (statusCode == 200 || statusCode == 0)) {
+        const QByteArray responseEtag = reply->rawHeader("ETag");
+        if (!responseEtag.isEmpty()) {
+            QMutexLocker locker(&g_EtagCacheMutex);
+            if (g_EtagCache.size() >= kMaxEtagCacheEntries && !g_EtagCache.contains(cacheKey)) {
+                g_EtagCache.erase(g_EtagCache.begin());
+            }
+            g_EtagCache.insert(cacheKey, {responseEtag, ret});
+        }
+    }
     delete reply;
 
     return ret;
@@ -507,7 +575,8 @@ NvHTTP::openConnection(QUrl baseUrl,
                        QString command,
                        QString arguments,
                        int timeoutMs,
-                       NvLogLevel logLevel)
+                       NvLogLevel logLevel,
+                       const QByteArray& ifNoneMatch)
 {
     // Port must be set
     Q_ASSERT(baseUrl.port(0) != 0);
@@ -522,6 +591,9 @@ NvHTTP::openConnection(QUrl baseUrl,
                  ((arguments != nullptr) ? ("&" + arguments) : ""));
 
     QNetworkRequest request(url);
+    if (!ifNoneMatch.isEmpty()) {
+        request.setRawHeader("If-None-Match", ifNoneMatch);
+    }
 
     // Add our client certificate
     request.setSslConfiguration(IdentityManager::get()->getSslConfig());
@@ -533,13 +605,31 @@ NvHTTP::openConnection(QUrl baseUrl,
 
 
     // Use fine-grained idle timeouts to avoid calling QNetworkAccessManager::clearAccessCache(),
-    // which tears down the NAM's global thread each time. We must not keep persistent connections
-    // or GFE will puke.
+    // which tears down the NAM's global thread each time. GFE must not get persistent
+    // connections. Porta hosts keep a connection open between polls (old hosts still
+    // close every response), which avoids an mTLS handshake per poll. The idle expiry
+    // stays below the host's 15 s idle timeout so a request never races its close.
+    if (!m_UseTrueUid) {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
-    request.setAttribute(QNetworkRequest::ConnectionCacheExpiryTimeoutSecondsAttribute, -1);
+        request.setAttribute(QNetworkRequest::ConnectionCacheExpiryTimeoutSecondsAttribute, -1);
 #elif QT_VERSION >= QT_VERSION_CHECK(6, 3, 0)
-    request.setAttribute(QNetworkRequest::ConnectionCacheExpiryTimeoutSecondsAttribute, 0);
+        request.setAttribute(QNetworkRequest::ConnectionCacheExpiryTimeoutSecondsAttribute, 0);
 #endif
+    } else {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 3, 0)
+        request.setAttribute(QNetworkRequest::ConnectionCacheExpiryTimeoutSecondsAttribute, 10);
+#endif
+        // The host pin is checked only in handleSslErrors(), i.e. at the handshake.
+        // QNAM keys its connection cache on the peer verify name, so naming the
+        // pin there means a kept-alive connection can only be reused under the
+        // same pin; a changed pin always gets a new, re-checked handshake. The
+        // resulting host-name mismatch carries the pinned certificate and is
+        // ignored like before (an IP address never matched the cert anyway).
+        if (url.scheme() == QStringLiteral("https") && !m_ServerCert.isNull()) {
+            request.setPeerVerifyName(QStringLiteral("porta-pin-") +
+                                      QString::fromLatin1(m_ServerCert.digest(QCryptographicHash::Sha256).toHex()));
+        }
+    }
 
     auto sslErrorsConnection = connect(m_Nam, &QNetworkAccessManager::sslErrors, this, &NvHTTP::handleSslErrors);
     QNetworkReply* reply = m_Nam->get(request);
@@ -598,8 +688,12 @@ NvHTTP::openConnection(QUrl baseUrl,
     }
 
 #if QT_VERSION < QT_VERSION_CHECK(6, 3, 0)
-    // If we couldn't use fine-grained connection idle timeouts, kill them all now
-    m_Nam->clearAccessCache();
+    // If we couldn't use fine-grained connection idle timeouts, kill them all now for GFE hosts.
+    // Older Qt cannot set the expiry for Porta hosts: it keeps their idle connections
+    // for its default and reconnects when the host has already closed one.
+    if (!m_UseTrueUid) {
+        m_Nam->clearAccessCache();
+    }
 #endif
     disconnect(sslErrorsConnection);
 
