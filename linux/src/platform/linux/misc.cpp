@@ -764,24 +764,33 @@ namespace platf {
       const size_t seg_max = 65536 / 1500;
       struct iovec iovs[(send_info.headers ? std::min(seg_max, send_info.block_count) : 1) * max_iovs_per_msg];
       auto msg_size = send_info.header_size + send_info.payload_size;
+      const bool has_short_tail = send_info.last_payload_size != 0 && send_info.last_payload_size < send_info.payload_size;
+      const size_t tail_payload_size = has_short_tail ? send_info.last_payload_size : send_info.payload_size;
       while (seg_index < send_info.block_count) {
         int iovlen = 0;
         auto segs_in_batch = std::min(send_info.block_count - seg_index, seg_max);
+        const bool chunk_has_short_tail = has_short_tail && (seg_index + segs_in_batch == send_info.block_count);
         if (send_info.headers) {
           // Interleave iovs for headers and payloads
-          for (auto i = 0; i < segs_in_batch; i++) {
+          for (size_t i = 0; i < segs_in_batch; i++) {
+            const bool is_tail = chunk_has_short_tail && (i + 1 == segs_in_batch);
             iovs[iovlen].iov_base = (void *) &send_info.headers[(send_info.block_offset + seg_index + i) * send_info.header_size];
             iovs[iovlen].iov_len = send_info.header_size;
             iovlen++;
             auto payload_desc = send_info.buffer_for_payload_offset((send_info.block_offset + seg_index + i) * send_info.payload_size);
             iovs[iovlen].iov_base = (void *) payload_desc.buffer;
-            iovs[iovlen].iov_len = send_info.payload_size;
+            iovs[iovlen].iov_len = is_tail ? tail_payload_size : send_info.payload_size;
             iovlen++;
           }
         } else {
-          // Translate buffer descriptors into iovs
+          // Translate buffer descriptors into iovs. When the final segment in this GSO
+          // batch is shorter (unpadded FLAG_EOF shard), Linux UDP_SEGMENT natively emits
+          // (segs_in_batch - 1) full segments followed by one trailing short datagram.
           auto payload_offset = (send_info.block_offset + seg_index) * send_info.payload_size;
-          auto payload_length = payload_offset + (segs_in_batch * send_info.payload_size);
+          auto payload_bytes = chunk_has_short_tail
+                                 ? ((segs_in_batch - 1) * send_info.payload_size + tail_payload_size)
+                                 : (segs_in_batch * send_info.payload_size);
+          auto payload_length = payload_offset + payload_bytes;
           while (payload_offset < payload_length) {
             auto payload_desc = send_info.buffer_for_payload_offset(payload_offset);
             iovs[iovlen].iov_base = (void *) payload_desc.buffer;
@@ -832,8 +841,12 @@ namespace platf {
           BOOST_LOG(verbose) << "sendmsg() failed: "sv << errno;
           break;
         }
+        if (bytes_sent == 0) {
+          break;
+        }
 
-        seg_index += bytes_sent / msg_size;
+        // Round up so a trailing short GSO segment counts as a completed segment.
+        seg_index += (static_cast<size_t>(bytes_sent) + msg_size - 1) / msg_size;
       }
 
       // If we sent something, return the status and don't fall back to the non-GSO path.
@@ -860,7 +873,7 @@ namespace platf {
         }
         auto payload_desc = send_info.buffer_for_payload_offset((send_info.block_offset + i) * send_info.payload_size);
         iovs[iov_idx].iov_base = (void *) payload_desc.buffer;
-        iovs[iov_idx].iov_len = send_info.payload_size;
+        iovs[iov_idx].iov_len = send_info.payload_size_for_block(i);
         iov_idx++;
 
         msgs[i].msg_hdr.msg_name = msg.msg_name;

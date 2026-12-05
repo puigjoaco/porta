@@ -1121,6 +1121,22 @@ namespace platf {
     uint16_t target_port;  ///< Destination UDP port for outgoing packets.
     boost::asio::ip::address &source_address;  ///< Local source IP address for outgoing packets.
 
+    // Optional shorter payload size for the final block of the batch (0 means payload_size).
+    size_t last_payload_size = 0;  ///< Payload size in bytes for the final packet block when shorter than payload_size.
+
+    /**
+     * @brief Return the exact payload size in bytes for a block within this batch.
+     *
+     * @param batch_index Zero-based index within `[0, block_count)`.
+     * @return Unpadded tail size for the final block when configured; otherwise `payload_size`.
+     */
+    size_t payload_size_for_block(size_t batch_index) const {
+      if (last_payload_size != 0 && last_payload_size < payload_size && batch_index + 1 == block_count) {
+        return last_payload_size;
+      }
+      return payload_size;
+    }
+
     /**
      * @brief Returns a payload buffer descriptor for the given payload offset.
      * @param offset The offset in the total payload data (bytes).
