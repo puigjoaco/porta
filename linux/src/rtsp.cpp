@@ -1088,6 +1088,10 @@ namespace rtsp_stream {
       ss << "a=x-ss-resize.version:1" << std::endl;
     }
 
+    if (camera::available() || microphone::available()) {
+      ss << "a=x-ss-capture.demand:1" << std::endl;
+    }
+
     // Always request new control stream encryption if the client supports it
     uint32_t encryption_flags_supported = SS_ENC_CONTROL_V2 | SS_ENC_AUDIO;
     uint32_t encryption_flags_requested = SS_ENC_CONTROL_V2;
@@ -1304,6 +1308,7 @@ namespace rtsp_stream {
     stream::config_t config;
     config.touch_mouse_source = args.contains("x-ss-input.touchMouseSource"sv) &&
                                 args.at("x-ss-input.touchMouseSource"sv) == "1"sv;
+    config.capture_demand = args.contains("x-ss-capture.demand"sv) && args.at("x-ss-capture.demand"sv) == "1"sv;
     config.monitor.virtual_display_scale = session.virtual_display_scale;
 
     std::int64_t configuredBitrateKbps;

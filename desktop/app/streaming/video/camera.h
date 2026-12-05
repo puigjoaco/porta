@@ -9,7 +9,7 @@
 class CameraCapture : public QThread
 {
 public:
-    explicit CameraCapture(CameraPacketizer::Sender send);
+    explicit CameraCapture(CameraPacketizer::Sender send, std::function<bool()> keyframeRequested = {});
     ~CameraCapture() override;
     void requestStop()
     {
@@ -24,6 +24,7 @@ protected:
     void run() override;
 private:
     CameraPacketizer::Sender m_Send;
+    std::function<bool()> m_KeyframeRequested; // Host resumed a paused camera.
     QString m_Device;
     std::atomic<bool> m_Stopping{false};
     QMutex m_RetryMutex;

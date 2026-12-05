@@ -27,6 +27,28 @@ int main(int argc, char** argv)
     assert(mute.update(false, true, true) == MicrophoneMuteState::None);
     assert(mute.update(true, true, true) == MicrophoneMuteState::Muted);
     assert(mute.update(true, false, false) == MicrophoneMuteState::Unmuted);
+    {
+        // Capture demand resume: a reset v2 encoder must match a fresh one byte for
+        // byte, because the host restarts its decoder. The request is polled per frame.
+        std::vector<opus_int16> speech(240 * 8);
+        for (size_t i = 0; i < speech.size(); ++i) speech[i] = opus_int16(8000 * std::sin(i * 0.07) + (i % 37) * 90);
+        std::vector<std::vector<unsigned char>> fresh, resumed;
+        MicrophoneEncoder reference(0, 0, 2), continued(0, 0, 2);
+        assert(reference.push(speech.data() + 960, 960, [&](const unsigned char* p, int n, uint32_t, uint64_t) {
+            fresh.emplace_back(p, p + n); return 0; }));
+        int polls = 0;
+        bool reset = false;
+        continued.setResetRequest([&] { ++polls; return reset; });
+        assert(continued.push(speech.data(), 960, [](const unsigned char*, int, uint32_t, uint64_t) { return 0; }));
+        assert(polls == 4);
+        reset = true;
+        assert(continued.push(speech.data() + 960, 240, [&](const unsigned char* p, int n, uint32_t, uint64_t) {
+            resumed.emplace_back(p, p + n); return 0; }));
+        reset = false;
+        assert(continued.push(speech.data() + 1200, 720, [&](const unsigned char* p, int n, uint32_t, uint64_t) {
+            resumed.emplace_back(p, p + n); return 0; }));
+        assert(polls == 8 && resumed == fresh);
+    }
     MicrophoneEncoder split, whole;
     assert(split.isValid() && whole.isValid());
     std::vector<opus_int16> pcm(960 * 3);

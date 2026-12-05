@@ -32,6 +32,8 @@ public:
     MicrophoneEncoder(const MicrophoneEncoder&) = delete;
     MicrophoneEncoder& operator=(const MicrophoneEncoder&) = delete;
     bool isValid() const { return m_Encoder != nullptr; }
+    // Polled before every encode; true resets codec state (the host decoder restarted).
+    void setResetRequest(std::function<bool()> resetRequested) { m_ResetRequested = std::move(resetRequested); }
 
     bool push(const opus_int16* samples, int count, const Sender& send)
     {
@@ -43,6 +45,7 @@ public:
             count -= copied;
             m_Filled += copied;
             if (m_Filled == m_FrameSamples) {
+                if (m_ResetRequested && m_ResetRequested()) opus_encoder_ctl(m_Encoder, OPUS_RESET_STATE);
                 std::array<unsigned char, MaxPacket> packet;
                 int length = opus_encode(m_Encoder, m_Frame.data(), m_FrameSamples,
                                          packet.data(), packet.size());
@@ -70,6 +73,7 @@ public:
 
 private:
     OpusEncoder* m_Encoder = nullptr;
+    std::function<bool()> m_ResetRequested;
     std::array<opus_int16, FrameSamples> m_Frame;
     int m_Filled = 0;
     uint32_t m_Sequence;

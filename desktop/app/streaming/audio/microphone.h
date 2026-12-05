@@ -8,7 +8,7 @@
 class MicrophoneCapture : public QThread
 {
 public:
-    explicit MicrophoneCapture(MicrophoneEncoder::Sender send);
+    explicit MicrophoneCapture(MicrophoneEncoder::Sender send, std::function<bool()> resetRequested = {});
     ~MicrophoneCapture() override;
     void setProtocolVersion(unsigned version) { Q_ASSERT(!isRunning()); m_ProtocolVersion = version; }
     void requestStop() { m_Stopping.store(true); }
@@ -22,6 +22,7 @@ protected:
 
 private:
     MicrophoneEncoder::Sender m_Send;
+    std::function<bool()> m_ResetRequested; // Host resumed a paused microphone.
     std::atomic<bool> m_Stopping{false};
     // Worker-only; runs never overlap, so restarts continue the session's sequence.
     unsigned m_ProtocolVersion = 1;

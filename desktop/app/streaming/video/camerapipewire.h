@@ -52,4 +52,5 @@ inline int cameraSelectNode(const std::vector<CameraNode>& nodes, const QString&
 enum class CameraPipeWireResult { NoCamera, Stopped, Failed, Retryable };
 CameraPipeWireResult cameraCapturePipeWire(CameraEncoder& encoder, const std::atomic<bool>& stopping,
                                           const CameraPacketizer::Sender& send, const QString& device = {},
-                                          const std::function<void(int, int)>& active = {}, bool reportErrors = true);
+                                          const std::function<void(int, int)>& active = {}, bool reportErrors = true,
+                                          const std::function<bool()>& keyframeRequested = {});

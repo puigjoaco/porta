@@ -4,6 +4,7 @@
  */
 #include "microphone.h"
 
+#include "capture_demand.h"
 #include "config.h"
 #include "logging.h"
 
@@ -211,6 +212,14 @@ namespace microphone {
         pw_thread_loop_unlock(loop);
       }
 
+      /**
+       * @brief Check whether any application currently records from this source.
+       * @return True while PipeWire runs the node, which it only does for a linked consumer.
+       */
+      bool consumed() const {
+        return streaming.load(std::memory_order_relaxed);
+      }
+
       /** @brief Clear queued speech immediately on mute or disconnect, preserving app links. */
       void silence() {
         std::lock_guard lock(mutex);
@@ -260,7 +269,17 @@ namespace microphone {
         pw_stream_queue_buffer(self.stream, b);
       }
 
-      inline static const pw_stream_events events {.version = PW_VERSION_STREAM_EVENTS, .process = process};  ///< Stream callbacks.
+      /**
+       * @brief Track whether a consumer runs the node; suspended and idle sources are not recorded.
+       * @param data Source instance registered with the PipeWire stream callbacks.
+       * @param state New stream state.
+       */
+      static void state_changed(void *data, pw_stream_state, pw_stream_state state, const char *) {
+        static_cast<source_t *>(data)->streaming.store(state == PW_STREAM_STATE_STREAMING, std::memory_order_relaxed);
+      }
+
+      inline static const pw_stream_events events {.version = PW_VERSION_STREAM_EVENTS, .state_changed = state_changed, .process = process};  ///< Stream callbacks.
+      std::atomic_bool streaming = false;  ///< A consumer runs the node.
       pw_thread_loop *loop = nullptr;  ///< Owned PipeWire loop.
       pw_stream *stream = nullptr;  ///< Owned PipeWire stream.
       bool running = false;  ///< Loop lifecycle.
@@ -336,8 +355,12 @@ namespace microphone {
     /** @brief Decode on a worker; the ENet thread only validates and queues packets. */
     class receiver_impl_t: public receiver_t {
     public:
-      /** @brief Start a session-local worker. */
-      receiver_impl_t():
+      /**
+       * @brief Start a session-local worker.
+       * @param demand Client accepts pause/resume while no app records.
+       */
+      explicit receiver_impl_t(bool demand):
+          demand(demand),
           worker([this](std::stop_token stop) {
             run(stop);
           }) {}
@@ -356,8 +379,16 @@ namespace microphone {
        */
       void push(frame_t frame) override {
         std::lock_guard lock(mutex);
-        queue.push(std::move(frame), clock::now());
+        const bool stop = !frame.active;
+        if (queue.push(std::move(frame), clock::now()) && demand) {
+          gate.data(stop, clock::now());
+        }
         wake.notify_all();
+      }
+
+      std::optional<bool> take_demand() override {
+        std::lock_guard lock(mutex);
+        return demand ? gate.take(clock::now()) : std::nullopt;
       }
 
     private:
@@ -399,6 +430,11 @@ namespace microphone {
             if (!source) {
               retry = clock::now() + std::chrono::seconds(2);
             }
+          }
+          if (demand && source) {
+            // Pause only on the node state: an app that records silence still gets every frame.
+            std::lock_guard lock(mutex);
+            gate.consumers(source->consumed(), clock::now());
           }
           if (live && source && (!was_active || count != previous_samples || generation != previous_generation)) {
             source->silence();
@@ -443,6 +479,8 @@ namespace microphone {
       std::mutex mutex;  ///< Protects network-to-worker queue.
       std::condition_variable wake;  ///< Packet and STOP notification.
       jitter_t queue;  ///< Bounded encrypted audio payload queue.
+      const bool demand;  ///< Negotiated capture demand.
+      capture_demand::gate_t gate {std::chrono::seconds(3), true};  ///< Pause/resume decisions; a paused client sends STOP.
       std::jthread worker;  ///< Joined before session teardown.
     };
   }  // namespace
@@ -451,11 +489,11 @@ namespace microphone {
     return true;
   }
 
-  std::unique_ptr<receiver_t> create() {
+  std::unique_ptr<receiver_t> create(bool demand) {
     if (claimed.exchange(true)) {
       return nullptr;
     }
-    return std::make_unique<receiver_impl_t>();
+    return std::make_unique<receiver_impl_t>(demand);
   }
 
   int guard(int fd) {
@@ -505,7 +543,7 @@ namespace microphone {
     return false;
   }
 
-  std::unique_ptr<receiver_t> create() {
+  std::unique_ptr<receiver_t> create(bool) {
     return nullptr;
   }
 

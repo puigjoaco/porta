@@ -322,6 +322,8 @@ Java_com_limelight_nvstream_jni_MoonBridge_encodeMicrophone(JNIEnv *env, jclass 
     unsigned char packet[1024];
     (*env)->GetShortArrayRegion(env, pcm, 0, count, samples);
     if ((*env)->ExceptionCheck(env)) return NULL;
+    // The host restarts its decoder when it resumes a paused microphone; match it.
+    if (LiTakeMicrophoneResetRequest()) opus_encoder_ctl((OpusEncoder*)(intptr_t)handle, OPUS_RESET_STATE);
     int length = opus_encode((OpusEncoder*)(intptr_t)handle, samples, count, packet, sizeof(packet));
     if (length <= 0) return NULL;
     jbyteArray output = (*env)->NewByteArray(env, length);
@@ -353,6 +355,11 @@ JNIEXPORT jint JNICALL
 Java_com_limelight_nvstream_jni_MoonBridge_sendResizeRequest(JNIEnv *env, jclass clazz, jint sequence, jint width, jint height) {
     if (width < 256 || width > 4096 || height < 256 || height > 4096) return -1;
     return LiSendResizeRequest((uint32_t)sequence, (uint16_t)width, (uint16_t)height);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_limelight_nvstream_jni_MoonBridge_takeCameraKeyframeRequest(JNIEnv *env, jclass clazz) {
+    return LiTakeCameraKeyframeRequest();
 }
 
 JNIEXPORT jboolean JNICALL

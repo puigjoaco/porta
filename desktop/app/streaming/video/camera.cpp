@@ -5,7 +5,8 @@
 #include <algorithm>
 #include <SDL.h>
 
-CameraCapture::CameraCapture(CameraPacketizer::Sender send) : m_Send(std::move(send))
+CameraCapture::CameraCapture(CameraPacketizer::Sender send, std::function<bool()> keyframeRequested)
+    : m_Send(std::move(send)), m_KeyframeRequested(std::move(keyframeRequested))
 {
     setObjectName("Porta camera");
 }
@@ -34,7 +35,7 @@ void CameraCapture::run()
         auto result = cameraCapturePipeWire(encoder, m_Stopping, m_Send, m_Device, [this, &attempts](int, int) {
             attempts = 0;
             if (stateChanged) stateChanged(true);
-        }, attempts == 0);
+        }, attempts == 0, m_KeyframeRequested);
         if (result != CameraPipeWireResult::Retryable && result != CameraPipeWireResult::NoCamera) {
             failed = result != CameraPipeWireResult::Stopped;
             break;
