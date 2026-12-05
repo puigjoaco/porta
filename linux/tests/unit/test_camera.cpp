@@ -181,3 +181,30 @@ TEST(Camera, ExplicitQueueInvalidationRequiresFreshIdr) {
   q.push(chunk(2));
   EXPECT_TRUE(q.push(chunk(2, 1)));
 }
+
+/** @brief A STOP reordered behind a camera restart must not disarm capture demand. */
+TEST(Camera, ReorderedStopBehindRestartKeepsDemandArmed) {
+  using namespace std::chrono_literals;
+  camera::assembler_t assembler;
+  capture_demand::gate_t gate {3s};
+  auto t = capture_demand::clock::now();
+  auto data = [](uint32_t sequence) {
+    camera::chunk_t c;
+    c.keyframe = true;
+    c.sequence = sequence;
+    c.count = 1;
+    c.data = "idr";
+    return c;
+  };
+  camera::chunk_t stop;
+  stop.stop = true;
+  stop.sequence = 5;
+  gate.consumers(false, t);
+  ASSERT_TRUE(camera::push_with_demand(assembler, gate, data(4), t));
+  camera::push_with_demand(assembler, gate, data(6), t);  // Restart overtakes the old STOP.
+  EXPECT_EQ(gate.take(t), false);
+  EXPECT_FALSE(camera::push_with_demand(assembler, gate, stop, t + 10ms));  // Late STOP is stale.
+  EXPECT_TRUE(gate.is_armed());
+  gate.consumers(true, t + 1s);  // An app opens the camera later: it must resume.
+  EXPECT_EQ(gate.take(t + 1s), true);
+}

@@ -58,6 +58,7 @@ struct Capture
     std::vector<CameraNode> nodes;
     QString defaultName, device;
     std::function<void(int, int)> active;
+    std::function<bool()> keyframeRequested;
     bool reportedActive = false;
     bool reportErrors;
     spa_video_info_raw format{};
@@ -68,8 +69,10 @@ struct Capture
     CameraFrameClock frameClock;
 
     Capture(CameraEncoder& encoder, const std::atomic<bool>& stopping, const CameraPacketizer::Sender& send,
-            const QString& device, const std::function<void(int, int)>& active, bool reportErrors) :
-        encoder(encoder), stopping(stopping), send(send), device(device), active(active), reportErrors(reportErrors) {}
+            const QString& device, const std::function<void(int, int)>& active, bool reportErrors,
+            const std::function<bool()>& keyframeRequested) :
+        encoder(encoder), stopping(stopping), send(send), device(device), active(active),
+        keyframeRequested(keyframeRequested), reportErrors(reportErrors) {}
 
     ~Capture()
     {
@@ -231,6 +234,8 @@ struct Capture
     void consume(const spa_buffer* buffer)
     {
         uint64_t now = clockUs();
+        // The host resumed a paused camera: make the next encoded frame an IDR.
+        if (keyframeRequested && keyframeRequested()) forceKey = true;
         auto* header = static_cast<spa_meta_header*>(spa_buffer_find_meta_data(buffer, SPA_META_Header, sizeof(spa_meta_header)));
         // Portal sources and relays may timestamp in a different clock domain.
         // Preserve source spacing, but measure frame age against our local origin.
@@ -365,9 +370,10 @@ struct Capture
 
 CameraPipeWireResult cameraCapturePipeWire(CameraEncoder& encoder, const std::atomic<bool>& stopping,
                                           const CameraPacketizer::Sender& send, const QString& device,
-                                          const std::function<void(int, int)>& active, bool reportErrors)
+                                          const std::function<void(int, int)>& active, bool reportErrors,
+                                          const std::function<bool()>& keyframeRequested)
 {
-    Capture capture{encoder, stopping, send, device, active, reportErrors};
+    Capture capture{encoder, stopping, send, device, active, reportErrors, keyframeRequested};
     const auto result = capture.run();
     return result == CameraPipeWireResult::Failed && capture.failed && capture.retryable ?
         CameraPipeWireResult::Retryable : result;

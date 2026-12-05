@@ -46,6 +46,7 @@ extern uint32_t SunshineFeatureFlags;
 extern uint32_t MicrophoneProtocolVersion;
 extern uint32_t CameraProtocolVersion;
 extern uint32_t ResizeProtocolVersion;
+extern uint32_t CaptureDemandProtocolVersion;
 
 // Encryption flags shared by Sunshine and Moonlight in RTSP
 #define SS_ENC_CONTROL_V2 0x01

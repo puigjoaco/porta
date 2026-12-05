@@ -58,8 +58,8 @@ of this migration.
 Ready Linux hosts advertise the exact SDP line `a=x-ss-camera.version:1` in DESCRIBE.
 The client requires that exact version, a Sunshine peer and negotiated control-v2
 AES-GCM encryption. Legacy/official peers receive no camera data. The host drops
-cleartext camera packets. No additional port or host-to-client back-channel is
-used.
+cleartext camera packets. No additional port is used; the only host-to-client
+message is the optional capture demand below.
 
 Each type **0x5506** control payload has this 24-byte header, followed by at most
 **768** Annex-B H.264 bytes. All integers are little endian.
@@ -83,6 +83,41 @@ UNRELIABLE_FRAGMENT, never reliable fragmentation. With encryption overhead,
 768-byte data chunks fit the 900-byte ENet MTU and the 1100-byte encrypted-control
 scratch buffer. A runtime bound guards the encrypted send path, including Release
 builds.
+
+## Capture demand v1
+
+A host with a ready microphone or camera also advertises `a=x-ss-capture.demand:1`.
+A client that supports it answers with the ANNOUNCE attribute
+`x-ss-capture.demand=1`; only then may the host send type **0x5509**: reliable,
+encrypted control, body `[1, kind, wanted, 0]` with kind 0 = microphone and
+1 = camera. Old clients and old hosts never see or send it and keep streaming
+continuously.
+
+The host pauses a capture while no application consumes it and resumes it as soon
+as one does. Microphone consumers are PipeWire links that run the
+`porta_microphone` node (stream state STREAMING). Camera consumers are capture
+readers of the loopback device, reported by v4l2loopback's client-usage event
+(`V4L2_EVENT_PRIVATE_START + 0x08E00001`). Resume is immediate; pause waits a
+3-second hangover after the last consumer leaves. Every re-arm (first data after
+creation or after a client STOP) re-sends the current state; stale reordered
+packets never change it. A camera pause is held until the device reports CAPTURE
+capabilities (a writer streams), so apps can always discover it; data that keeps
+arriving while paused repeats the pause at most once a second. If reader events
+stop, the host resumes the camera. While a client is armed the control loop polls
+every 10 ms instead of 150 ms.
+
+The client keeps capturing and encoding; only transport is gated, in common-c.
+A paused microphone sends one STOP (the host releases its jitter buffer) and then
+nothing; on resume, frames are held until the sender has reset its Opus encoder,
+and later audio carries a new 6-bit codec epoch in microphone flag bits 2–7. A
+newer epoch restarts the host's jitter buffer and decoder exactly as a STOP does,
+so both sides stay in step even when that STOP was lost or never sent; older-epoch
+frames are dropped. The epoch stays 0 unless capture demand resumed the client. A paused camera drops chunks silently;
+on resume the sender is asked for an IDR and chunks are held until its first chunk.
+An explicit STOP always passes and re-arms the client so the host sees new data.
+While the camera is paused, the host keeps a local 5 fps black writer on the
+device so apps can still discover it with exclusive capabilities; the first IDR
+replaces it. Bitrate, resolution, frame rate and GOP are unchanged.
 
 ## Capture, loss and lifecycle
 
