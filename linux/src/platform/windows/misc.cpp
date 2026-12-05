@@ -1458,21 +1458,26 @@ namespace platf {
 
     std::vector<WSABUF> bufs((send_info.headers ? send_info.block_count : 1) * max_bufs_per_msg);
     DWORD bufcount = 0;
+    const bool has_short_tail = send_info.last_payload_size != 0 && send_info.last_payload_size < send_info.payload_size;
+    const size_t tail_payload_size = has_short_tail ? send_info.last_payload_size : send_info.payload_size;
     if (send_info.headers) {
       // Interleave buffers for headers and payloads
-      for (auto i = 0; i < send_info.block_count; i++) {
+      for (size_t i = 0; i < send_info.block_count; i++) {
         bufs[bufcount].buf = (char *) &send_info.headers[(send_info.block_offset + i) * send_info.header_size];
         bufs[bufcount].len = send_info.header_size;
         bufcount++;
         auto payload_desc = send_info.buffer_for_payload_offset((send_info.block_offset + i) * send_info.payload_size);
         bufs[bufcount].buf = (char *) payload_desc.buffer;
-        bufs[bufcount].len = send_info.payload_size;
+        bufs[bufcount].len = send_info.payload_size_for_block(i);
         bufcount++;
       }
     } else {
       // Translate buffer descriptors into WSABUFs
       auto payload_offset = send_info.block_offset * send_info.payload_size;
-      auto payload_length = payload_offset + (send_info.block_count * send_info.payload_size);
+      auto payload_bytes = has_short_tail
+                             ? ((send_info.block_count - 1) * send_info.payload_size + tail_payload_size)
+                             : (send_info.block_count * send_info.payload_size);
+      auto payload_length = payload_offset + payload_bytes;
       while (payload_offset < payload_length) {
         auto payload_desc = send_info.buffer_for_payload_offset(payload_offset);
         bufs[bufcount].buf = (char *) payload_desc.buffer;

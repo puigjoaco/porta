@@ -1308,6 +1308,8 @@ namespace rtsp_stream {
     stream::config_t config;
     config.touch_mouse_source = args.contains("x-ss-input.touchMouseSource"sv) &&
                                 args.at("x-ss-input.touchMouseSource"sv) == "1"sv;
+    config.fec_short_parity = args.contains("x-ss-video[0].fecShortParity"sv) &&
+                              args.at("x-ss-video[0].fecShortParity"sv) == "1"sv;
     config.monitor.virtual_display_scale = session.virtual_display_scale;
 
     std::int64_t configuredBitrateKbps;

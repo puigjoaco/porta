@@ -730,8 +730,12 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
     LC_ASSERT_VT(fecCurrentBlockNumber == queue->multiFecCurrentBlockNumber);
     LC_ASSERT_VT(((nvPacket->multiFecBlocks >> 6) & 0x3) == queue->multiFecLastBlockNumber);
 
-    LC_ASSERT_VT((nvPacket->flags & FLAG_EOF) || length - dataOffset == StreamConfig.packetSize);
-    if (!queuePacket(queue, packetEntry, packet, length, !isBefore16(packet->sequenceNumber, queue->bufferFirstParitySequenceNumber), false)) {
+    bool isParity = !isBefore16(packet->sequenceNumber, queue->bufferFirstParitySequenceNumber);
+
+    // Only the FLAG_EOF data shard and (with x-ss-video[0].fecShortParity) parity may be short.
+    // A parity packet's flags byte is Reed-Solomon output, so it says nothing about EOF.
+    LC_ASSERT_VT((nvPacket->flags & FLAG_EOF) || isParity || length - dataOffset == StreamConfig.packetSize);
+    if (!queuePacket(queue, packetEntry, packet, length, isParity, false)) {
         return RTPF_RET_REJECTED;
     }
     else {
