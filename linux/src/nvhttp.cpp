@@ -92,6 +92,15 @@ namespace nvhttp {
       context.set_options(boost::asio::ssl::context::no_tlsv1_1);
       context.use_certificate_chain_file(certification_file);
       context.use_private_key_file(private_key_file, boost::asio::ssl::context::pem);
+      // OpenSSL keeps a server session cache and issues tickets by default. With
+      // client verification on and no session ID context, every resumption
+      // attempt (TLS 1.2 session ID or TLS 1.3 PSK) aborts the handshake with an
+      // internal_error alert (ssl_get_prev_session: "session id context
+      // uninitialized"). Clients that share one TLS context across connections
+      // resume, so name the context: the client certificate is kept in the
+      // session and every request is still verified against the paired clients.
+      static constexpr unsigned char session_id_context[] = "porta-nvhttp";
+      SSL_CTX_set_session_id_context(context.native_handle(), session_id_context, sizeof(session_id_context) - 1);
     }
 
     /**

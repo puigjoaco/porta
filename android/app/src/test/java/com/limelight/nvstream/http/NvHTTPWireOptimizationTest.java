@@ -70,7 +70,7 @@ public class NvHTTPWireOptimizationTest {
         SSLSocketFactory sf1 = first.getSslSocketFactoryForTesting();
         SSLSocketFactory sf2 = second.getSslSocketFactoryForTesting();
         assertNotNull(sf1);
-        assertSame("Pinned SSLSocketFactory must be cached and reused for TLS session resumption", sf1, sf2);
+        assertSame("Pinned SSLSocketFactory must be cached so pooled connections can be reused", sf1, sf2);
     }
 
     @Test

@@ -262,12 +262,81 @@ public class NvHTTP {
     }
 
     private static SSLSocketFactory createSslSocketFactory(X509KeyManager km, X509TrustManager tm) {
-        try {
-            SSLContext sc = SSLContext.getInstance("TLS");
-            sc.init(new KeyManager[] { km }, new TrustManager[] { tm }, new SecureRandom());
-            return sc.getSocketFactory();
-        } catch (NoSuchAlgorithmException | KeyManagementException e) {
-            throw new RuntimeException(e);
+        return new NoResumptionSslSocketFactory(km, tm);
+    }
+
+    /**
+     * Builds every TLS socket from its own new SSLContext, so a new connection never
+     * offers an earlier TLS session for resumption.
+     *
+     * Porta and Sunshine hosts require a client certificate but, before the host fix,
+     * did not set an OpenSSL session ID context; such a host answers any resumption
+     * attempt (TLS 1.2 session ID or TLS 1.3 ticket) with an internal_error alert and
+     * the request fails. A shared SSLContext caches the session of the first
+     * connection and offers it on the next one (launch/resume after a poll).
+     * Creating the context per socket is what clients did before keep-alive, so new
+     * connections cost exactly what they always did; the factory instance itself
+     * stays cached, which is what OkHttp's connection pool keys reuse on.
+     */
+    static final class NoResumptionSslSocketFactory extends SSLSocketFactory {
+        private final KeyManager[] keyManagers;
+        private final TrustManager[] trustManagers;
+        private final SSLSocketFactory defaults;
+
+        NoResumptionSslSocketFactory(X509KeyManager km, X509TrustManager tm) {
+            this.keyManagers = new KeyManager[] { km };
+            this.trustManagers = new TrustManager[] { tm };
+            this.defaults = newContextFactory();
+        }
+
+        private SSLSocketFactory newContextFactory() {
+            try {
+                SSLContext sc = SSLContext.getInstance("TLS");
+                sc.init(keyManagers, trustManagers, new SecureRandom());
+                return sc.getSocketFactory();
+            } catch (NoSuchAlgorithmException | KeyManagementException e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        @Override
+        public String[] getDefaultCipherSuites() {
+            return defaults.getDefaultCipherSuites();
+        }
+
+        @Override
+        public String[] getSupportedCipherSuites() {
+            return defaults.getSupportedCipherSuites();
+        }
+
+        @Override
+        public Socket createSocket() throws IOException {
+            return newContextFactory().createSocket();
+        }
+
+        @Override
+        public Socket createSocket(Socket s, String host, int port, boolean autoClose) throws IOException {
+            return newContextFactory().createSocket(s, host, port, autoClose);
+        }
+
+        @Override
+        public Socket createSocket(String host, int port) throws IOException {
+            return newContextFactory().createSocket(host, port);
+        }
+
+        @Override
+        public Socket createSocket(String host, int port, InetAddress localHost, int localPort) throws IOException {
+            return newContextFactory().createSocket(host, port, localHost, localPort);
+        }
+
+        @Override
+        public Socket createSocket(InetAddress host, int port) throws IOException {
+            return newContextFactory().createSocket(host, port);
+        }
+
+        @Override
+        public Socket createSocket(InetAddress address, int port, InetAddress localAddress, int localPort) throws IOException {
+            return newContextFactory().createSocket(address, port, localAddress, localPort);
         }
     }
 
@@ -685,8 +754,9 @@ public class NvHTTP {
         }
     }
 
-    // The cached SSLContext/SSLSocketFactory stays attached to the client, so TLS
-    // session resumption works. Connections are reused only for identified non-GFE
+    // The cached SSLSocketFactory stays attached to the client, so OkHttp can reuse
+    // pooled connections (each new connection still does a full handshake, see
+    // NoResumptionSslSocketFactory). Connections are reused only for identified non-GFE
     // endpoints and only for calls with a read timeout; everything else gets the
     // old one-connection-per-request behaviour.
     private OkHttpClient performAndroidTlsHack(OkHttpClient client, HttpUrl url) {
