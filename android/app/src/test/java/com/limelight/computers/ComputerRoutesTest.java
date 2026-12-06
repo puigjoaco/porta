@@ -114,7 +114,7 @@ public class ComputerRoutesTest {
 
     @Test public void publicAndTailscaleRoutesNeverLearnThePhonesPublicIp() {
         ComputerDetails c = host();
-        for (String address : new String[]{"203.0.113.10", "100.97.8.59"}) {
+        for (String address : new String[]{"203.0.113.10", "100.64.10.1"}) {
             c.activeAddress = new AddressTuple(address, 47989);
             service.refreshExternalAddress(c);
         }
@@ -152,7 +152,7 @@ public class ComputerRoutesTest {
                 ReflectionHelpers.ClassParameter.from(ComputerDetails.class, saved));
         doAnswer(invocation -> {
             ComputerDetails response = host();
-            response.localAddress = new AddressTuple("100.97.8.59", 47989);
+            response.localAddress = new AddressTuple("100.64.10.1", 47989);
             response.activeAddressIsTailscale = true;
             return response;
         }).when(service).tryPollIp(any(), any());
@@ -172,7 +172,7 @@ public class ComputerRoutesTest {
 
     @Test public void fasterPublicResponseDoesNotBeatLocalOrManual() throws Exception {
         ComputerDetails c = host();
-        c.manualAddress = new AddressTuple("100.97.8.59", 47989);
+        c.manualAddress = new AddressTuple("100.64.10.1", 47989);
         c.remoteAddress = new AddressTuple("203.0.113.10", 47989);
         for (boolean localAvailable : new boolean[]{true, false}) {
             CountDownLatch publicAnswered = new CountDownLatch(1);
@@ -189,7 +189,7 @@ public class ComputerRoutesTest {
 
     @Test public void publicFallbackWorksWhenLocalAndManualFail() throws Exception {
         ComputerDetails c = host();
-        c.manualAddress = new AddressTuple("100.97.8.59", 47989);
+        c.manualAddress = new AddressTuple("100.64.10.1", 47989);
         c.remoteAddress = new AddressTuple("203.0.113.10", 47989);
         doAnswer(invocation -> c.remoteAddress.equals(invocation.getArgument(1)) ? host() : null)
                 .when(service).tryPollIp(any(), any());
@@ -269,7 +269,7 @@ public class ComputerRoutesTest {
 
     @Test public void onlineHostOnPreferredAddressPollsOnlyThatAddress() throws Exception {
         ComputerDetails c = host();
-        c.manualAddress = new AddressTuple("100.97.8.59", 47989);
+        c.manualAddress = new AddressTuple("100.64.10.1", 47989);
         c.remoteAddress = new AddressTuple("203.0.113.10", 47989);
         c.ipv6Address = new AddressTuple("2001:db8::1", 47989);
         c.activeAddress = c.localAddress;
@@ -287,7 +287,7 @@ public class ComputerRoutesTest {
 
     @Test public void activeAddressFailureFailsOverWithinTheSamePoll() throws Exception {
         ComputerDetails c = host();
-        c.manualAddress = new AddressTuple("100.97.8.59", 47989);
+        c.manualAddress = new AddressTuple("100.64.10.1", 47989);
         c.activeAddress = c.localAddress;
         c.state = ComputerDetails.State.ONLINE;
 
@@ -305,7 +305,7 @@ public class ComputerRoutesTest {
 
     @Test public void slowActiveAddressStartsTheOtherAddressesWithoutWaitingForIt() throws Exception {
         ComputerDetails c = host();
-        c.manualAddress = new AddressTuple("100.97.8.59", 47989);
+        c.manualAddress = new AddressTuple("100.64.10.1", 47989);
         c.activeAddress = c.localAddress;
         c.state = ComputerDetails.State.ONLINE;
         CountDownLatch manualPolled = new CountDownLatch(1);
@@ -333,7 +333,7 @@ public class ComputerRoutesTest {
 
     @Test public void onlineHostOnNonPreferredAddressStillLooksForTheLan() throws Exception {
         ComputerDetails c = host();
-        c.manualAddress = new AddressTuple("100.97.8.59", 47989);
+        c.manualAddress = new AddressTuple("100.64.10.1", 47989);
         c.activeAddress = c.manualAddress;
         c.state = ComputerDetails.State.ONLINE;
 
