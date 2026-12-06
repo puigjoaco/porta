@@ -513,6 +513,123 @@ TEST(NvHttpKeepAliveTest, PairedHttpsConnectionIsReauthorizedOnEveryRequest) {
   fresh.lowest_layer().close();
 }
 
+// A client that keeps one TLS context (Android since keep-alive) offers the
+// previous session on its next connection. The host must resume it, or at
+// least complete a handshake, instead of sending an internal_error alert, and
+// a resumed connection must still be authorized against the paired clients.
+class NvHttpTlsResumptionTest: public ::testing::TestWithParam<int> {};
+
+TEST_P(NvHttpTlsResumptionTest, PairedClientResumesAndStaysAuthorized) {
+  const int tls_version = GetParam();
+  const auto dir = fs::temp_directory_path() / ("porta_http_tls_resume_" + std::to_string(tls_version));
+  fs::create_directories(dir);
+  auto cleanup = util::fail_guard([&] {
+    nvhttp::test_support::reset_client_state();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+  });
+  const auto server_creds = crypto::gen_creds("PortaResumeHost", 2048);
+  const auto client_creds = crypto::gen_creds("PortaResumeClient", 2048);
+  const auto write_file = [&](const char *name, const std::string &content) {
+    const auto path = (dir / name).string();
+    std::ofstream(path) << content;
+    return path;
+  };
+  const auto server_cert = write_file("server-cert.pem", server_creds.x509);
+  const auto server_key = write_file("server-key.pem", server_creds.pkey);
+
+  nvhttp::test_support::reset_client_state();
+  ASSERT_FALSE(nvhttp::test_support::add_client("resume", client_creds.x509, true).empty());
+
+  auto server = nvhttp::test_support::paired_poll_server(server_cert, server_key);
+  std::promise<unsigned short> port_promise;
+  auto port_future = port_promise.get_future();
+  std::jthread server_thread([&] {
+    server->start([&](unsigned short bound) {
+      port_promise.set_value(bound);
+    });
+  });
+  auto stop = util::fail_guard([&] {
+    server->stop();
+  });
+  const unsigned short port = port_future.get();
+
+  boost::asio::io_context ioc;
+  boost::asio::ssl::context ctx(boost::asio::ssl::context::tls_client);
+  ctx.use_certificate(boost::asio::buffer(client_creds.x509), boost::asio::ssl::context::pem);
+  ctx.use_private_key(boost::asio::buffer(client_creds.pkey), boost::asio::ssl::context::pem);
+  ctx.set_verify_mode(boost::asio::ssl::verify_none);
+  SSL_CTX_set_min_proto_version(ctx.native_handle(), tls_version);
+  SSL_CTX_set_max_proto_version(ctx.native_handle(), tls_version);
+
+  using stream_t = boost::asio::ssl::stream<boost::asio::ip::tcp::socket>;
+  const auto serverinfo = [](stream_t &stream) {
+    const std::string request =
+      "GET /serverinfo?uniqueid=0123456789ABCDEF HTTP/1.1\r\n"
+      "Host: 127.0.0.1\r\n"
+      "Connection: close\r\n\r\n";
+    boost::asio::write(stream, boost::asio::buffer(request));
+    return read_raw_http_response(stream);
+  };
+  // One request per connection, like launch/resume; returns the session to offer next.
+  const auto request_with = [&](SSL_SESSION *offer, bool &reused, boost::system::error_code &handshake_error) {
+    stream_t stream(ioc, ctx);
+    stream.lowest_layer().connect({boost::asio::ip::make_address("127.0.0.1"), port});
+    if (offer) {
+      SSL_set_session(stream.native_handle(), offer);
+    }
+    stream.handshake(boost::asio::ssl::stream_base::client, handshake_error);
+    RawHttpResponse response;
+    SSL_SESSION *next = nullptr;
+    if (!handshake_error) {
+      reused = SSL_session_reused(stream.native_handle()) == 1;
+      response = serverinfo(stream);
+      // TLS 1.3 tickets arrive after the handshake; read them before saving the session.
+      next = SSL_get1_session(stream.native_handle());
+    }
+    boost::system::error_code ignored;
+    // A clean close_notify keeps the session resumable (OpenSSL drops sessions of
+    // connections freed without one).
+    stream.shutdown(ignored);
+    stream.lowest_layer().close(ignored);
+    return std::make_pair(response, next);
+  };
+
+  bool reused = false;
+  boost::system::error_code error;
+  auto [first, session] = request_with(nullptr, reused, error);
+  ASSERT_FALSE(error) << error.message();
+  ASSERT_EQ(first.status_code, 200);
+  EXPECT_NE(first.body.find("<PairStatus>1</PairStatus>"), std::string::npos);
+  ASSERT_NE(session, nullptr);
+  auto free_session = util::fail_guard([&] {
+    SSL_SESSION_free(session);
+  });
+  ASSERT_TRUE(SSL_SESSION_is_resumable(session));
+
+  // Without a session ID context the host aborts here with alert 80 (internal_error).
+  auto [resumed, ignored_session] = request_with(session, reused, error);
+  SSL_SESSION_free(ignored_session);
+  ASSERT_FALSE(error) << "resumed handshake failed: " << error.message();
+  EXPECT_TRUE(reused);
+  ASSERT_EQ(resumed.status_code, 200);
+  EXPECT_NE(resumed.body.find("<PairStatus>1</PairStatus>"), std::string::npos);
+
+  // The resumed session carries the client certificate, so unpairing still
+  // refuses the next resumed connection.
+  nvhttp::test_support::reset_client_state();
+  auto [refused, refused_session] = request_with(session, reused, error);
+  SSL_SESSION_free(refused_session);
+  ASSERT_FALSE(error) << error.message();
+  ASSERT_EQ(refused.status_code, 200);
+  EXPECT_NE(refused.body.find("status_code=\"401\""), std::string::npos);
+  EXPECT_EQ(refused.body.find("<PairStatus>1</PairStatus>"), std::string::npos);
+}
+
+INSTANTIATE_TEST_SUITE_P(TlsVersions, NvHttpTlsResumptionTest, ::testing::Values(TLS1_2_VERSION, TLS1_3_VERSION), [](const auto &info) {
+  return info.param == TLS1_3_VERSION ? std::string {"Tls13"} : std::string {"Tls12"};
+});
+
 namespace {
   /// Loopback transmit bytes of this process's network namespace (each packet counted once).
   std::uint64_t loopback_tx_bytes() {
