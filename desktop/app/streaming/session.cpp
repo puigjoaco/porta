@@ -247,7 +247,8 @@ void Session::clConnectionStatusUpdate(int connectionStatus)
 
 void Session::renderSlowConnectionChip()
 {
-    if (m_CaptureChipUntil != 0 || m_MicrophoneState == CaptureMuted) { renderCaptureChip(); return; }
+    if (m_CaptureChipUntil != 0 || m_MicrophoneState == CaptureMuted ||
+        m_CameraState == CaptureUnavailable || m_CameraState == CaptureSystemBlocked) { renderCaptureChip(); return; }
     m_OverlayManager.updateOverlayImage(Overlay::OverlayNotice,
                                         PortaOverlay::renderSlowConnectionChip(m_OverlayPixelWidth,
                                                                                m_OverlayScalePermille / 1000.0,
@@ -269,8 +270,8 @@ static void postCaptureState(bool camera, int state)
 void Session::captureStateChanged(bool camera, int state)
 {
     (camera ? m_CameraState : m_MicrophoneState) = state;
-    if (state == CaptureStarting) (camera ? m_CameraEnabled : m_MicrophoneEnabled) = true;
-    if (state == CaptureUnavailable) (camera ? m_CameraEnabled : m_MicrophoneEnabled) = false;
+    if (!camera && state == CaptureStarting) m_MicrophoneEnabled = true;
+    if (!camera && state == CaptureUnavailable) m_MicrophoneEnabled = false;
     if (m_CaptureChipUntil == 0) m_CaptureChipShownAt = SDL_GetTicks();
     m_CaptureChipUntil = SDL_GetTicks() + 5000;
     renderCaptureChip();
@@ -293,7 +294,7 @@ void Session::renderCaptureChip()
     m_CaptureChipGeneration=++sequence;
     const auto now=SDL_GetTicks();
     const auto frame=PortaOverlay::captureAnimationFrame(now,m_CaptureChipShownAt,m_CaptureChipUntil,
-        m_MicrophoneState==CaptureMuted,m_ChipReducedMotion,
+        m_MicrophoneState==CaptureMuted || m_CameraState==CaptureUnavailable || m_CameraState==CaptureSystemBlocked,m_ChipReducedMotion,
         m_MicrophoneState==CaptureStarting || m_MicrophoneState==CaptureStopping ||
         m_CameraState==CaptureStarting || m_CameraState==CaptureStopping);
     if (!frame.visible) {
@@ -332,16 +333,11 @@ void Session::toggleMicrophone()
 void Session::toggleCamera()
 {
 #if defined(Q_OS_LINUX) && defined(HAVE_FFMPEG)
-    if (m_CameraEnabled) {
-        m_CameraEnabled = false;
-        m_Camera.requestStop();
-        captureStateChanged(true, CaptureStopping);
-    }
-    else if (!LiSupportsCamera()) captureStateChanged(true, CaptureUnsupported);
-    else if (!m_Camera.isRunning()) {
-        m_CameraEnabled = true;
-        captureStateChanged(true, CaptureStarting);
-        m_Camera.begin(m_Preferences->cameraDevice);
+    if (m_Camera.systemBlocked()) return;
+    if (!LiSupportsCamera()) captureStateChanged(true, CaptureUnsupported);
+    else {
+        m_CameraEnabled = !m_CameraEnabled;
+        m_Camera.setBlocked(!m_CameraEnabled);
     }
 #endif
 }
@@ -362,7 +358,8 @@ void Session::updateOverlayGeometry()
     m_OverlayPixelWidth = pixelWidth;
     m_OverlayScalePermille = qRound(1000.0 * pixelWidth / logicalWidth);
 
-    if (m_CaptureChipUntil != 0 || m_MicrophoneState == CaptureMuted) renderCaptureChip();
+    if (m_CaptureChipUntil != 0 || m_MicrophoneState == CaptureMuted ||
+        m_CameraState == CaptureUnavailable || m_CameraState == CaptureSystemBlocked) renderCaptureChip();
 
     // Re-render visible overlays for the new width.
     if (m_GestureHintState >= GHS_FADING_IN && m_GestureHintState <= GHS_FADING_OUT) {
@@ -869,7 +866,7 @@ Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *prefere
 #ifdef Q_OS_LINUX
       m_Microphone(LiSendMicrophoneFrame, LiTakeMicrophoneResetRequest),
 #ifdef HAVE_FFMPEG
-      m_Camera(LiSendCameraChunk, LiTakeCameraKeyframeRequest),
+      m_Camera(LiSendCameraChunk, LiTakeCameraKeyframeRequest, LiIsCameraCaptureWanted),
 #endif
 #endif
       m_OpusDecoder(nullptr),
@@ -2134,12 +2131,24 @@ bool Session::startConnectionAsync()
         else postCaptureState(false, CaptureUnsupported);
     }
 #ifdef HAVE_FFMPEG
-    m_Camera.stateChanged = [](bool active) { postCaptureState(true, active ? CaptureActive : CaptureUnavailable); };
+    m_Camera.statusChanged = [](CameraCapture::Status status) {
+        int state = CaptureOff;
+        switch (status) {
+        case CameraCapture::Status::Starting: state = CaptureStarting; break;
+        case CameraCapture::Status::Active: state = CaptureActive; break;
+        case CameraCapture::Status::Unavailable: state = CaptureUnavailable; break;
+        case CameraCapture::Status::SystemBlocked: state = CaptureSystemBlocked; break;
+        case CameraCapture::Status::UserBlocked: case CameraCapture::Status::Paused: break;
+        }
+        postCaptureState(true, state);
+    };
     connect(&m_Camera, &QThread::finished, &m_Camera, [] { postCaptureState(true, CaptureOff); }, Qt::DirectConnection);
-    if (!m_InterruptRequested && m_Preferences->camera) {
+    if (!m_InterruptRequested) {
         if (LiSupportsCamera()) {
-            postCaptureState(true, CaptureStarting);
-            m_Camera.begin(m_Preferences->cameraDevice);
+            // Preserve a saved user off as the initial block, while policy
+            // supervision stays alive for the session shortcut to unblock it.
+            m_CameraEnabled = m_Preferences->camera;
+            m_Camera.begin(m_Preferences->cameraDevice, !m_CameraEnabled);
         }
         else postCaptureState(true, CaptureUnsupported);
     }
@@ -2538,7 +2547,7 @@ void Session::exec()
                 const int state = int(uintptr_t(event.user.data2));
                 if ((state == CaptureActive || state == CaptureMuted) && !(camera ? m_CameraEnabled : m_MicrophoneEnabled)) break;
                 // A finished notification must not hide the preceding failure.
-                if (state != CaptureOff || (camera ? m_CameraState : m_MicrophoneState) != CaptureUnavailable)
+                if (camera || state != CaptureOff || m_MicrophoneState != CaptureUnavailable)
                     captureStateChanged(camera, state);
                 break;
             }

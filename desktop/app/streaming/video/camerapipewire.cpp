@@ -7,6 +7,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonObject>
+#include <QThread>
 #include <pipewire/pipewire.h>
 #include <pipewire/extensions/metadata.h>
 #include <spa/param/video/format-utils.h>
@@ -58,11 +59,13 @@ struct Capture
     std::vector<CameraNode> nodes;
     QString defaultName, device;
     std::function<void(int, int)> active;
-    std::function<bool()> keyframeRequested;
+    std::function<bool()> keyframeRequested, cancellation;
+    uint64_t registryRevision = 0;
     bool reportedActive = false;
     bool reportErrors;
     spa_video_info_raw format{};
     bool failed = false, retryable = true, forceKey = true, connected = false;
+    bool selectionChanged = false;
     int done = -1;
     uint32_t selected = PW_ID_ANY;
     uint64_t lastSent = 0, lastFrame = 0;
@@ -70,9 +73,11 @@ struct Capture
 
     Capture(CameraEncoder& encoder, const std::atomic<bool>& stopping, const CameraPacketizer::Sender& send,
             const QString& device, const std::function<void(int, int)>& active, bool reportErrors,
-            const std::function<bool()>& keyframeRequested) :
+            const std::function<bool()>& keyframeRequested, const std::function<bool()>& cancellation) :
         encoder(encoder), stopping(stopping), send(send), device(device), active(active),
-        keyframeRequested(keyframeRequested), reportErrors(reportErrors) {}
+        keyframeRequested(keyframeRequested), cancellation(cancellation), reportErrors(reportErrors) {}
+
+    bool cancelled() const { return stopping.load() || (cancellation && cancellation()); }
 
     ~Capture()
     {
@@ -90,11 +95,11 @@ struct Capture
 
     CameraPipeWireResult fail(const char* reason)
     {
-        if (!failed && !stopping.load() && reportErrors) {
+        if (!failed && !cancelled() && reportErrors) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Camera unavailable: %s; continuing stream", reason);
         }
         failed = true;
-        return stopping.load() ? CameraPipeWireResult::Stopped : CameraPipeWireResult::Failed;
+        return cancelled() ? CameraPipeWireResult::Stopped : CameraPipeWireResult::Failed;
     }
 
     static void coreDone(void* data, uint32_t id, int seq)
@@ -115,8 +120,14 @@ struct Capture
     static int property(void* data, uint32_t subject, const char* key, const char*, const char* value)
     {
         if (subject == PW_ID_CORE && (!key || std::strcmp(key, "default.video.source") == 0)) {
-            static_cast<Capture*>(data)->defaultName = value ?
+            auto& self = *static_cast<Capture*>(data);
+            const QString previous = self.defaultName;
+            self.defaultName = value ?
                 QJsonDocument::fromJson(value).object().value("name").toString() : QString();
+            if (self.defaultName != previous) {
+                ++self.registryRevision;
+                self.reselect();
+            }
         }
         return 0;
     }
@@ -152,29 +163,44 @@ struct Capture
                 QFile card("/sys/class/video4linux/" + basename + "/name");
                 if (card.open(QIODevice::ReadOnly)) label = QString::fromUtf8(card.readAll()).trimmed();
             }
+            ++self.registryRevision;
             self.nodes.push_back({id, target, prop(PW_KEY_NODE_NAME), prop(PW_KEY_NODE_DESCRIPTION),
                                   prop(PW_KEY_PRIORITY_SESSION).toInt(), label});
+            self.reselect();
         }
     }
 
     static void globalRemove(void* data, uint32_t id)
     {
         auto& self = *static_cast<Capture*>(data);
+        if (std::any_of(self.nodes.begin(), self.nodes.end(), [id](const CameraNode& node) { return node.id == id; }))
+            ++self.registryRevision;
         self.nodes.erase(std::remove_if(self.nodes.begin(), self.nodes.end(),
                                        [id](const CameraNode& node) { return node.id == id; }), self.nodes.end());
+        self.reselect();
         if (id == self.selected) self.fail("camera device was removed");
+    }
+
+    void reselect()
+    {
+        if (selected == PW_ID_ANY) return;
+        const int best = cameraSelectNode(nodes, defaultName, device);
+        if (best >= 0 && nodes[best].id != selected) {
+            selectionChanged = true;
+            fail("selected/default camera changed");
+        }
     }
 
     bool sync()
     {
         int seq = pw_core_sync(core, PW_ID_CORE, 0);
         uint64_t deadline = clockUs() + 1500000;
-        while (!failed && !stopping.load() && done != seq && clockUs() < deadline) {
+        while (!failed && !cancelled() && done != seq && clockUs() < deadline) {
             int result = pw_loop_iterate(pw_main_loop_get_loop(loop), 50);
             if (result < 0 && result != -EINTR) fail("PipeWire event processing failed");
         }
-        if (!failed && !stopping.load() && done != seq) fail("PipeWire enumeration timed out");
-        return !failed && !stopping.load() && done == seq;
+        if (!failed && !cancelled() && done != seq) fail("PipeWire enumeration timed out");
+        return !failed && !cancelled() && done == seq;
     }
 
     static void stateChanged(void* data, pw_stream_state, pw_stream_state state, const char* error)
@@ -218,6 +244,7 @@ struct Capture
     static void process(void* data)
     {
         auto& self = *static_cast<Capture*>(data);
+        if (self.cancelled()) return;
         pw_buffer* latest = nullptr;
         // Drop queued older images before spending time on conversion and encoding.
         for (unsigned i = 0; i < 8; ++i) {
@@ -227,7 +254,7 @@ struct Capture
             latest = next;
         }
         if (!latest) return;
-        if (!self.failed && !self.stopping.load()) self.consume(latest->buffer);
+        if (!self.failed && !self.cancelled()) self.consume(latest->buffer);
         pw_stream_queue_buffer(self.stream, latest);
     }
 
@@ -265,7 +292,7 @@ struct Capture
                            format.color_matrix == SPA_VIDEO_COLOR_MATRIX_SMPTE240M ? AVCOL_SPC_SMPTE240M : AVCOL_SPC_SMPTE170M;
         bool sendFailed = false;
         if (!encoder.encodeRaw(frame, captured, forceKey, [this, &sendFailed](const unsigned char* packet, int length) {
-            if (stopping.load()) return -1;
+            if (cancelled()) return -1;
             int result = send(packet, length);
             sendFailed = result != 0;
             return result;
@@ -282,6 +309,20 @@ struct Capture
         forceKey = clockUs() - now > 33333;
     }
 
+    void waitForChange()
+    {
+        if (stream) { pw_stream_destroy(stream); stream = nullptr; }
+        if (!retryable || selectionChanged) return;
+        const auto revision = registryRevision;
+        const auto deadline = clockUs() + 30000000;
+        // Retain only registry observation: no video stream/link or dequeue
+        // callback exists during this wait. Hotplug/default changes retry at once.
+        while (!cancelled() && registryRevision == revision && clockUs() < deadline) {
+            if (loop) pw_loop_iterate(pw_main_loop_get_loop(loop), 50);
+            else QThread::msleep(50);
+        }
+    }
+
     CameraPipeWireResult run()
     {
         // pw_init is process-wide. Never pw_deinit while other libraries may use it.
@@ -293,9 +334,12 @@ struct Capture
         context = pw_context_new(pw_main_loop_get_loop(loop), nullptr, 0);
         if (!context) return fail("PipeWire context initialization failed");
         CameraPortal portal;
-        int fd = portal.open(stopping, reportErrors);
-        if (fd < 0) return stopping.load() ? CameraPipeWireResult::Stopped :
-            portal.retryable() ? CameraPipeWireResult::Retryable : CameraPipeWireResult::Failed;
+        int fd = portal.open(stopping, reportErrors, [this] { return cancelled(); });
+        if (fd < 0) {
+            retryable = portal.retryable();
+            return cancelled() ? CameraPipeWireResult::Stopped :
+                retryable ? CameraPipeWireResult::Retryable : CameraPipeWireResult::Failed;
+        }
         // PipeWire takes ownership, including on connection failure.
         core = pw_context_connect_fd(context, fd, nullptr, 0);
         if (!core) return fail("portal PipeWire connection failed");
@@ -311,17 +355,17 @@ struct Capture
         }();
         pw_registry_add_listener(registry, &registryListener, &registryEvents, this);
         // The second round trip includes the default metadata bound during enumeration.
-        if (!sync() || !sync()) return stopping.load() ? CameraPipeWireResult::Stopped : CameraPipeWireResult::Failed;
+        if (!sync() || !sync()) return cancelled() ? CameraPipeWireResult::Stopped : CameraPipeWireResult::Failed;
         // A core sync orders the server's registry events, not WirePlumber's
         // asynchronous portal permission update. Camera globals may arrive later.
         int best = cameraSelectNode(nodes, defaultName, device);
         uint64_t deadline = clockUs() + 5000000;
-        while (best < 0 && !failed && !stopping.load() && clockUs() < deadline) {
+        while (best < 0 && !failed && !cancelled() && clockUs() < deadline) {
             int result = pw_loop_iterate(pw_main_loop_get_loop(loop), 50);
             if (result < 0 && result != -EINTR) fail("PipeWire event processing failed");
             best = cameraSelectNode(nodes, defaultName, device);
         }
-        if (stopping.load()) return CameraPipeWireResult::Stopped;
+        if (cancelled()) return CameraPipeWireResult::Stopped;
         if (failed) return CameraPipeWireResult::Failed;
         if (best < 0) {
             fail("no matching camera became available through the portal before timeout");
@@ -351,19 +395,19 @@ struct Capture
                 SPA_VIDEO_FORMAT_RGBx, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_RGBA, SPA_VIDEO_FORMAT_BGRA, SPA_VIDEO_FORMAT_UYVY),
             SPA_FORMAT_VIDEO_size, SPA_POD_CHOICE_RANGE_Rectangle(&preferred, &minimum, &maximum),
             SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&rate, &minRate, &rate)))};
-        if (stopping.load()) return CameraPipeWireResult::Stopped;
+        if (cancelled()) return CameraPipeWireResult::Stopped;
         if (pw_stream_connect(stream, PW_DIRECTION_INPUT, PW_ID_ANY,
             static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS), params, 1) < 0)
             return fail("PipeWire stream connection failed");
         lastFrame = clockUs();
         // No RT_PROCESS flag: callbacks and the encoder run on this camera worker.
-        while (!failed && !stopping.load()) {
+        while (!failed && !cancelled()) {
             int result = pw_loop_iterate(pw_main_loop_get_loop(loop), 50);
             if (result < 0 && result != -EINTR) fail("PipeWire event processing failed");
             else if (clockUs() - lastFrame > (reportedActive ? 5000000u : 15000000u))
                 fail("timed out waiting for usable camera frames");
         }
-        return stopping.load() ? CameraPipeWireResult::Stopped : CameraPipeWireResult::Failed;
+        return cancelled() ? CameraPipeWireResult::Stopped : CameraPipeWireResult::Failed;
     }
 };
 }
@@ -371,10 +415,19 @@ struct Capture
 CameraPipeWireResult cameraCapturePipeWire(CameraEncoder& encoder, const std::atomic<bool>& stopping,
                                           const CameraPacketizer::Sender& send, const QString& device,
                                           const std::function<void(int, int)>& active, bool reportErrors,
-                                          const std::function<bool()>& keyframeRequested)
+                                          const std::function<bool()>& keyframeRequested,
+                                          const std::function<bool()>& cancelled,
+                                          const std::function<void()>& unavailable, bool waitForRecovery)
 {
-    Capture capture{encoder, stopping, send, device, active, reportErrors, keyframeRequested};
+    Capture capture{encoder, stopping, send, device, active, reportErrors, keyframeRequested, cancelled};
     const auto result = capture.run();
+    if (waitForRecovery && !capture.cancelled() &&
+        (result == CameraPipeWireResult::NoCamera || result == CameraPipeWireResult::Retryable ||
+         (result == CameraPipeWireResult::Failed && capture.retryable))) {
+        if (unavailable) unavailable();
+        capture.waitForChange();
+    }
+    if (capture.cancelled()) return CameraPipeWireResult::Stopped;
     return result == CameraPipeWireResult::Failed && capture.failed && capture.retryable ?
         CameraPipeWireResult::Retryable : result;
 }

@@ -284,6 +284,10 @@ static PSDP_OPTION getAttributesList(char*urlSafeAddr) {
         // Accept host pause/resume of reverse capture only from a host that offered it.
         if (CaptureDemandProtocolVersion == 1) {
             err |= addAttributeString(&optionHead, "x-ss-capture.demand", "1");
+            if (CameraProtocolVersion == 1 && CameraAutoDemandVersion == 1) {
+                err |= addAttributeString(&optionHead, "x-ss-camera.version", "1");
+                err |= addAttributeString(&optionHead, "x-ss-camera.autoDemand", "1");
+            }
         }
 
         // Send client feature flags to Sunshine hosts

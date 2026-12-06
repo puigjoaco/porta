@@ -155,7 +155,7 @@ namespace camera {
   };
 
   /**
-   * @brief Reassemble a chunk and record client arming for capture demand.
+   * @brief Reassemble a chunk, record capture demand arming, and suppress paused frames.
    *
    * Stale chunks, such as a STOP reordered behind a camera restart, change
    * neither the frame state nor demand: they must not disarm a live camera.
@@ -170,7 +170,14 @@ namespace camera {
       return std::nullopt;
     }
     gate.data(c.stop, now);
-    return assembler.push(std::move(c));
+    auto frame = assembler.push(std::move(c));
+    if (frame && !frame->stop && gate.is_paused()) {
+      // Old clients may keep sending: ignore images while paused and require
+      // a fresh IDR when an application reopens the virtual camera.
+      assembler.invalidate();
+      return std::nullopt;
+    }
+    return frame;
   }
 
   /** @brief Session-owned asynchronous camera receiver. */
@@ -182,6 +189,7 @@ namespace camera {
      * @param chunk Camera data or stop.
      */
     virtual void push(chunk_t chunk) = 0;
+
     /**
      * @brief Take a pending capture demand change for the control thread to send.
      * @return True to resume, false to pause, or no value.
@@ -216,7 +224,8 @@ namespace camera {
   /**
    * @brief Claim the single virtual webcam for one session.
    * @param demand Client accepts capture demand: pause it while no app reads the device.
+   * @param automatic Negotiation arms demand before any camera data; STOP preserves it.
    * @return Single-owner receiver, or null while another session owns it.
    */
-  std::unique_ptr<receiver_t> create(bool demand = false);
+  std::unique_ptr<receiver_t> create(bool demand = false, bool automatic = false);
 }  // namespace camera

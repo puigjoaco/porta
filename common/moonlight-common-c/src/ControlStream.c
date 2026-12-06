@@ -1810,6 +1810,16 @@ bool LiSupportsCaptureDemand(void) {
            (EncryptionFeaturesEnabled & SS_ENC_CONTROL_V2) != 0;
 }
 
+bool LiIsCameraCaptureWanted(void) {
+    bool wanted;
+    if (stopping) return false;
+    if (!LiSupportsCaptureDemand()) return true;
+    PltLockMutex(&captureDemandMutex);
+    wanted = captureDemandCameraWanted(&captureDemand, CameraAutoDemandVersion == 1);
+    PltUnlockMutex(&captureDemandMutex);
+    return wanted;
+}
+
 bool LiTakeMicrophoneResetRequest(void) {
     bool request;
     if (!LiSupportsCaptureDemand() || stopping) return false;

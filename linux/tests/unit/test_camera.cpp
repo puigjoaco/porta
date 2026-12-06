@@ -208,3 +208,26 @@ TEST(Camera, ReorderedStopBehindRestartKeepsDemandArmed) {
   gate.consumers(true, t + 1s);  // An app opens the camera later: it must resume.
   EXPECT_EQ(gate.take(t + 1s), true);
 }
+
+/** @brief Old clients can keep sending without reactivating a paused decoder. */
+TEST(Camera, LegacyContinuousSenderIsIgnoredUntilResumeIdr) {
+  using namespace std::chrono_literals;
+  camera::assembler_t assembler;
+  capture_demand::gate_t gate {3s};
+  auto t = capture_demand::clock::now();
+  gate.consumers(false, t);
+  EXPECT_FALSE(camera::push_with_demand(assembler, gate, chunk(0), t));
+  EXPECT_TRUE(camera::push_with_demand(assembler, gate, chunk(0, 1), t));
+  EXPECT_EQ(gate.take(t), false);
+  for (unsigned sequence = 1; sequence < 10; ++sequence) {
+    EXPECT_FALSE(camera::push_with_demand(assembler, gate, chunk(sequence), t));
+    EXPECT_FALSE(camera::push_with_demand(assembler, gate, chunk(sequence, 1), t));
+  }
+  EXPECT_TRUE(gate.is_paused());
+  gate.consumers(true, t + 4s);
+  EXPECT_EQ(gate.take(t + 4s), true);
+  EXPECT_FALSE(camera::push_with_demand(assembler, gate, chunk(10, 0, false), t));
+  EXPECT_FALSE(camera::push_with_demand(assembler, gate, chunk(10, 1, false), t));
+  EXPECT_FALSE(camera::push_with_demand(assembler, gate, chunk(11), t));
+  EXPECT_TRUE(camera::push_with_demand(assembler, gate, chunk(11, 1), t));
+}

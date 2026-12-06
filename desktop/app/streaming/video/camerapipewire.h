@@ -53,4 +53,6 @@ enum class CameraPipeWireResult { NoCamera, Stopped, Failed, Retryable };
 CameraPipeWireResult cameraCapturePipeWire(CameraEncoder& encoder, const std::atomic<bool>& stopping,
                                           const CameraPacketizer::Sender& send, const QString& device = {},
                                           const std::function<void(int, int)>& active = {}, bool reportErrors = true,
-                                          const std::function<bool()>& keyframeRequested = {});
+                                          const std::function<bool()>& keyframeRequested = {},
+                                          const std::function<bool()>& cancelled = {},
+                                          const std::function<void()>& unavailable = {}, bool waitForRecovery = false);
