@@ -298,4 +298,7 @@
     <string name="phone_camera_failed">Cámara del teléfono no disponible. Puedes reintentar desde el panel de teclas.</string>
     <string name="phone_camera_permission">Permite el acceso a la cámara para usarla en el PC.</string>
     <string name="title_licenses">Licencias</string>
+    <string name="stream_notification_channel">Sesión remota</string>
+    <string name="stream_notification_title">Porta está conectado</string>
+    <string name="stream_notification_text">Toca para volver a tu escritorio</string>
 </resources>

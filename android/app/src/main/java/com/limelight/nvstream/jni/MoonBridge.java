@@ -134,6 +134,8 @@ public class MoonBridge {
     public static native int sendCameraChunk(byte[] packet);
     /** True once after the host resumes a paused camera; the next frame should be an IDR. */
     public static native boolean takeCameraKeyframeRequest();
+    /** Ask the host for an IDR soon, without waiting for a frame to reject. */
+    public static native void requestIdrFrame();
     public static native boolean supportsMicrophone();
     public static native int getMicrophoneProtocolVersion();
     public static native long createMicrophoneEncoder(int version);

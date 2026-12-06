@@ -16,6 +16,8 @@ import com.limelight.binding.input.virtual_controller.VirtualController;
 import com.limelight.binding.video.CrashListener;
 import com.limelight.binding.video.MediaCodecDecoderRenderer;
 import com.limelight.binding.video.MediaCodecHelper;
+import com.limelight.binding.video.SurfaceSessionRenderer;
+import com.limelight.porta.StreamingService;
 import com.limelight.binding.video.PerfOverlayListener;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.NvConnectionListener;
@@ -200,7 +202,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 microphonePermissionPending = true;
                 suppressPipRefCount++;
                 updatePipAutoEnter();
-                // Game is noHistory, so it cannot receive permission result callbacks.
+                // The permission helper retains results across rotation.
                 MicrophonePermissionActivity.requestPermission(this);
             }
             return;
@@ -278,6 +280,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private TextView performanceOverlayView;
 
     private MediaCodecDecoderRenderer decoderRenderer;
+    private SurfaceSessionRenderer sessionRenderer;
+    private AndroidAudioRenderer audioRenderer;
     private boolean reportedCrash;
 
     private WifiManager.WifiLock highPerfWifiLock;
@@ -513,25 +517,18 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             performanceOverlayView.setVisibility(View.VISIBLE);
         }
 
-        decoderRenderer = new MediaCodecDecoderRenderer(
-                this,
-                prefConfig,
-                new CrashListener() {
-                    @Override
-                    public void notifyCrash(Exception e) {
-                        // The MediaCodec instance is going down due to a crash
-                        // let's tell the user something when they open the app again
-
-                        // We must use commit because the app will crash when we return from this function
-                        tombstonePrefs.edit().putInt("CrashCount", tombstonePrefs.getInt("CrashCount", 0) + 1).commit();
-                        reportedCrash = true;
-                    }
-                },
-                tombstonePrefs.getInt("CrashCount", 0),
-                connMgr.isActiveNetworkMetered(),
-                willStreamHdr,
-                glPrefs.glRenderer,
-                this);
+        final boolean decoderHdr = willStreamHdr;
+        final boolean meteredStream = connMgr.isActiveNetworkMetered();
+        decoderRenderer = createDecoderRenderer(decoderHdr, meteredStream, glPrefs.glRenderer);
+        sessionRenderer = new SurfaceSessionRenderer(decoderRenderer,
+                () -> createDecoderRenderer(decoderHdr, meteredStream, glPrefs.glRenderer),
+                renderer -> {
+                    decoderRenderer = renderer;
+                    renderer.enableInSessionResize(conn != null && conn.supportsResize(),
+                            () -> runOnUiThread(() -> {
+                                if (!stopped && connected && !rotationRestart) fallbackResize("decoder resize failed");
+                            }));
+                });
 
         // Don't stream HDR if the decoder can't support it
         if (willStreamHdr && !decoderRenderer.isHevcMain10Hdr10Supported() && !decoderRenderer.isAv1Main10Supported()) {
@@ -698,6 +695,29 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // The connection will be started when the surface gets created
         streamView.getHolder().addCallback(this);
+    }
+
+    private MediaCodecDecoderRenderer createDecoderRenderer(boolean hdr, boolean metered, String glRenderer) {
+        return new MediaCodecDecoderRenderer(
+                this,
+                prefConfig,
+                new CrashListener() {
+                    @Override
+                    public void notifyCrash(Exception e) {
+                        // The MediaCodec instance is going down due to a crash
+                        // let's tell the user something when they open the app again
+
+                        // We must use commit because the app will crash when we return from this function
+                        tombstonePrefs.edit().putInt("CrashCount", tombstonePrefs.getInt("CrashCount", 0) + 1).commit();
+                        reportedCrash = true;
+                    }
+                },
+                tombstonePrefs.getInt("CrashCount", 0),
+                metered,
+                hdr,
+                glRenderer,
+                this);
+
     }
 
     /** Debug source-set subclasses can preview presentation without a live host. */
@@ -922,7 +942,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private void resizeForRotation() {
-        if (!nativeResolution || rotationRestart || stopped || !connected || isFinishing() ||
+        if (!nativeResolution || !microphoneForeground || rotationRestart || stopped || !connected || isFinishing() ||
                 microphonePermissionPending || cameraPermissionPending ||
                 (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode())) return;
         if (resizeFallbackPending) {
@@ -989,7 +1009,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private void reconnectForRotation(boolean force) {
-        if (!nativeResolution || rotationRestart || stopped || !connected || isFinishing() || microphonePermissionPending || cameraPermissionPending ||
+        if (!nativeResolution || !microphoneForeground || rotationRestart || stopped || !connected || isFinishing() || microphonePermissionPending || cameraPermissionPending ||
                 (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode())) {
             return;
         }
@@ -1411,6 +1431,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     protected void onDestroy() {
+        stopConnection();
         if (sessionUi != null) sessionUi.close();
         if (keyboardOverlay != null) keyboardOverlay.destroy();
         if (conn != null) conn.setInputObserver(null);
@@ -1444,6 +1465,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     protected void onResume() {
         super.onResume();
         microphoneForeground = true;
+        if (audioRenderer != null) audioRenderer.setMuted(false);
+        if (virtualController != null) virtualController.show();
+        scheduleRotationReconnect();
         if (microphonePermissionPending) {
             Boolean granted = MicrophonePermissionActivity.getPermissionResult();
             if (granted != null) {
@@ -1492,6 +1516,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     protected void onPause() {
         cancelTouchContexts();
         microphoneForeground = false;
+        if (audioRenderer != null) audioRenderer.setMuted(true);
         stopMicrophone();
         stopCamera();
         if (keyboardOverlay != null) keyboardOverlay.setSuspended(true);
@@ -1511,6 +1536,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     @Override
     protected void onStop() {
         super.onStop();
+        // Home, Recents, another app and screen-off leave this Activity and session alive.
+        // Explicit Back/Disconnect and the existing rotation recreation still tear down.
+        if (!isFinishing() && !rotationRestart && !recreatingForRotation) {
+            rotationHandler.removeCallbacks(rotationReconnect);
+            if (virtualController != null) virtualController.hide();
+            return;
+        }
         stopped = true;
         rotationHandler.removeCallbacks(rotationReconnect);
         cancelResizeTimeout();
@@ -2725,6 +2757,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private void stopConnection() {
+        stopService(new Intent(this, StreamingService.class));
+        if (decoderRenderer != null) decoderRenderer.prepareForStop();
         cancelResizeTimeout();
         resizeState.clear();
         resizeFallbackPending = false;
@@ -2753,6 +2787,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public void stageFailed(final String stage, final int portFlags, final int errorCode) {
+        stopService(new Intent(this, StreamingService.class));
         // Perform a connection test if the failure could be due to a blocked port
         // This does network I/O, so don't do it on the main thread.
         final int portTestResult = MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER, 443, portFlags);
@@ -2859,7 +2894,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                if (rotationRestart || stopped) {
+                if (rotationRestart) return;
+                if (stopped || isFinishing()) {
+                    // Startup may finish after an explicit Disconnect/Back.
+                    connected = true;
+                    stopConnection();
                     return;
                 }
                 sessionUi.hide();
@@ -2952,7 +2991,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     @Override
     public void setHdrMode(boolean enabled, byte[] hdrMetadata) {
         LimeLog.info("Display HDR mode: " + (enabled ? "enabled" : "disabled"));
-        decoderRenderer.setHdrMode(enabled, hdrMetadata);
+        sessionRenderer.setHdrMode(enabled, hdrMetadata);
     }
 
     @Override
@@ -2977,9 +3016,21 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             // Update GameManager state to indicate we're "loading" while connecting
             UiHelper.notifyStreamConnecting(Game.this);
 
-            decoderRenderer.setRenderTarget(holder);
-            conn.start(new AndroidAudioRenderer(Game.this, prefConfig.enableAudioFx),
-                    decoderRenderer, Game.this);
+            sessionRenderer.attach(holder);
+            // Start while this Activity is visible, before Android restricts background starts.
+            Intent service = new Intent(this, StreamingService.class)
+                    .putExtra(StreamingService.EXTRA_SESSION, getIntent());
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(service);
+            else startService(service);
+            audioRenderer = new AndroidAudioRenderer(Game.this, prefConfig.enableAudioFx);
+            audioRenderer.setMuted(!microphoneForeground);
+            conn.start(audioRenderer, sessionRenderer, Game.this);
+        }
+        else if (!stopped && !rotationRestart) {
+            if (!sessionRenderer.attach(holder)) {
+                stopConnection();
+                sessionUi.lost();
+            }
         }
     }
 
@@ -3030,13 +3081,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             throw new IllegalStateException("Surface destroyed before creation!");
         }
 
+        surfaceCreated = false;
         if (attemptedConnection) {
-            // Let the decoder know immediately that the surface is gone
-            decoderRenderer.prepareForStop();
-
-            if (connected) {
-                stopConnection();
-            }
+            sessionRenderer.detach();
         }
     }
 

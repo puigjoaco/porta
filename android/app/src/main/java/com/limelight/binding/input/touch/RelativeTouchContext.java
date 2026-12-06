@@ -19,6 +19,10 @@ public class RelativeTouchContext implements TouchContext {
     private boolean cancelled;
     private boolean confirmedMove;
     private boolean confirmedDrag;
+    private boolean confirmedLongPress;
+    private boolean doubleTap;
+    private long lastTapTime;
+    private int lastTapX, lastTapY;
     private boolean confirmedScroll;
     private double distanceMoved;
     private double xFactor, yFactor;
@@ -71,20 +75,18 @@ public class RelativeTouchContext implements TouchContext {
     private final Runnable dragTimerRunnable = new Runnable() {
         @Override
         public void run() {
-            // Check if someone already set move
-            if (confirmedMove) {
-                return;
-            }
-
-            // The drag should only be processed for the primary finger
-            if (actionIndex != maxPointerCountInGesture - 1) {
-                return;
-            }
-
-            // We haven't been cancelled before the timer expired so begin dragging
+            if (cancelled || confirmedMove || pointerCount != 1 || maxPointerCountInGesture != 1) return;
             cancelMomentum();
-            confirmedDrag = true;
-            conn.sendMouseButtonDown(getMouseButtonIndex());
+            if (prefConfig.absoluteMouseMode && !doubleTap) {
+                // A stationary hold is a complete right click, without an earlier left click.
+                confirmedLongPress = true;
+                conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_RIGHT);
+                pendingTapButton = MouseButtonPacket.BUTTON_RIGHT;
+                handler.postDelayed(buttonUpRunnables[pendingTapButton - 1], TAP_RELEASE_DELAY);
+            } else {
+                confirmedDrag = true;
+                conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
+            }
         }
     };
 
@@ -130,7 +132,9 @@ public class RelativeTouchContext implements TouchContext {
     private static final int TAP_MOVEMENT_THRESHOLD = 20;
     private static final int TAP_DISTANCE_THRESHOLD = 25;
     private static final int TAP_TIME_THRESHOLD = 250;
-    private static final int DRAG_TIME_THRESHOLD = 650;
+    private static final int DRAG_TIME_THRESHOLD = 600;
+    private static final int DOUBLE_TAP_THRESHOLD = 300;
+    private static final int DOUBLE_TAP_HOLD_THRESHOLD = 100;
     // Keep a full 60 Hz polling interval (16.7 ms), with scheduling margin,
     // without adding the old 100 ms hold to event-driven desktop clicks.
     private static final int TAP_RELEASE_DELAY = 20;
@@ -166,7 +170,7 @@ public class RelativeTouchContext implements TouchContext {
 
     private boolean isTap(long eventTime)
     {
-        if (confirmedDrag || confirmedMove || confirmedScroll) {
+        if (confirmedDrag || confirmedLongPress || confirmedMove || confirmedScroll) {
             return false;
         }
 
@@ -209,7 +213,11 @@ public class RelativeTouchContext implements TouchContext {
         if (isNewFinger) {
             maxPointerCountInGesture = pointerCount;
             originalTouchTime = eventTime;
-            cancelled = confirmedDrag = confirmedMove = confirmedScroll = false;
+            doubleTap = prefConfig.absoluteMouseMode && actionIndex == 0 && pointerCount == 1 &&
+                    lastTapTime != 0 && eventTime - lastTapTime <= DOUBLE_TAP_THRESHOLD &&
+                    Math.hypot(eventX - lastTapX, eventY - lastTapY) <= TAP_MOVEMENT_THRESHOLD * 2;
+            lastTapTime = 0;
+            cancelled = confirmedDrag = confirmedLongPress = confirmedMove = confirmedScroll = false;
             distanceMoved = 0;
 
             if (actionIndex == 0) {
@@ -242,6 +250,11 @@ public class RelativeTouchContext implements TouchContext {
         else if (isTap(eventTime))
         {
             cancelMomentum();
+            if (maxPointerCountInGesture == 1) {
+                lastTapTime = eventTime;
+                lastTapX = eventX;
+                lastTapY = eventY;
+            }
             // Lower the mouse button
             conn.sendMouseButtonDown(buttonIndex);
             pendingTapButton = buttonIndex;
@@ -252,7 +265,7 @@ public class RelativeTouchContext implements TouchContext {
             handler.postDelayed(buttonUpRunnable, TAP_RELEASE_DELAY);
         }
         else if (actionIndex == 0 && prefConfig.absoluteMouseMode && confirmedMove &&
-                maxPointerCountInGesture == 1 && !confirmedScroll && pendingTapButton == 0 &&
+                maxPointerCountInGesture == 1 && !confirmedScroll && !confirmedLongPress && !doubleTap && pendingTapButton == 0 &&
                 momentum.start(eventTime)) {
             lastMomentumFrame = SystemClock.uptimeMillis();
             handler.postDelayed(momentumFrame, 16);
@@ -264,7 +277,7 @@ public class RelativeTouchContext implements TouchContext {
 
     private void startDragTimer() {
         cancelDragTimer();
-        handler.postDelayed(dragTimerRunnable, DRAG_TIME_THRESHOLD);
+        handler.postDelayed(dragTimerRunnable, doubleTap ? DOUBLE_TAP_HOLD_THRESHOLD : DRAG_TIME_THRESHOLD);
     }
 
     private void cancelDragTimer() {
@@ -303,8 +316,15 @@ public class RelativeTouchContext implements TouchContext {
     @Override
     public boolean touchMoveEvent(int eventX, int eventY, long eventTime)
     {
-        if (cancelled) {
+        if (cancelled || confirmedLongPress) {
             return true;
+        }
+
+        if (doubleTap && !confirmedDrag && !isWithinTapBounds(eventX, eventY)) {
+            cancelDragTimer();
+            cancelMomentum();
+            confirmedDrag = true;
+            conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
         }
 
         if (actionIndex == 0 && pointerCount == 1 && maxPointerCountInGesture == 1 && !confirmedDrag) {
@@ -387,6 +407,8 @@ public class RelativeTouchContext implements TouchContext {
     @Override
     public void cancelTouch() {
         cancelled = true;
+        lastTapTime = 0;
+        doubleTap = false;
         cancelMomentum();
 
         // Cancel the drag timer
@@ -419,6 +441,15 @@ public class RelativeTouchContext implements TouchContext {
         // End a polling click from any prior gesture before that finger can move the cursor.
         if (pointerCount > this.pointerCount) {
             releasePendingTap();
+        }
+        if (pointerCount > 1) {
+            lastTapTime = 0;
+            doubleTap = false;
+            cancelDragTimer();
+            if (confirmedDrag) {
+                conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
+                confirmedDrag = false;
+            }
         }
         this.pointerCount = pointerCount;
         // Called for every context on any new finger, including the secondary one.
