@@ -11,11 +11,14 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import resource
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+
+from nested_session import activity_manager_command, private_bus_command
 
 ROOT = Path(__file__).resolve().parents[3]
 BUILD = Path(os.environ.get("SUNSHINE_TEST_BUILD_DIR", ROOT / "cmake-build-kwin"))
@@ -72,6 +75,7 @@ def inner(mode):
     children = []
     logs = []
     bus = dbus.SessionBus()
+    assert set(bus.list_activatable_names()) == {"org.freedesktop.DBus"}
 
     def start(name, args, env=None):
         log = (directory / (name + ".log")).open("w")
@@ -155,6 +159,8 @@ app=QApplication([]);w=Pattern();w.setWindowTitle('recovery-pattern');w.setWindo
             start("pattern", [sys.executable, str(pattern)])
             wait(lambda: (runtime / "pattern-ready").exists())
             # Real shell delayed until fallback frames prove KWin alone is insufficient.
+            start("activities", activity_manager_command())
+            wait(lambda: bus.name_has_owner("org.kde.ActivityManager"))
             start("plasmashell", ["plasmashell", "--no-respawn"])
             wait(lambda: bus.name_has_owner("org.kde.plasmashell"))
         assert capture.wait(timeout=35) == 0, (directory / "capture.log").read_text()
@@ -213,7 +219,7 @@ def outer():
         with tempfile.TemporaryDirectory(prefix="sunshine-exclusive-recovery-") as folder:
             directory = Path(folder)
             env = os.environ.copy()
-            for name in ("DISPLAY", "SESSION_MANAGER", "DBUS_SESSION_BUS_ADDRESS", "DBUS_STARTER_ADDRESS", "DBUS_STARTER_BUS_TYPE", "PIPEWIRE_REMOTE"):
+            for name in ("DISPLAY", "SESSION_MANAGER", "DBUS_SESSION_BUS_ADDRESS", "DBUS_STARTER_ADDRESS", "DBUS_STARTER_BUS_TYPE", "PIPEWIRE_REMOTE", "PIPEWIRE_RUNTIME_DIR", "PULSE_RUNTIME_PATH", "PULSE_SERVER", "PORTA_HOST_STATE_DIR"):
                 env.pop(name, None)
             for name in ("RUNTIME", "CONFIG", "DATA", "STATE", "CACHE"):
                 path = directory / name.lower()
@@ -227,7 +233,7 @@ def outer():
                        WAYLAND_DISPLAY="exclusive-test", QT_QPA_PLATFORM="wayland", QT_QUICK_BACKEND="software",
                        KWIN_WAYLAND_NO_PERMISSION_CHECKS="1", KWIN_COMPOSE="O2", QT_NO_XDG_DESKTOP_PORTAL="1", XDG_CURRENT_DESKTOP="KDE",
                        GCOV_PREFIX=str(directory / "gcov"), EGL_PLATFORM="surfaceless")
-            process = subprocess.Popen(["dbus-run-session", "--", sys.executable, str(__file__), "--inner", mode], env=env, start_new_session=True)
+            process = subprocess.Popen(private_bus_command(directory) + [sys.executable, str(__file__), "--inner", mode], env=env, start_new_session=True)
             try:
                 assert process.wait(timeout=60) == 0, mode
             finally:
@@ -235,9 +241,6 @@ def outer():
                     os.killpg(process.pid, signal.SIGTERM)
                 except ProcessLookupError:
                     pass
-                # The private document portal may leave a disconnected FUSE
-                # mount after its bus exits. Detach only this fixture's mount.
-                subprocess.run(["fusermount3", "-uz", str(directory / "runtime/doc")], capture_output=True, timeout=10)
                 destination = artifacts / mode
                 destination.mkdir(parents=True, exist_ok=True)
                 for path in directory.iterdir():
@@ -248,6 +251,7 @@ def outer():
 
 
 if __name__ == "__main__":
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     if len(sys.argv) > 1 and sys.argv[1] == "--readiness-script":
         check_readiness_script()
     elif len(sys.argv) > 1 and sys.argv[1] == "--inner":
