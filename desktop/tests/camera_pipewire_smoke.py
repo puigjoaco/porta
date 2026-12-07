@@ -135,7 +135,7 @@ context.objects = [
                     capture = subprocess.Popen([binary, "--automatic-demand"], env=env,
                                                stdout=capture_log, stderr=subprocess.STDOUT)
                     processes.append(capture)
-                    for checkpoint in range(7):
+                    for checkpoint in range(9):
                         for _ in range(200):
                             capture_log.seek(0)
                             output = capture_log.read()
@@ -143,7 +143,7 @@ context.objects = [
                             if capture.poll() is not None: raise RuntimeError(output)
                             time.sleep(0.05)
                         else: raise RuntimeError(f"Automatic camera release {checkpoint} timed out: {output}")
-                        if checkpoint == 0:
+                        if checkpoint < 3:
                             stats = json.loads(command("/usr/bin/python3", mock, "--stats"))
                             assert stats["authorized"] == 0, stats
                         time.sleep(1)  # WirePlumber's idle suspend delay.

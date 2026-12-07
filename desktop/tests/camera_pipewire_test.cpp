@@ -97,12 +97,18 @@ int main(int argc, char** argv)
         };
         { QFile file(flag); assert(file.open(QIODevice::WriteOnly)); }
         capture.begin({}, true); // Saved camera off is an initial user block.
+        until([&] { return state == CameraCapture::Status::Paused; });
+        released(); // Fn+F11 without demand: no warning, portal or retries.
+        demand(true);
         until([&] { return state == CameraCapture::Status::SystemBlocked; });
-        released(); // Fn+F11 at startup: never opens a portal or retries.
+        released(); // Host demand cannot override Fn+F11.
+        demand(false);
+        until([&] { return state == CameraCapture::Status::Paused; });
+        released(); // Demand leaving hides the warning and stays released.
         assert(QFile::remove(flag));
         until([&] { return state == CameraCapture::Status::UserBlocked; });
         { QFile file(flag); assert(file.open(QIODevice::WriteOnly)); }
-        until([&] { return state == CameraCapture::Status::SystemBlocked; });
+        until([&] { return state == CameraCapture::Status::Paused; });
         assert(QFile::remove(flag));
         until([&] { return state == CameraCapture::Status::UserBlocked; });
         capture.setBlocked(false);

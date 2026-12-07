@@ -66,7 +66,8 @@ void CameraCapture::run()
         if (changed) systemBlocked = QFileInfo::exists(m_SystemBlockPath);
 #endif
         if (m_Stopping.load()) return true;
-        if (systemBlocked) { status(Status::SystemBlocked); return true; }
+        // Fn+F11 is only worth reporting when a host app is asking for the camera.
+        if (systemBlocked) { status(m_Demanded && !m_Demanded() ? Status::Paused : Status::SystemBlocked); return true; }
         if (m_UserBlocked.load()) { status(Status::UserBlocked); return true; }
         if (m_Demanded && !m_Demanded()) { status(Status::Paused); return true; }
         return false;

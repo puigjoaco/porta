@@ -247,8 +247,7 @@ void Session::clConnectionStatusUpdate(int connectionStatus)
 
 void Session::renderSlowConnectionChip()
 {
-    if (m_CaptureChipUntil != 0 || m_MicrophoneState == CaptureMuted ||
-        m_CameraState == CaptureUnavailable || m_CameraState == CaptureSystemBlocked) { renderCaptureChip(); return; }
+    if (m_CaptureChipUntil != 0 || m_MicrophoneState == CaptureMuted) { renderCaptureChip(); return; }
     m_OverlayManager.updateOverlayImage(Overlay::OverlayNotice,
                                         PortaOverlay::renderSlowConnectionChip(m_OverlayPixelWidth,
                                                                                m_OverlayScalePermille / 1000.0,
@@ -294,7 +293,7 @@ void Session::renderCaptureChip()
     m_CaptureChipGeneration=++sequence;
     const auto now=SDL_GetTicks();
     const auto frame=PortaOverlay::captureAnimationFrame(now,m_CaptureChipShownAt,m_CaptureChipUntil,
-        m_MicrophoneState==CaptureMuted || m_CameraState==CaptureUnavailable || m_CameraState==CaptureSystemBlocked,m_ChipReducedMotion,
+        m_MicrophoneState==CaptureMuted,m_ChipReducedMotion,
         m_MicrophoneState==CaptureStarting || m_MicrophoneState==CaptureStopping ||
         m_CameraState==CaptureStarting || m_CameraState==CaptureStopping);
     if (!frame.visible) {
@@ -303,14 +302,22 @@ void Session::renderCaptureChip()
         else m_OverlayManager.updateOverlayImage(Overlay::OverlayNotice, QImage());
         return;
     }
+    // A camera-off notice lasts 5 s even while a muted microphone keeps the chip up.
+    // Without the mute the whole chip already expires (and fades) on its own.
+    const bool cameraOff=m_CameraState==CaptureUnavailable || m_CameraState==CaptureSystemBlocked;
+    const qint32 cameraRemaining=m_CaptureChipUntil?qint32(m_CaptureChipUntil-now):0;
+    const bool cameraNotice=cameraOff && m_MicrophoneState==CaptureMuted && cameraRemaining>0;
+    const int cameraShown=cameraOff && m_MicrophoneState==CaptureMuted && !cameraNotice ? CaptureOff : m_CameraState;
     m_OverlayManager.updateOverlayImage(Overlay::OverlayNotice,
         PortaOverlay::renderCaptureChip(m_OverlayPixelWidth, m_OverlayScalePermille / 1000.0,
-                                        m_MicrophoneState, m_CameraState,
+                                        m_MicrophoneState, cameraShown,
                                         m_Computer ? m_Computer->name : QString(), true,
                                         frame.opacity,frame.spinnerDegrees));
     // Timer messages, never video-frame callbacks, drive raster updates. Stable
     // chips sleep until expiry; busy spinners and fades tick at about 30 Hz.
-    if(frame.nextTick) m_CaptureChipTimer=SDL_AddTimer(frame.nextTick,captureChipTimerCallback,reinterpret_cast<void*>(m_CaptureChipGeneration));
+    unsigned nextTick=frame.nextTick;
+    if(cameraNotice && (!nextTick || unsigned(cameraRemaining)<nextTick)) nextTick=unsigned(cameraRemaining);
+    if(nextTick) m_CaptureChipTimer=SDL_AddTimer(nextTick,captureChipTimerCallback,reinterpret_cast<void*>(m_CaptureChipGeneration));
 }
 
 void Session::toggleMicrophone()
@@ -358,8 +365,7 @@ void Session::updateOverlayGeometry()
     m_OverlayPixelWidth = pixelWidth;
     m_OverlayScalePermille = qRound(1000.0 * pixelWidth / logicalWidth);
 
-    if (m_CaptureChipUntil != 0 || m_MicrophoneState == CaptureMuted ||
-        m_CameraState == CaptureUnavailable || m_CameraState == CaptureSystemBlocked) renderCaptureChip();
+    if (m_CaptureChipUntil != 0 || m_MicrophoneState == CaptureMuted) renderCaptureChip();
 
     // Re-render visible overlays for the new width.
     if (m_GestureHintState >= GHS_FADING_IN && m_GestureHintState <= GHS_FADING_OUT) {
