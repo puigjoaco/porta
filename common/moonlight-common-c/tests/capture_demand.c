@@ -94,6 +94,37 @@ int main(void) {
     // Microphone and camera are independent.
     captureDemandApply(&s, CAPTURE_DEMAND_CAMERA, false);
     assert(captureDemandMicrophone(&s, false) == CAPTURE_DEMAND_SEND);
+    assert(cameraAutoDemandVersionFromSdp("a=x-ss-camera.autoDemand:1\r\n") == 1);
+    assert(!cameraAutoDemandVersionFromSdp(NULL));
+    assert(!cameraAutoDemandVersionFromSdp("a=x-ss-camera.autoDemand:10\r\n"));
+    assert(!cameraAutoDemandVersionFromSdp("a=x-other:x-ss-camera.autoDemand:1\r\n"));
+    // A new client against an older demand host must never release on pause:
+    // that host treats STOP as user off and cannot send a later resume.
+    captureDemandReset(&s);
+    for (int i = 0; i < 5; ++i) {
+        captureDemandApply(&s, CAPTURE_DEMAND_CAMERA, false);
+        assert(captureDemandCameraWanted(&s, false));
+        chunk(p, 1, 0);
+        assert(captureDemandCamera(&s, p) == CAPTURE_DEMAND_DROP);
+        captureDemandApply(&s, CAPTURE_DEMAND_CAMERA, true);
+        assert(captureDemandCameraWanted(&s, false));
+        assert(captureDemandTakeKeyRequest(&s));
+        assert(captureDemandCamera(&s, p) == CAPTURE_DEMAND_SEND);
+    }
+    captureDemandReset(&s);
+    assert(!captureDemandCameraWanted(&s, true)); // Automatic waits for initial demand.
+    assert(captureDemandCameraWanted(&s, false)); // Old hosts retain bootstrap.
+    for (int i = 0; i < 5; ++i) {
+        captureDemandApply(&s, CAPTURE_DEMAND_CAMERA, false);
+        chunk(p, 2, 0); p[14] = 0;
+        assert(captureDemandCamera(&s, p) == CAPTURE_DEMAND_SEND);
+        assert(!captureDemandCameraWanted(&s, true)); // STOP must not create demand.
+        assert(captureDemandCameraWanted(&s, false)); // Old hosts must keep capture armed.
+        captureDemandApply(&s, CAPTURE_DEMAND_CAMERA, true);
+        assert(captureDemandCameraWanted(&s, true));
+        assert(captureDemandTakeKeyRequest(&s));
+        assert(captureDemandCameraWanted(&s, true)); // Observation is not consumed.
+    }
     puts("Capture demand negotiation and gating passed");
     return 0;
 }

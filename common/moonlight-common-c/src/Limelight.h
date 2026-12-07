@@ -1065,6 +1065,12 @@ int LiSendMicrophoneFrame(const unsigned char* opus, int length, uint32_t sequen
 // and drop the data (a paused microphone sends one STOP first); keep capturing.
 // After every explicit STOP the next data is sent again so the host sees it.
 bool LiSupportsCaptureDemand(void);
+// Current host camera demand, independent of keyframe requests and STOP packets.
+// With automatic camera negotiation this is false until the first host demand.
+// Older hosts keep the existing send-first behavior. Poll while the session is
+// connected; release the capture stream when false and restart with an IDR.
+// Thread-safe; valid from connectionStarted until capture stops at teardown.
+bool LiIsCameraCaptureWanted(void);
 // True once after the host resumes the microphone: reset the Opus encoder state
 // before the next encode (the host decoder restarts). Until then resumed frames
 // are dropped, so poll immediately before every encode.

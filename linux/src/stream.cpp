@@ -1399,7 +1399,7 @@ namespace stream {
           session->camera_stop_sequence = chunk->sequence;
           return;
         }
-        session->camera = camera::create(session->config.capture_demand);
+        session->camera = camera::create(session->config.capture_demand, session->config.camera_auto_demand);
       }
       if (session->camera) {
         session->camera->push(std::move(*chunk));
@@ -1595,6 +1595,12 @@ namespace stream {
               send_resize_result(session, *result);
             }
 
+            // Claim and publish the virtual camera before receiving client images.
+            // Older peers omit autoDemand and retain their lazy data-armed path.
+            if (session->config.camera_auto_demand && !session->camera &&
+                session->config.controlProtocolType == 13 && (session->config.encryptionFlagsEnabled & SS_ENC_CONTROL_V2)) {
+              session->camera = camera::create(true, true);
+            }
             if (session->config.capture_demand && (session->camera || session->microphone)) {
               // Poll faster so a resume reaches the client within 10 ms of an app opening the device.
               has_capture_demand = true;

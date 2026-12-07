@@ -5,14 +5,28 @@
 
 // Private capture demand v1. A host that advertises it may tell a client that
 // announced it to pause the reverse microphone or camera while no host
-// application consumes that device, and to resume when one does. Capture keeps
-// running on the client; only transport is gated, so resuming adds no warm-up.
+// application consumes that device, and to resume when one does. Legacy clients keep capturing and gate transport. Automatic camera clients
+// release their stream while paused and reconnect with an IDR on resume.
 #define CAPTURE_DEMAND_TYPE 0x5509
 #define CAPTURE_DEMAND_MICROPHONE 0
 #define CAPTURE_DEMAND_CAMERA 1
 
 static inline uint32_t captureDemandVersionFromSdp(const char* sdp) {
     const char* name = "a=x-ss-capture.demand:1";
+    if (sdp == NULL) return 0;
+    for (const char* line = sdp; line != NULL && *line; ) {
+        if (strncmp(line, name, strlen(name)) == 0 &&
+            (line[strlen(name)] == '\r' || line[strlen(name)] == '\n' || line[strlen(name)] == '\0')) return 1;
+        line = strchr(line, '\n');
+        if (line != NULL) ++line;
+    }
+    return 0;
+}
+
+// Automatic camera clients wait for demand before opening their camera. This
+// separate capability keeps the data-armed bootstrap of older hosts/clients.
+static inline uint32_t cameraAutoDemandVersionFromSdp(const char* sdp) {
+    const char* name = "a=x-ss-camera.autoDemand:1";
     if (sdp == NULL) return 0;
     for (const char* line = sdp; line != NULL && *line; ) {
         if (strncmp(line, name, strlen(name)) == 0 &&
@@ -50,6 +64,8 @@ typedef struct _CAPTURE_DEMAND_STATE {
     int microphoneResetDrops;
     uint8_t microphoneEpoch;
     bool cameraWanted;
+    bool cameraDemandKnown;
+    bool cameraCaptureWanted; // Host observation, independent of the legacy STOP reset.
     bool cameraNeedKey;
     bool cameraKeyRequest;
 } CAPTURE_DEMAND_STATE, *PCAPTURE_DEMAND_STATE;
@@ -63,6 +79,8 @@ static inline void captureDemandReset(PCAPTURE_DEMAND_STATE s) {
     s->microphoneResetDrops = 0;
     s->microphoneEpoch = 0;
     s->cameraWanted = true;
+    s->cameraDemandKnown = false;
+    s->cameraCaptureWanted = true;
     s->cameraNeedKey = false;
     s->cameraKeyRequest = false;
 }
@@ -76,8 +94,13 @@ static inline void captureDemandApply(PCAPTURE_DEMAND_STATE s, uint8_t kind, boo
         s->microphoneWanted = wanted;
     }
     else {
-        // Resume at an IDR as soon as the sender can produce one.
-        if (wanted && !s->cameraWanted) s->cameraKeyRequest = true;
+        // The legacy STOP reset must not hide a resume from automatic clients.
+        if (wanted && (!s->cameraWanted || !s->cameraCaptureWanted)) {
+            s->cameraKeyRequest = true;
+            s->cameraNeedKey = true;
+        }
+        s->cameraDemandKnown = true;
+        s->cameraCaptureWanted = wanted;
         if (!wanted) s->cameraNeedKey = true;
         s->cameraWanted = wanted;
     }
@@ -149,4 +172,11 @@ static inline bool captureDemandTakeKeyRequest(PCAPTURE_DEMAND_STATE s) {
     bool request = s->cameraKeyRequest;
     s->cameraKeyRequest = false;
     return request;
+}
+
+// Automatic mode waits for the host's initial observation. Legacy hosts keep
+// capturing and gate transport: their STOP disarms demand until new data arrives.
+// STOP must never overwrite the automatic mode observation.
+static inline bool captureDemandCameraWanted(PCAPTURE_DEMAND_STATE s, bool automatic) {
+    return !automatic || (s->cameraDemandKnown && s->cameraCaptureWanted);
 }

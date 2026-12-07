@@ -33,9 +33,10 @@ void CameraPortal::response(uint code, const QVariantMap&)
     m_Responded = true;
 }
 
-int CameraPortal::open(const std::atomic<bool>& stopping, bool reportErrors)
+int CameraPortal::open(const std::atomic<bool>& stopping, bool reportErrors, const std::function<bool()>& cancellation)
 {
-    if (stopping.load()) return -1;
+    const auto cancelled = [&] { return stopping.load() || (cancellation && cancellation()); };
+    if (cancelled()) return -1;
     // A private connection gives each attempt an independent request namespace
     // and closes pending portal work when the attempt ends.
     m_ConnectionName = "porta-camera-" + QUuid::createUuid().toString(QUuid::Id128);
@@ -62,7 +63,7 @@ int CameraPortal::open(const std::atomic<bool>& stopping, bool reportErrors)
                 deadline.setSingleShot(true);
                 connect(&deadline, &QTimer::timeout, &loop, [&] { timedOut = true; loop.quit(); });
                 connect(&poll, &QTimer::timeout, &loop, [&] {
-                    if (stopping.load() || m_Responded) loop.quit();
+                    if (cancelled() || m_Responded) loop.quit();
                 });
                 auto access = QDBusMessage::createMethodCall(service, "/org/freedesktop/portal/desktop",
                                                             cameraInterface, "AccessCamera");
@@ -84,7 +85,7 @@ int CameraPortal::open(const std::atomic<bool>& stopping, bool reportErrors)
                 if (m_Responded && m_Response == 1) m_Retryable = false;
                 failure = timedOut ? "portal permission request timed out" : accessFailed ? "portal permission request failed" :
                           m_Response == 1 ? "portal permission was denied or dismissed" : "portal permission request was cancelled or failed";
-                if (!stopping.load() && !timedOut && !accessFailed && m_Responded && m_Response == 0) {
+                if (!cancelled() && !timedOut && !accessFailed && m_Responded && m_Response == 0) {
                     failure = "portal PipeWire remote could not be opened";
                     auto remote = QDBusMessage::createMethodCall(service, "/org/freedesktop/portal/desktop",
                                                                 cameraInterface, "OpenPipeWireRemote");
@@ -97,7 +98,7 @@ int CameraPortal::open(const std::atomic<bool>& stopping, bool reportErrors)
                     deadline.start(10000);
                     if (!remoteWatcher.isFinished()) loop.exec();
                     poll.stop(); deadline.stop();
-                    if (!stopping.load() && !timedOut && remoteWatcher.isFinished()) {
+                    if (!cancelled() && !timedOut && remoteWatcher.isFinished()) {
                         QDBusPendingReply<QDBusUnixFileDescriptor> reply = remoteWatcher;
                         if (reply.isError() && permissionRejected(reply.error())) m_Retryable = false;
                         if (!reply.isError() && reply.value().isValid()) {
@@ -107,14 +108,14 @@ int CameraPortal::open(const std::atomic<bool>& stopping, bool reportErrors)
                     }
                 }
                 if (timedOut) failure = "portal request timed out";
-                if (stopping.load() || timedOut || accessFailed) {
+                if (cancelled() || timedOut || accessFailed) {
                     auto close = QDBusMessage::createMethodCall(service, requestPath, requestInterface, "Close");
                     bus.asyncCall(close);
                 }
             }
         }
     }
-    if (fd < 0 && !stopping.load() && reportErrors) {
+    if (fd < 0 && !cancelled() && reportErrors) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Camera unavailable: %s; continuing stream", failure);
     }
     return fd;

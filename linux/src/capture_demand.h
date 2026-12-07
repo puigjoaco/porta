@@ -32,9 +32,10 @@ namespace capture_demand {
    * @brief Decide when to tell one client capture to pause or resume. Caller serializes.
    *
    * Nothing is sent until consumer presence is known and the client has shown,
-   * by sending data, that capture is armed. Every arm (first data after creation
-   * or a STOP) re-sends the current state, because a client resets to sending on
-   * each STOP. Resume is immediate; pause waits for a hangover after the last
+   * by sending data or negotiating automatic camera capture, that it is armed.
+   * A legacy arm re-sends the current state because legacy transport resets on
+   * STOP. Automatic camera STOP releases the producer without disarming demand.
+   * Resume is immediate; pause waits for a hangover after the last
    * consumer leaves, so a brief reopen never pays a resume.
    */
   class gate_t {
@@ -47,6 +48,16 @@ namespace capture_demand {
     explicit gate_t(std::chrono::milliseconds hangover, bool stop_acknowledges_pause = false):
         hangover(hangover),
         stop_acknowledges_pause(stop_acknowledges_pause) {}
+
+    /**
+     * @brief Arm an automatic camera at negotiation, independently of frames.
+     * STOP releases its producer but cannot cancel future consumer demand.
+     */
+    void negotiate() {
+      negotiated = true;
+      armed = true;
+      force = true;
+    }
 
     /**
      * @brief Record whether any host application consumes the device.
@@ -75,7 +86,7 @@ namespace capture_demand {
       if (stop) {
         // A paused microphone's STOP is its acknowledgement, not a mute. Treating
         // a real mute while paused as armed only costs a harmless later resume.
-        if (!(stop_acknowledges_pause && armed && sent == false)) {
+        if (!negotiated && !(stop_acknowledges_pause && armed && sent == false)) {
           armed = false;
         }
         return;
@@ -114,6 +125,11 @@ namespace capture_demand {
       return armed;
     }
 
+    /** @return True after a pause was sent, until demand resumes. */
+    bool is_paused() const {
+      return sent == false;
+    }
+
     /** @return True once consumer presence has been observed. */
     bool is_known() const {
       return known;
@@ -128,6 +144,7 @@ namespace capture_demand {
     bool desired = true;  ///< Wanted state after hangover.
     bool consuming = false;  ///< Raw consumer presence.
     bool known = false;  ///< Consumer presence has been observed.
+    bool negotiated = false;  ///< Session capability keeps automatic capture armed across STOP.
     bool armed = false;  ///< Client data seen since creation or the last STOP.
     bool force = false;  ///< Send the current state even if unchanged.
   };

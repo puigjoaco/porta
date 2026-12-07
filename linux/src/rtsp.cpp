@@ -1077,6 +1077,7 @@ namespace rtsp_stream {
 
     if (camera::available()) {
       ss << "a=x-ss-camera.version:1" << std::endl;
+      ss << "a=x-ss-camera.autoDemand:1" << std::endl;
     }
 
     if (microphone::available()) {
@@ -1319,6 +1320,9 @@ namespace rtsp_stream {
     config.monitor.static_idle = args.contains("x-porta-video.staticIdle"sv) &&
                                  args.at("x-porta-video.staticIdle"sv) == "1"sv;
     config.capture_demand = args.contains("x-ss-capture.demand"sv) && args.at("x-ss-capture.demand"sv) == "1"sv;
+    config.camera_auto_demand = config.capture_demand &&
+                                args.contains("x-ss-camera.version"sv) && args.at("x-ss-camera.version"sv) == "1"sv &&
+                                args.contains("x-ss-camera.autoDemand"sv) && args.at("x-ss-camera.autoDemand"sv) == "1"sv;
     config.monitor.virtual_display_scale = session.virtual_display_scale;
 
     std::int64_t configuredBitrateKbps;
