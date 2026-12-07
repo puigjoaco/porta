@@ -485,6 +485,111 @@ TEST(KwinStaticIdleNestedTest, RecordsWireBytesAndChangeLatency) {
   BOOST_LOG(info) << "STATIC_IDLE_RECEIVED datagrams=" << received << " static_idle=" << static_idle;
 }
 
+TEST(KwinRecoveryTest, AbsentDesktopKeepsPhysicalCaptureAndStartupProbes) {
+  const auto saved = config::video;
+  const auto *wayland = std::getenv("WAYLAND_DISPLAY");
+  const auto environment = wayland ? std::optional<std::string>(wayland) : std::nullopt;
+  int opened = 0;
+  platf::testing::fallback_display = [&] {
+    ++opened;
+    return std::make_shared<recovery_fallback_t>();
+  };
+  platf::testing::reject_virtual = true;
+  lizardbyte::common::set_env("WAYLAND_DISPLAY", "/nonexistent-porta-test-socket");
+  const auto restore = util::fail_guard([&] {
+    config::video = saved;
+    if (environment) {
+      lizardbyte::common::set_env("WAYLAND_DISPLAY", *environment);
+    } else {
+      lizardbyte::common::unset_env("WAYLAND_DISPLAY");
+    }
+    platf::testing::fallback_display = {};
+    platf::testing::reject_virtual = false;
+  });
+  config::video.virtual_display = true;
+  config::video.virtual_display_mode = "exclusive";
+  video::config_t client {};
+  client.client_stream = true;
+  EXPECT_TRUE(platf::display(platf::mem_type_e::system, "", client));
+  client.client_stream = false;
+  EXPECT_TRUE(platf::display(platf::mem_type_e::system, "", client));
+  client.client_stream = true;
+  config::video.virtual_display = false;
+  EXPECT_TRUE(platf::display(platf::mem_type_e::system, "", client));
+  EXPECT_EQ(opened, 3);
+}
+
+TEST(KwinCaptureReconnectNestedTest, PendingWindowsPermitNativeCaptureWithoutPhysicalFallback) {
+  const auto runtime = lizardbyte::common::get_env("XDG_RUNTIME_DIR");
+  if (lizardbyte::common::get_env("SUNSHINE_TEST_KWIN_PENDING_RECOVERY") != "1" || runtime.find("/sunshine-exclusive-") == std::string::npos) {
+    GTEST_SKIP() << "Requires the isolated persistent-window recovery fixture";
+  }
+  input::testing::set_platform_input({});
+  const auto saved = config::video;
+  int opened = 0;
+  platf::testing::fallback_display = [&] {
+    ++opened;
+    return std::make_shared<recovery_fallback_t>();
+  };
+  const auto restore = util::fail_guard([&] {
+    config::video = saved;
+    platf::testing::fallback_display = {};
+    platf::testing::reject_virtual = false;
+  });
+  config::video.virtual_display = true;
+  config::video.virtual_display_mode = "exclusive";
+  config::video.virtual_display_scale = 140;
+  config::video.virtual_display_restore_delay = 1;
+  config::video.capture = "kwin";
+  const auto platform = platf::init();
+  ASSERT_TRUE(platform);
+  video::config_t client {};
+  client.width = 2880;
+  client.height = 1800;
+  client.framerate = 60;
+  client.client_stream = true;
+  // A ready Plasma desktop must fail clearly on an unrelated virtual error.
+  platf::testing::reject_virtual = true;
+  EXPECT_FALSE(platf::display(platf::mem_type_e::system, "", client));
+  EXPECT_EQ(opened, 0);
+  platf::testing::reject_virtual = false;
+  auto display = platf::display(platf::mem_type_e::system, "", client);
+  ASSERT_TRUE(display);
+  auto frame = [&] {
+    bool cursor = false;
+    bool captured = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto status = display->capture([&](std::shared_ptr<platf::img_t> &&image, bool valid) {
+      captured = valid && image && image->width == 2880 && image->height == 1800;
+      return !captured && std::chrono::steady_clock::now() < deadline;
+    },
+                                         [&](std::shared_ptr<platf::img_t> &image) {
+                                           image = display->alloc_img();
+                                           return image != nullptr;
+                                         },
+                                         &cursor);
+    return std::pair {status, captured};
+  };
+  auto captured = frame();
+  if (captured.first == platf::capture_e::reinit) {
+    // Follow the capture contract once when initial PipeWire negotiation
+    // invalidates its consumer; the owned output remains parked for resume.
+    display.reset();
+    display = platf::display(platf::mem_type_e::system, "", client);
+    ASSERT_TRUE(display);
+    captured = frame();
+  }
+  EXPECT_EQ(captured.first, platf::capture_e::ok);
+  EXPECT_TRUE(captured.second);
+  EXPECT_EQ(opened, 0);
+  const auto names = platf::kwin_display_names();
+  EXPECT_TRUE(std::ranges::any_of(names, [](const auto &name) {
+    return name.starts_with("Virtual-Porta-" + std::to_string(getpid()) + "-");
+  }));
+  config::video.virtual_display_restore_delay = 0;
+  display.reset();
+}
+
 TEST(KwinCaptureReconnectNestedTest, RetainsRealScreencastAndNegotiatesPortraitFrames) {
   const auto runtime = lizardbyte::common::get_env("XDG_RUNTIME_DIR");
   if (lizardbyte::common::get_env("SUNSHINE_TEST_KWIN_CAPTURE_RECONNECT") != "1" || runtime.find("/sunshine-exclusive-") == std::string::npos) {
@@ -898,6 +1003,13 @@ protected:
               return !stall_effects;
             });
           }
+          if (action == "restore-outputs") {
+            ++restore_requests;
+            received.notify_all();
+            received.wait(lock, [this] {
+              return !stall_restore;
+            });
+          }
           actions.push_back(action);
           if (action == exit_action) {
             exit_action.clear();
@@ -946,9 +1058,12 @@ protected:
   void release() {
     std::lock_guard lock(gate);
     stall_effects = false;
+    stall_restore = false;
     received.notify_all();
   }
 
+  bool stall_restore = false;  ///< Hold physical restore at an acknowledged command boundary.
+  unsigned restore_requests = 0;  ///< Restore commands observed by the barrier.
   std::optional<std::string> saved_wayland;  ///< Original process discovery setting.
   std::unique_ptr<kwin::exclusive_t> lease;  ///< Independent native worker under test.
   std::vector<std::thread> guardians;  ///< Private socket responders joined after lease exit.
@@ -1046,6 +1161,41 @@ TEST_F(KwinEffectsWorkerTest, LostGuardianDefersFailedRecoveryWithoutRespawning)
   lease.reset();
   EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::milliseconds(200));
   EXPECT_EQ(connections, 2);
+}
+
+TEST_F(KwinEffectsWorkerTest, ReconnectWaitsForOldRestoreBeforePreparingAndEntering) {
+  auto old_output = std::make_shared<int>(1);
+  auto new_output = std::make_shared<int>(2);
+  ASSERT_TRUE(lease->prepare(old_output.get()));
+  ASSERT_TRUE(lease->begin(old_output.get(), "old-output"));
+  {
+    std::lock_guard lock(gate);
+    stall_restore = true;
+  }
+  auto restoring = std::async(std::launch::async, [&] {
+    lease->finish(std::move(old_output), 0);
+  });
+  {
+    std::unique_lock lock(gate);
+    EXPECT_TRUE(received.wait_for(lock, std::chrono::seconds(3), [&] {
+      return restore_requests == 1;
+    }));
+  }
+  std::promise<void> requested;
+  auto reconnecting = std::async(std::launch::async, [&] {
+    requested.set_value();
+    return lease->prepare(new_output.get()) && lease->begin(new_output.get(), "new-output");
+  });
+  requested.get_future().wait();
+  EXPECT_EQ(reconnecting.wait_for(std::chrono::seconds(0)), std::future_status::timeout);
+  release();
+  restoring.get();
+  EXPECT_TRUE(reconnecting.get());
+  {
+    std::lock_guard lock(gate);
+    EXPECT_EQ(actions, (std::vector<std::string> {"prepare", "enter", "restore-outputs", "restore", "prepare", "enter"}));
+  }
+  lease->finish(std::move(new_output), 0);
 }
 
 TEST_F(KwinEffectsWorkerTest, NewCaptureCanRecoverAfterAnEarlierBoundedRestoreFailed) {

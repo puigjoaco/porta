@@ -1251,8 +1251,8 @@ namespace platf {
   std::vector<std::string> kwin_display_names();
   /** @brief Watch the configured user's late compositor without changing its layout. */
   void kwin_watch_compositor(const std::shared_ptr<display_recovery_t> &recovery, bool exclusive, bool unavailable);
-  /** @brief Check the configured user socket without contacting the compositor. */
-  bool kwin_user_endpoint_available();
+  /** @brief Read the configured user's KWin/Plasma readiness without changing the layout. */
+  bool kwin_user_desktop_ready(bool exclusive, GCancellable *cancel);
   std::shared_ptr<display_t> kwin_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
 
   /**
@@ -1340,7 +1340,9 @@ namespace platf {
     const auto recovery = requested_config.display_recovery;
     const bool promote = recovery && recovery->consume();
     if (config::video.virtual_display && requested_config.client_stream && (!recovery || !recovery->started() || recovery->succeeded() || promote)) {
-      const bool unavailable = !kwin_user_endpoint_available();
+      const bool exclusive = config::video.virtual_display_mode == "exclusive";
+      g_autoptr(GCancellable) cancel = g_cancellable_new();
+      const bool unavailable = !kwin_user_desktop_ready(exclusive, cancel);
   #ifdef SUNSHINE_TESTS
       if (!testing::reject_virtual)
   #endif
@@ -1352,8 +1354,12 @@ namespace platf {
           return virtual_display;
         }
       }
+      if (exclusive && !unavailable && !promote) {
+        BOOST_LOG(error) << "[kwingrab] Exclusive virtual output setup failed on a ready desktop; capture setup aborted"sv;
+        return nullptr;
+      }
       if (recovery && !promote) {
-        kwin_watch_compositor(recovery, config::video.virtual_display_mode == "exclusive", unavailable);
+        kwin_watch_compositor(recovery, exclusive, unavailable);
       }
       BOOST_LOG(warning) << "[kwingrab] Virtual output unavailable; falling back to configured capture backend"sv;
     }

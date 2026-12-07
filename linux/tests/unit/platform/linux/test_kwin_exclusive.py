@@ -208,25 +208,91 @@ class ExclusiveTest(unittest.TestCase):
                 self.assertFalse(path.exists())
                 self.assertEqual(len(list(Path(directory).glob("state.stale-*.json"))), 1)
 
-    def test_window_mismatch_retained_and_next_start_restores_and_cleans(self):
+    def test_persistent_window_mismatch_detaches_originals_and_next_guardians_prepare(self):
+        """Unresponsive originals survive every guardian without blocking new sessions."""
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "state.json"
-            exclusive.atomic_save(path, recovery_state())
-            guardian = exclusive.Guardian(path, None)
-            with patch.object(guardian, "unload"), patch.object(exclusive, "outputs", return_value=[output()]), patch.object(exclusive, "doctor") as doctor, patch.object(guardian, "script", return_value=False) as script:
-                for _ in range(2):  # Command failure followed by guardian EOF.
-                    with self.assertRaisesRegex(RuntimeError, "Window restore incomplete"):
-                        guardian.restore()
-                doctor.assert_called_once()
-                script.assert_called_once()
-            self.assertTrue(path.exists())
-            self.assertNotIn("window_abandoned", json.loads(path.read_text()))
-            restarted = exclusive.Guardian(path, None)
-            with patch.object(restarted, "unload"), patch.object(exclusive, "outputs", return_value=[output()]), patch.object(exclusive, "doctor") as doctor, patch.object(restarted, "script", return_value=True):
-                restarted.recover_previous()
-            doctor.assert_not_called()
-            self.assertFalse(path.exists())
-            self.assertIsNone(restarted.state)
+            original = recovery_state()
+            exclusive.atomic_save(path, original)
+            for restart in range(3):
+                guardian = exclusive.Guardian(path, None)
+                with patch.object(guardian, "unload"), patch.object(exclusive, "outputs", return_value=[output()]), \
+                        patch.object(exclusive, "doctor"), patch.object(guardian, "script", return_value=False):
+                    guardian.recover_previous()
+                    guardian.restore()  # EOF must not replay or delete pending originals.
+                archives = list(Path(directory).glob("state.windows-pending-*.json"))
+                self.assertEqual(len(archives), restart + 1)
+                for archive in archives:
+                    retained = json.loads(archive.read_text())
+                    self.assertEqual(retained["windows"], original["windows"])
+                    self.assertEqual(retained["output_recovery"], "exact")
+                    self.assertNotIn("window_abandoned", retained)
+                    self.assertEqual(archive.stat().st_mode & 0o777, 0o600)
+                self.assertFalse(path.exists())
+                self.assertIsNone(guardian.state)
+                with patch.object(exclusive, "outputs", return_value=[output()]), \
+                        patch.object(guardian, "script", return_value=original["windows"]):
+                    guardian.prepare()
+                self.assertNotIn("output_recovery", json.loads(path.read_text()))
+                self.assertEqual(json.loads(path.read_text())["windows"], original["windows"])
+
+    def test_pending_archive_rename_or_sync_failure_keeps_active_transaction(self):
+        for failure in ("rename", "sync"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "state.json"
+                exclusive.atomic_save(path, recovery_state())
+                guardian = exclusive.Guardian(path, None)
+                with patch.object(guardian, "unload"), patch.object(exclusive, "outputs", return_value=[output()]), \
+                        patch.object(exclusive, "doctor"), patch.object(guardian, "restore_windows", side_effect=exclusive.PendingWindowsError(["saved-window"])):
+                    # Output intent and exact-result persistence precede archival.
+                    sync = patch.object(exclusive, "sync_directory", side_effect=[None, None, OSError("sync failed"), None])
+                    replace = Path.replace
+                    def rename_active(source, destination):
+                        if source == path:
+                            raise OSError("rename failed")
+                        return replace(source, destination)
+                    rename = patch.object(Path, "replace", autospec=True, side_effect=rename_active)
+                    with (sync if failure == "sync" else rename):
+                        with self.assertRaises(OSError):
+                            guardian.restore()
+                self.assertTrue(path.exists())
+                self.assertIsNotNone(guardian.state)
+                self.assertFalse(list(Path(directory).glob("state.windows-pending-*.json")))
+                with self.assertRaisesRegex(RuntimeError, "Previous recovery is incomplete"):
+                    guardian.prepare()
+
+    def test_non_window_failures_cannot_detach_pending_originals(self):
+        for failure in ("plasma", "panel", "readback", "window-script", "window-save", "closing", "identity"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "state.json"
+                original = recovery_state()
+                exclusive.atomic_save(path, original)
+                guardian = exclusive.Guardian(path, None)
+                with patch.object(guardian, "unload"), patch.object(exclusive, "outputs", return_value=[output()]), \
+                        patch.object(exclusive, "doctor"), patch.object(guardian, "script", return_value=False):
+                    if failure == "plasma":
+                        error = patch.object(guardian, "restore_plasma", side_effect=RuntimeError("missing Plasma assignment"))
+                    elif failure == "panel":
+                        error = patch.object(guardian, "restore_panel_heights", side_effect=RuntimeError("panel restore failed"))
+                    elif failure == "readback":
+                        error = patch.object(exclusive, "restored", side_effect=[True, False])
+                    elif failure == "window-script":
+                        error = patch.object(guardian, "script", side_effect=RuntimeError("window script not acknowledged"))
+                    elif failure == "window-save":
+                        error = patch.object(guardian, "restore_windows_attempt", side_effect=OSError("snapshot write failed"))
+                    elif failure == "identity":
+                        error = patch.object(exclusive, "recovery_identity", side_effect=RuntimeError("identity unavailable"))
+                    else:
+                        error = patch.object(exclusive, "operation_timeout", side_effect=exclusive.SessionClosingError("closing"))
+                    with error, self.assertRaises((RuntimeError, OSError)):
+                        guardian.recover_previous()
+                self.assertTrue(path.exists())
+                retained = json.loads(path.read_text())
+                self.assertEqual(retained["windows"], original["windows"])
+                self.assertFalse(list(Path(directory).glob("state.windows-pending-*.json")))
+                if retained.get("output_recovery"):
+                    with self.assertRaisesRegex(RuntimeError, "Previous recovery is incomplete"):
+                        guardian.prepare()
 
     def test_interrupted_output_transaction_reconciles_successful_live_readback(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -363,7 +429,7 @@ class ExclusiveTest(unittest.TestCase):
             guardian = exclusive.Guardian(path, None)
             with patch.object(guardian, "unload"), patch.object(exclusive, "outputs", return_value=[output()]), patch.object(exclusive, "doctor"), patch.object(guardian, "script", return_value={"completed": ["saved-window"], "mismatches": ["slow-window"]}) as script, patch.object(guardian, "restore_plasma", side_effect=RuntimeError("Plasma mismatch")):
                 for _ in range(2):
-                    with self.assertRaisesRegex(RuntimeError, "Window restore incomplete"):
+                    with self.assertRaisesRegex(RuntimeError, "Plasma mismatch"):
                         guardian.restore()
             script.assert_called_once()
             self.assertEqual(json.loads(path.read_text())["window_recovery"], ["saved-window"])
@@ -391,7 +457,7 @@ class ExclusiveTest(unittest.TestCase):
 
             event = SimpleNamespace(wait=wait)
             with patch.object(exclusive.time, "monotonic", side_effect=lambda: clock[0]), patch.object(exclusive.subprocess, "run", side_effect=command), patch.object(exclusive.threading, "Event", return_value=event):
-                with self.assertRaisesRegex(RuntimeError, "Window restore incomplete"):
+                with self.assertRaisesRegex(TimeoutError, "time budget exhausted"):
                     guardian.restore_windows(guardian.state)
             self.assertEqual(clock[0], exclusive.WINDOW_TIMEOUT)
             self.assertEqual(timeouts, [2.5, 2.4, 2.3, 2.2])

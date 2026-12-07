@@ -48,6 +48,14 @@ class SessionClosingError(RuntimeError):
     """The selected desktop is closing; keep recovery records for the next start."""
 
 
+class PendingWindowsError(RuntimeError):
+    """An acknowledged window pass left originals that need separate recovery."""
+
+    def __init__(self, ids):
+        super().__init__("Window restore incomplete; original snapshot retained")
+        self.ids = ids
+
+
 def session_closing(runtime, display, disconnected, session_id=None):
     """Observe only the selected socket and logind session, never another desktop."""
     if disconnected.is_set() or not (Path(runtime) / display).is_socket():
@@ -300,6 +308,7 @@ class Guardian:
         self.recovery_deadline = None
         self.active_output = None
         self.windows_attempted = False
+        self.window_error = None
         try:
             self.state = json.loads(path.read_text()) if path.exists() else None
             if self.state is not None and (self.state.get("version", 1) not in (1, 2, 3) or not isinstance(self.state.get("outputs"), list) or not isinstance(self.state.get("windows"), list)):
@@ -409,6 +418,7 @@ class Guardian:
         if self.state is None:
             self.recovery_deadline = None
             self.windows_attempted = False
+            self.window_error = None
             self.pointer = None
             saved = snapshot_outputs(outputs())
             rows = self.script("""
@@ -865,7 +875,29 @@ var timer=new QTimer();timer.interval=100;timer.timeout.connect(recover);timer.s
                 self.pointer = self.cursor_target()
             except Exception as error:
                 print(f"exclusive cursor recovery: {error}", file=sys.stderr)
-            self.restore_windows(saved)
+            try:
+                self.restore_windows(saved)
+            except PendingWindowsError as error:
+                if plasma_error is not None:
+                    raise plasma_error
+                # A completed display transaction must not block every later
+                # guardian on an unresponsive window. Preserve the entire original
+                # record, but never detach uncertain output/Plasma recovery.
+                if not restored(saved["outputs"], outputs()):
+                    raise RuntimeError("Pending window recovery output readback failed; snapshot retained")
+                operation_timeout()  # A closing desktop cannot authorize finalization.
+                archive = self.path.with_name(self.path.stem + ".windows-pending-" + str(uuid.uuid4()) + ".json")
+                self.path.replace(archive)
+                try:
+                    sync_directory(self.path.parent)
+                except OSError:
+                    archive.replace(self.path)
+                    sync_directory(self.path.parent)
+                    raise
+                self.state = None
+                self.path.with_suffix(".js").unlink(missing_ok=True)
+                print("exclusive: pending windows archived ids=" + json.dumps(error.ids) + " path=" + str(archive), file=sys.stderr)
+                return
         print(f"exclusive: windows restored elapsed_ms={(time.monotonic()-started)*1000:.1f}", file=sys.stderr)
         if plasma_error is not None:
             raise plasma_error
@@ -890,19 +922,22 @@ if(!physical.length || physical.some(function(s){var g=s.geometry;return p.x>=g.
 """.replace('PRIMARY', json.dumps(min(self.state["outputs"], key=lambda o: o["priority"] or 1000)["name"])))
 
     def restore_windows(self, saved):
-        """Bound one pass per guardian; retain unresolved originals for next start."""
+        """Bound one pass; distinguish acknowledged mismatches from unsafe failures."""
         if not self.windows_attempted:
             self.windows_attempted = True
             try:
                 with operation_budget(time.monotonic() + WINDOW_TIMEOUT):
                     self.restore_windows_attempt(saved)
             except Exception as error:
+                self.window_error = error
                 print(f"exclusive window recovery: {type(error).__name__}", file=sys.stderr)
+        if self.window_error is not None:
+            raise self.window_error
         completed = saved.get("window_recovery", []) + saved.get("window_abandoned", [])
         pending = [w["id"] for w in saved.get("windows", []) if w["id"] not in completed]
         if pending:
             print("exclusive: pending windows retained ids=" + json.dumps(pending), file=sys.stderr)
-            raise RuntimeError("Window restore incomplete; original snapshot retained")
+            raise PendingWindowsError(pending)
 
     def abandon_windows(self, saved, reason):
         """Durably exclude unresolved originals from every later recovery attempt."""

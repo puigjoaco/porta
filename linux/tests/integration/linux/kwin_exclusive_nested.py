@@ -9,11 +9,14 @@ import json
 import os
 from pathlib import Path
 import signal
+import resource
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+
+from nested_session import activity_manager_command, private_bus_command
 
 ROOT = Path(__file__).resolve().parents[3]
 BUILD = Path(os.environ.get("SUNSHINE_TEST_BUILD_DIR", str(ROOT / "cmake-build-kwin")))
@@ -43,7 +46,7 @@ def outer():
     with tempfile.TemporaryDirectory(prefix="sunshine-exclusive-") as directory:
         env = os.environ.copy()
         for key in ("DISPLAY", "SESSION_MANAGER", "DBUS_SESSION_BUS_ADDRESS", "DBUS_STARTER_ADDRESS", "DBUS_STARTER_BUS_TYPE", "PIPEWIRE_REMOTE",
-                    "PIPEWIRE_RUNTIME_DIR", "PULSE_SERVER", "PULSE_RUNTIME_PATH"):
+                    "PIPEWIRE_RUNTIME_DIR", "PULSE_SERVER", "PULSE_RUNTIME_PATH", "PORTA_HOST_STATE_DIR"):
             env.pop(key, None)
         for name in ("RUNTIME", "CONFIG", "DATA", "STATE", "CACHE"):
             path = Path(directory) / name.lower()
@@ -52,7 +55,7 @@ def outer():
         env.update(WAYLAND_DISPLAY="exclusive-test", QT_QPA_PLATFORM="wayland", QT_QUICK_BACKEND="software",
                    KWIN_WAYLAND_NO_PERMISSION_CHECKS="1", KWIN_COMPOSE="O2", QT_NO_XDG_DESKTOP_PORTAL="1", KDE_DEBUG="1", XDG_CURRENT_DESKTOP="KDE", EXCLUSIVE_TEST_ROOT=directory)
         env["GCOV_PREFIX"] = str(Path(directory) / "gcov")
-        process = subprocess.Popen(["dbus-run-session", "--", sys.executable, str(__file__), "--inner", *(["--effects-only"] if "--effects-only" in sys.argv else [])], env=env, start_new_session=True)
+        process = subprocess.Popen(private_bus_command(directory) + [sys.executable, str(__file__), "--inner", *(["--effects-only"] if "--effects-only" in sys.argv else [])], env=env, start_new_session=True)
         try:
             status = process.wait(timeout=180)
             print("Nested session exit:", status, flush=True)
@@ -62,11 +65,6 @@ def outer():
                 os.killpg(process.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
-            # The privately activated document portal can leave a disconnected
-            # FUSE mount after its bus dies. Unmount only this fixture's mount
-            # before TemporaryDirectory traverses it.
-            document_mount = Path(directory) / "runtime/doc"
-            subprocess.run(["fusermount3", "-u", str(document_mount)], capture_output=True, timeout=5)
             artifacts = os.environ.get("SUNSHINE_TEST_ARTIFACTS_DIR")
             if artifacts:
                 destination = Path(artifacts)
@@ -174,6 +172,7 @@ var timer=new QTimer();timer.interval=150;timer.timeout.connect(function(){
         compositor = start("kwin", ["kwin_wayland", "--virtual", "--width", "1280", "--height", "900", "--output-count", "2", "--socket", "exclusive-test", "--no-lockscreen", "--no-kactivities"])
         import dbus
         bus = dbus.SessionBus()
+        assert set(bus.list_activatable_names()) == {"org.freedesktop.DBus"}
         wait(lambda: (Path(os.environ["XDG_RUNTIME_DIR"]) / "exclusive-test").is_socket() and bus.name_has_owner("org.kde.KWin"), "private Wayland socket and KWin D-Bus ready")
         wait(lambda: len(state()) == 2, "two private outputs")
         # Effects use only the private bus/config and do not require Plasma or
@@ -254,6 +253,8 @@ var timer=new QTimer();timer.interval=150;timer.timeout.connect(function(){
         run("kscreen-doctor", f"output.{original[0]['id']}.position.0,100", f"output.{original[1]['id']}.position.1280,0", f"output.{original[1]['id']}.scale.1.25", f"output.{original[1]['id']}.priority.1")
         original = state()
         saved = module.snapshot_outputs(original)
+        start("activities", activity_manager_command())
+        wait(lambda: bus.name_has_owner("org.kde.ActivityManager"), "private activity manager")
         start("plasmashell", ["plasmashell", "--no-respawn"])
         wait(lambda: bus.name_has_owner("org.kde.plasmashell"), "private Plasma shell")
         wait(lambda: plasma()["panels"], "default Plasma panel initialized")
@@ -261,7 +262,9 @@ var timer=new QTimer();timer.interval=150;timer.timeout.connect(function(){
             "if(panels().length===0){var p=new Panel; p.location='bottom'; p.addWidget('org.kde.plasma.icontasks');}panels().forEach(function(p){p.height=44;});")
         plasma_before = wait(lambda: plasma() if len(plasma()["desktops"]) == 2 and plasma()["panels"] else None, "two desktops and panel")
         app = directory / "windows.py"
-        app.write_text('''from PyQt6.QtWidgets import QApplication, QWidget\napp=QApplication([])\nwindows=[]\nfor i in range(5):\n w=QWidget();w.setWindowTitle("exclusive-test-"+str(i));w.resize(900,650);w.show();windows.append(w)\napp.exec()\n''')
+        # Explicit fixture damage keeps capture/encoder membership checks
+        # independent of background desktop services (which cannot activate).
+        app.write_text('from PyQt6.QtCore import QTimer\nfrom PyQt6.QtGui import QColor, QPainter\nfrom PyQt6.QtWidgets import QApplication, QWidget\napp=QApplication([])\nwindows=[]\ntick=0\nclass Window(QWidget):\n def paintEvent(self,event):\n  p=QPainter(self);p.fillRect(self.rect(),QColor("#202020"))\n  p.fillRect(20,20,8,8,QColor("red" if tick%2 else "blue"));p.end()\nfor i in range(5):\n w=Window();w.setWindowTitle("exclusive-test-"+str(i));w.resize(900,650);w.show();windows.append(w)\ndef damage():\n global tick\n tick+=1\n for w in windows:w.update(20,20,8,8)\ntimer=QTimer();timer.timeout.connect(damage);timer.start(80)\napp.exec()\n')
         start("windows", [sys.executable, str(app)])
         if os.environ.get("SUNSHINE_TEST_CHROMIUM") == "1":
             start("chromium", ["google-chrome", "--no-sandbox", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
@@ -428,28 +431,129 @@ workspace.stackingOrder.filter(function(w) { return w.caption.indexOf('exclusive
         assert plasma()["heights"] == plasma_before["heights"], plasma()
         print("PASS: manual emergency restore reaches active guardian", flush=True)
         p.wait(timeout=10)
-        # An unacknowledged window must survive EOF on disk, then be recovered
-        # by the next guardian in this same compositor. Force just one script
-        # tick so this tests the real KWin path without a slow/unresponsive app.
+        # Use the private PipeWire policy profile for actual C++ captures too.
+        start("wireplumber-policy", ["wireplumber", "--profile", "policy"])
+        wait(lambda: any(str(o.get("info", {}).get("props", {}).get("application.name", "")).startswith("WirePlumber")
+                         for o in json.loads(run("pw-dump"))), "private PipeWire policy manager")
+        # Force an acknowledged mismatch on every pass, including each new
+        # guardian's startup. Both Python and the native capture use test copies.
         helper_source = HELPER.read_text()
+        staged_helper = BUILD / "tests/test_assets/kwin-exclusive.py"
+        staged_source = staged_helper.read_text()
         HELPER.write_text(helper_source.replace("pending.length && tries<40", "pending.length && tries<1"))
+        staged_helper.write_text(staged_source.replace("pending.length && tries<40", "pending.length && tries<1"))
         try:
+            pending_before = set(snapshot.parent.glob("kwin-exclusive.windows-pending-*.json"))
             p = guardian()
             command(p, {"action": "enter", "output": "Virtual-Porta-test-2"})
-            command(p, {"action": "restore"}, ok=False)
-            retained = json.loads(snapshot.read_text())
-            assert retained["output_recovery"] == "exact" and not retained.get("window_abandoned")
+            originals = json.loads(snapshot.read_text())["windows"]
+            command(p, {"action": "restore"})
+            assert not snapshot.exists()
+            pending = set(snapshot.parent.glob("kwin-exclusive.windows-pending-*.json")) - pending_before
+            assert len(pending) == 1
+            archive = pending.pop()
+            retained = archive.read_bytes()
+            assert json.loads(retained)["windows"] == originals
+            assert json.loads(retained)["output_recovery"] == "exact"
+            assert not json.loads(retained).get("window_abandoned")
             p.stdin.close()
-            assert p.wait(timeout=10) != 0
-            assert snapshot.exists()
+            assert p.wait(timeout=10) == 0
+            # Exercise the actual service launcher entry point, with only its
+            # account/migration/session discovery and host child made private.
+            launcher_dir = directory / "launcher"
+            launcher_dir.mkdir()
+            launcher = launcher_dir / "porta-host-launch"
+            launcher.write_text((ROOT / "src_assets/linux/porta/porta-host-launch.in").read_text().replace(
+                "@PORTA_LIBEXEC_DIR@", str(launcher_dir)))
+            launcher.chmod(0o700)
+            wrapper = "SOURCE=" + repr(str(ROOT / "src_assets/linux/porta/porta_host.py")) + "\n"
+            wrapper += "GUARDIAN=" + repr(str(HELPER)) + "\n"
+            wrapper += '''import importlib.util, os, signal, subprocess, sys
+from pathlib import Path
+spec=importlib.util.spec_from_file_location("nested_host", SOURCE)
+host=importlib.util.module_from_spec(spec);spec.loader.exec_module(host)
+assert "/sunshine-exclusive-" in os.environ["XDG_RUNTIME_DIR"]
+assert Path(os.environ["PORTA_HOST_STATE_DIR"]).is_relative_to(Path(os.environ["EXCLUSIVE_TEST_ROOT"]))
+config=Path(__file__).parent / "config";config.mkdir(exist_ok=True)
+(config / "host.conf").write_text(host.FRESH_CONFIG)
+host.GUARDIAN=GUARDIAN
+host.base_environment=lambda _: dict(os.environ)
+host.migrate=lambda _: (config, "fixture")
+host.migrate_microphone_default=lambda _: None
+host.optimus_arguments=lambda _: []
+supervisor_type=host.Supervisor
+children=[]
+def supervisor(*args, **kwargs):
+    value=supervisor_type(*args, detector=lambda *_: ("private-fixture", dict(os.environ)), **kwargs)
+    def spawn(_args, **options):
+        child=subprocess.Popen([sys.executable, "-c", "import signal;signal.pause()"], **options)
+        children.append(child);value.stopping.set()
+        print("LAUNCHER_FIXTURE_STARTED", flush=True)
+        return child
+    value.spawn=spawn
+    return value
+host.Supervisor=supervisor
+try:
+    sys.exit(host.main())
+finally:
+    for child in children:
+        if child.poll() is None:
+            os.killpg(child.pid, signal.SIGTERM);child.wait(timeout=5)
+'''
+            (launcher_dir / "porta_host.py").write_text(wrapper)
+            launcher_env = dict(os.environ, PORTA_HOST_STATE_DIR=str(snapshot.parent))
+            module.atomic_save(snapshot.parent / "session-environment.json", {
+                key: launcher_env[key] for key in ("WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "PORTA_HOST_STATE_DIR")})
+            for action in ("serve", "restore"):
+                p = guardian()
+                command(p, {"action": "enter", "output": "Virtual-Porta-test-2"})
+                pending_originals = json.loads(snapshot.read_text())["windows"]
+                p.kill()
+                p.wait(timeout=5)
+                p.stdin.close()
+                before = set(snapshot.parent.glob("kwin-exclusive.windows-pending-*.json"))
+                result = subprocess.run([str(launcher), action], env=launcher_env, capture_output=True, text=True, timeout=20)
+                (directory / ("launcher-" + action + ".log")).write_text(result.stdout + result.stderr)
+                assert result.returncode == 0, result.stdout + result.stderr
+                assert ("LAUNCHER_FIXTURE_STARTED" in result.stdout) == (action == "serve")
+                detached = set(snapshot.parent.glob("kwin-exclusive.windows-pending-*.json")) - before
+                assert len(detached) == 1 and not snapshot.exists()
+                assert json.loads(detached.pop().read_text())["windows"] == pending_originals
+                durable = {path: path.read_bytes() for path in snapshot.parent.glob("kwin-exclusive.windows-pending-*.json")}
+                result = subprocess.run([str(launcher), action], env=launcher_env, capture_output=True, text=True, timeout=20)
+                assert result.returncode == 0 and not snapshot.exists(), result.stdout + result.stderr
+                assert all(path.read_bytes() == data for path, data in durable.items())
+            print("PASS: launcher ExecStart serve and ExecStopPost restore exit 0 on persistent window mismatch; repeated starts preserve pending originals without replay", flush=True)
+            # A killed guardian leaves a second active transaction: startup must
+            # detach its mismatches and actually serve the next prepare request.
+            p = guardian()
+            command(p, {"action": "enter", "output": "Virtual-Porta-test-2"})
+            p.kill()
+            p.wait(timeout=5)
+            p.stdin.close()
+            p = guardian()
+            command(p, {"action": "prepare"})
+            assert snapshot.exists() and "output_recovery" not in json.loads(snapshot.read_text())
+            assert archive.read_bytes() == retained
+            p.kill()
+            p.wait(timeout=5)
+            p.stdin.close()
+            # Go through platf::display, with a counted synthetic physical
+            # fallback, and require an owned 2880x1800 source and actual pixels.
+            pending_env = env.copy()
+            pending_env["SUNSHINE_TEST_KWIN_PENDING_RECOVERY"] = "1"
+            result = subprocess.run([str(BUILD / "tests/test_sunshine"),
+                                     "--gtest_filter=KwinCaptureReconnectNestedTest.PendingWindowsPermitNativeCaptureWithoutPhysicalFallback"],
+                                    env=pending_env, cwd=directory, capture_output=True, text=True, timeout=35)
+            (directory / "pending-reconnect.log").write_text(result.stdout + result.stderr)
+            assert result.returncode == 0 and "[       OK ]" in result.stdout, f"exit={result.returncode}\n" + result.stdout + result.stderr
+            assert not snapshot.exists() and module.restored(saved, state())
+            assert archive.read_bytes() == retained
+            assert len(set(snapshot.parent.glob("kwin-exclusive.windows-pending-*.json")) - pending_before) >= 3
+            print("PASS: persistent pending originals survive old restore, EOF and new guardians; prepare served and owned 2880x1800 pixels captured with zero physical fallbacks", flush=True)
         finally:
             HELPER.write_text(helper_source)
-        p = guardian()
-        command(p, {"action": "effects", "sessions": 0, "enabled": False})
-        assert not snapshot.exists() and module.restored(saved, state())
-        p.stdin.close()
-        assert p.wait(timeout=10) == 0
-        print("PASS: pending windows retained through EOF, restored and cleaned on next guardian startup", flush=True)
+            staged_helper.write_text(staged_source)
         p = guardian()
         command(p, {"action": "enter", "output": "Virtual-Porta-test-2"})
         p.send_signal(signal.SIGTERM)
@@ -559,12 +663,6 @@ workspace.stackingOrder.filter(function(w) { return w.caption.indexOf('exclusive
         # Retain the degraded fixture for inspection but remove it from the live
         # recovery path before starting a fresh, real capture lifecycle.
         snapshot.rename(snapshot.with_suffix(".degraded-fixture.json"))
-        # Explicit stream links need a session policy manager. Its policy-only
-        # profile uses this private PipeWire socket and loads no hardware monitors
-        # (ALSA, Bluetooth or cameras), leaving the user's media services alone.
-        start("wireplumber-policy", ["wireplumber", "--profile", "policy"])
-        wait(lambda: any(str(o.get("info", {}).get("props", {}).get("application.name", "")).startswith("WirePlumber")
-                         for o in json.loads(run("pw-dump"))), "private PipeWire policy manager")
         env["SUNSHINE_TEST_KWIN_CAPTURE_RECONNECT"] = "1"
         result = subprocess.run([str(BUILD / "tests/test_sunshine"),
                                  "--gtest_filter=KwinCaptureReconnectNestedTest.*",
@@ -629,4 +727,5 @@ workspace.stackingOrder.filter(function(w) { return w.caption.indexOf('exclusive
 
 
 if __name__ == "__main__":
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     sys.exit(inner() if "--inner" in sys.argv else outer())
