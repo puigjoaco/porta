@@ -6,6 +6,7 @@ PINs travel only through pipes; pairing output is discarded. No service control.
 """
 import argparse
 import csv
+import errno
 import json
 import os
 from pathlib import Path
@@ -265,6 +266,11 @@ def node(args):
     """Wrap a node in a temporary runtime and private DBus session/process group."""
     destination = Path(args.output).resolve()
     destination.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # The owner record lets a supervisor stop this exact node after SSH loss.
+    (destination.parent / "node-owner.json").write_text(json.dumps({
+        "pid": os.getpid(), "output": str(destination), "script": str(Path(__file__).resolve())}) + "\n")
+    pin = sys.stdin.readline()
+    assert re.fullmatch(r"\d{4}\n", pin), "Missing private pairing pipe"
     with tempfile.TemporaryDirectory(prefix="porta-probe-") as temporary:
         directory = Path(temporary)
         child_args = [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]]
@@ -278,11 +284,27 @@ def node(args):
                               '<allow send_destination="*"/><allow receive_sender="*"/>'
                               '<allow own="*"/></policy></busconfig>')
         child = subprocess.Popen(["dbus-run-session", "--config-file=" + str(bus_config), "--", *child_args], env=private_env(directory),
-                                 cwd=temporary, start_new_session=True, stderr=session_log)
+                                 cwd=temporary, start_new_session=True, stderr=session_log, stdin=subprocess.PIPE, text=True)
         print(f"SESSION machine={socket.gethostname()} pid={child.pid} cwd={temporary}", flush=True)
+        child.stdin.write(pin)
+        child.stdin.flush()
         try:
-            return child.wait(timeout=120 + args.events * .4)
+            lifetime = 120 + args.events * .4
+            end = time.monotonic() + lifetime
+            wall_end = time.time() + lifetime
+            while child.poll() is None:
+                if time.monotonic() >= end or time.time() >= wall_end:
+                    raise TimeoutError("Private node lifetime exceeded")
+                if select.select([sys.stdin], [], [], .2)[0]:
+                    # Explicit stop or EOF: never leave a detached SSH trial.
+                    sys.stdin.readline()
+                    return 143
+            return child.returncode
         finally:
+            # A supervisor and systemd may deliver the same stop concurrently.
+            # Finish owned group cleanup despite a repeated termination signal.
+            for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+                signal.signal(sig, signal.SIG_IGN)
             try:
                 os.killpg(child.pid, signal.SIGTERM)
             except ProcessLookupError:
@@ -301,6 +323,32 @@ def node(args):
                 pass
             session_log.close()
             print(f"GROUP_CLEAN machine={socket.gethostname()} pgid={child.pid}", flush=True)
+
+
+def request_stop(processes):
+    """Ask every live node to stop before waiting on any of them.
+
+    A real stream must not wait behind the other machine's SSH and copy timeouts.
+    """
+    for process in processes:
+        if process is not None and process.poll() is None:
+            try:
+                process.stdin.write("stop\n")
+                process.stdin.flush()
+            except (BrokenPipeError, ValueError):
+                pass
+
+
+def copy_local_runtime(base, destination):
+    """Copy evidence, then remove this role and its now-empty token directory."""
+    if (base / "artifacts").exists():
+        shutil.copytree(base / "artifacts", destination, dirs_exist_ok=True)
+    shutil.rmtree(base)
+    try:
+        base.parent.rmdir()
+    except OSError as error:
+        if error.errno != errno.ENOTEMPTY:
+            raise
 
 
 def percentiles(values):
@@ -548,11 +596,17 @@ def pair(args):
             base = SCRATCH / token / role
             binary = Path(args.host_binary if role == "host" else args.client_binary)
             if local:
-                base.mkdir(parents=True, mode=0o700)
+                (base / "artifacts").mkdir(parents=True, mode=0o700)
             else:
-                command(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", machine, shlex.join(["mkdir", "-p", "--", str(base)])])
+                command(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", machine, shlex.join(["mkdir", "-p", "--", str(base / "artifacts")])])
+                nodes.append((role, machine, local, base, None))
                 files = [str(binary), str(__file__)] + ([str(scene)] if role == "host" else [])
                 subprocess.run(["scp", "-q", *files, f"{machine}:{base}/"], check=True, timeout=60)
+            if local:
+                nodes.append((role, machine, local, base, None))
+            (destination / "runtime-ownership.json").write_text(json.dumps([
+                {"role": r, "machine": m, "local": l, "base": str(b), "launcher_pid": p.pid if p else None}
+                for r, m, l, b, p in nodes], indent=2) + "\n")
             node_script = str(Path(__file__).resolve()) if local else str(base / Path(__file__).name)
             node_binary = str(binary) if local else str(base / binary.name)
             node_args = ["python3", node_script, "--node", role, "--address", args.address, "--port", str(args.port),
@@ -579,11 +633,15 @@ def pair(args):
                 node_args.extend(["--control-seconds", str(args.control_seconds)])
             if args.control_readback:
                 node_args.append("--control-readback")
-            invocation = node_args if local else ["ssh", "-o", "BatchMode=yes", machine, shlex.join(node_args)]
+            invocation = node_args if local else ["ssh", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=3",
+                "-o", "ServerAliveCountMax=2", machine, shlex.join(["timeout", "--signal=TERM", "--kill-after=15s", "420s", *node_args])]
             process = subprocess.Popen(invocation, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1, start_new_session=True)
             process.stdin.write(pin + "\n")
             process.stdin.flush()
-            nodes.append((role, machine, local, base, process))
+            nodes[-1] = (role, machine, local, base, process)
+            (destination / "runtime-ownership.json").write_text(json.dumps([
+                {"role": r, "machine": m, "local": l, "base": str(b), "launcher_pid": p.pid if p else None}
+                for r, m, l, b, p in nodes], indent=2) + "\n")
             if role == "host":
                 end = time.monotonic() + 90
                 pending = ""
@@ -602,25 +660,55 @@ def pair(args):
                 assert process.wait(timeout=10) == 0, "Client node failed"
         return_code = 0
     finally:
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)
+        cleanup_errors = []
+        request_stop(process for _, _, _, _, process in nodes)
         for role, machine, local, base, process in reversed(nodes):
-            if process.poll() is None:
-                try:
-                    process.stdin.write("stop\n")
-                    process.stdin.flush()
-                except BrokenPipeError:
-                    pass
-                try:
-                    output, _ = process.communicate(timeout=30)
-                    print(output, end="", flush=True)
-                except subprocess.TimeoutExpired:
-                    process.terminate()
-                    process.wait(timeout=10)
-            if local:
-                shutil.copytree(base / "artifacts", destination / role, dirs_exist_ok=True)
-                shutil.rmtree(base)
-            else:
-                subprocess.run(["scp", "-q", "-r", f"{machine}:{base}/artifacts", str(destination / role)], timeout=60, check=True)
-                command(["ssh", machine, shlex.join(["rm", "-rf", "--", str(base)])])
+            try:
+                if process is not None and process.poll() is None:
+                    try:
+                        output, _ = process.communicate(timeout=15)
+                        print(output, end="", flush=True)
+                    except subprocess.TimeoutExpired:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait(timeout=3)
+                if local:
+                    copy_local_runtime(base, destination / role)
+                else:
+                    # A disconnected launcher may have left its remote node alive.
+                    # Verify its exact output path before signalling that PID only.
+                    stop_code = ("import json,os,pathlib,signal,time\n"
+                        "b=pathlib.Path(" + repr(str(base)) + ")\n"
+                        "f=b/'node-owner.json'; d=json.loads(f.read_text()) if f.exists() else {}\n"
+                        "p=d.get('pid',0); c=pathlib.Path('/proc')/str(p)/'cmdline'\n"
+                        "def owned():\n"
+                        " try: return p>1 and str(b/'artifacts').encode() in c.read_bytes().split(bytes([0]))\n"
+                        " except FileNotFoundError: return False\n"
+                        "if owned(): os.kill(p,signal.SIGTERM)\n"
+                        "end=time.monotonic()+15\n"
+                        "while owned() and time.monotonic()<end: time.sleep(.1)\n"
+                        "assert not owned(), 'Remote node did not finish cleanup'\n")
+                    command(["ssh", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes", machine,
+                             shlex.join(["python3", "-c", stop_code])])
+                    subprocess.run(["scp", "-q", "-o", "ConnectTimeout=8", "-r", f"{machine}:{base}/artifacts",
+                                    str(destination / role)], timeout=60, check=True)
+                    command(["ssh", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes", machine,
+                             shlex.join(["python3", "-c", "import pathlib,shutil; b=pathlib.Path(" + repr(str(base)) + "); "
+                                 "shutil.rmtree(b); "
+                                 "b.parent.rmdir() if not any(b.parent.iterdir()) else None"])])
+                print(f"RUNTIME_CLEAN machine={machine} base={base}", flush=True)
+            except Exception as error:
+                # Keep ownership evidence and continue cleaning the other node.
+                cleanup_errors.append({"role": role, "machine": machine, "local": local, "base": str(base), "error": str(error)})
+                print(f"CLEANUP_PENDING machine={machine} base={base} error={error}", flush=True)
+        (destination / "cleanup-pending.json").write_text(json.dumps(cleanup_errors, indent=2) + "\n")
+        if cleanup_errors:
+            raise RuntimeError("Runtime cleanup incomplete; see cleanup-pending.json")
     final_status = json.loads(command(status_command))
     assert final_status.get("clients") == [], "Real client started on the installed host; discard this experiment"
     if args.control_seconds:

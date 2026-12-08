@@ -199,3 +199,81 @@ repository root, compile `desktop/tests/latencyprobe_startup_test.cpp` with
 with core dumps disabled. It takes 23 seconds: no inputs are sent before the
 first marker or during the ten-second warmup. Run builds under heavy between
 probe trials, never during measurements.
+
+## Deferred Galaxy picture/latency study
+
+`porta_galaxy_study.py` is a finite 48-hour supervisor for the 2026-12-08
+Galaxy comparison. Its default scratch root is
+`~/.cache/agent-scratch/porta/quality-20261208/galaxy`. It reuses the phase-1
+private host/client builds and Galaxy-sized source in the parent directory;
+rebuild the scene with `heavy` before launch. Every measurement holds
+`~/.cache/porta/latency-probe.lock`; build jobs must take that lock too.
+
+Run it as a transient user unit with `LimitCORE=0`, `TimeoutStopSec=130`,
+`RuntimeMaxSec=173100`, `StandardOutput=append:<absolute log path>` and
+`StandardError=inherit`. Run `python3 <absolute path>/porta_galaxy_study.py`
+inside that unit. Set `PORTA_STUDY_UNIT` to the unit name for the resource ledger.
+`systemctl --user stop <unit>` stops it. Re-running with the same `--root`
+resumes completed arms and preserves the original deadline. Never run two
+supervisors against the same root. `state.json` is atomically replaced and owns
+all trial paths, attempts, event history and the deadline. No service, config,
+pairing or network changes are made to installed Porta.
+
+Eligibility requires SSH to the target, empty installed-host client lists on
+the tower/target/reachable MSI, AC power, an open lid, and **both** logind
+`LockedHint` and Plasma's `org.freedesktop.ScreenSaver.GetActive()`. On the
+verified Plasma 6.6.7 Wayland stack, logind idle time stays zero and ScreenSaver
+idle time is unsupported. Neither idle value is used. The read-only
+`porta_study_guard.py` obtains the existing Plasma bus from the user's
+plasmashell process environment; it launches no GUI. Missing state fails closed.
+
+During a trial a separate thread checks the tower every two seconds; remote
+checks every ten seconds cannot delay it. A real client or unknown tower state
+terminates the **owned probe leader**, whose finally block stops its private
+nodes and copies artifacts. The attempt is invalid, then eligibility is checked
+again. Each cell gets at most two retries total across its event arms and passive
+capture. The optional `--smoke --root <separate scratch directory>` waits up to
+30 minutes for MSI eligibility, then runs one HEVC 1080p120 pair of 30 events per
+arm with the same lock, watchdog, inhibitor and cleanup.
+
+The guard holds PowerDevil `AddInhibition(InterruptSession=1)` only during a
+trial. It waits through PowerDevil's five-second registration delay and verifies
+its own active `sleep` policy entry. This API is **not** a logind sleep blocker.
+PowerDevil 6.6.7's idle suspend checks that policy, while lid-button and manual
+suspend actions are explicit and bypass it (`powerdevilaction.cpp`,
+`handlebuttonevents.cpp`, `suspendsession.cpp` at the upstream v6.6.7 tag).
+A different PowerDevil version fails eligibility until its behaviour is checked.
+The lease releases on pipe EOF or explicit release, and expires after 480 seconds;
+no lid or suspend operation is used as a test. No screen/lock inhibition is taken.
+
+Order: HEVC 4:2:0 at 80 Mbps; HEVC 4:4:4 at 80, 110, 150 Mbps; AV1 4:2:0
+at 50, 110, 150 Mbps; AV1 at 80 Mbps with P2, AQ, quarter-resolution and
+full-resolution two-pass; lastly three MSI explicit/compiled-default pairs.
+Baseline A is AV1 4:2:0 80 Mbps P1/AQ off/single pass, 2880×1800@120.
+The first seven candidates have three pairs of 600 events per arm. The last
+four have one screening pair, then two more if that pair meets the rule.
+Pairs reverse order every second round. Each setting has one separate passive
+eight-PNG capture, plus a shared baseline capture. The 110/150 Mbps HEVC 4:4:4
+cells are skipped unless the 80 Mbps cell proves NVENC encoding, exact 4:4:4
+negotiation and VAAPI→EGL decoding. Codec/software fallback is invalid evidence.
+
+A candidate qualifies with three valid pairs when every input's median paired
+Δp50 is ≤+0.3 ms, Δp95/Δp99 are ≤0 and neither received-frame-normalized network
+nor pacer drop rate increases (the phase-1 rule). The runner writes
+`report-galaxy.md`, `completion.json`, per-trial logs, raw summaries, all quality
+metrics/crops and tower/Galaxy coredump listings since launch. An offline Galaxy
+at final collection is explicitly recorded. `finished_with_gaps` means required
+trials failed; missing values never count as a pass.
+
+Each node watches its parent's pipe and has a finite lifetime. Runtime ownership
+is recorded in `runtime-ownership.json`; the copied artifacts live under the
+study root. Both role directories **and their empty token parent** are removed
+after copying, fixing the previous empty-parent leak. Cleanup failure never
+prevents cleanup of the other node. A disconnected remote keeps its exact
+ownership manifest in `cleanup-pending.json`; the supervisor reconnects, verifies
+the node's PID/output path, copies the artifacts and removes only that runtime
+before resuming. Remote node lifetimes are capped at 420 seconds even after SSH
+loss. Old trials outside this study are never removed.
+
+Safety/state regressions (no SSH or GUI):
+`python3 tests/integration/linux/test_porta_galaxy_study.py`.
