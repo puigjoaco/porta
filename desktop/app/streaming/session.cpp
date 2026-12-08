@@ -340,7 +340,8 @@ void Session::toggleMicrophone()
 void Session::toggleCamera()
 {
 #if defined(Q_OS_LINUX) && defined(HAVE_FFMPEG)
-    if (m_Camera.systemBlocked()) return;
+    // Fn+F11 wins: the shortcut only reminds why the camera stays off.
+    if (m_Camera.systemBlocked()) { captureStateChanged(true, CaptureSystemBlocked); return; }
     if (!LiSupportsCamera()) captureStateChanged(true, CaptureUnsupported);
     else {
         m_CameraEnabled = !m_CameraEnabled;
@@ -2144,7 +2145,8 @@ bool Session::startConnectionAsync()
         case CameraCapture::Status::Active: state = CaptureActive; break;
         case CameraCapture::Status::Unavailable: state = CaptureUnavailable; break;
         case CameraCapture::Status::SystemBlocked: state = CaptureSystemBlocked; break;
-        case CameraCapture::Status::UserBlocked: case CameraCapture::Status::Paused: break;
+        case CameraCapture::Status::UserBlocked: state = CaptureBlocked; break;
+        case CameraCapture::Status::Paused: state = CaptureReady; break;
         }
         postCaptureState(true, state);
     };
