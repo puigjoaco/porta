@@ -22,6 +22,22 @@ namespace platf {
 
 namespace cuda {
 
+  /**
+   * @brief Keep the CUDA primary context alive until every host resource is destroyed.
+   *
+   * Own a reference before creating CUDA resources, and destroy it after those resources.
+   * Each release clears inactive EGL thread state; the last frees the runtime allocation.
+   */
+  class context_ref_t {
+  public:
+    /** @brief Register a user before it can create a CUDA-backed resource. */
+    context_ref_t();
+    /** @brief Reset the runtime only after the final user's resources are gone. */
+    ~context_ref_t();
+    context_ref_t(const context_ref_t &) = delete;
+    context_ref_t &operator=(const context_ref_t &) = delete;
+  };
+
   namespace nvfbc {
     std::vector<std::string> display_names();
   }

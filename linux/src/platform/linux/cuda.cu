@@ -98,6 +98,12 @@ namespace cuda {
     return 0;
   }
 
+  void reset_runtime() {
+    // The last user can be destroyed on a detached encoder teardown thread.
+    CU_CHECK_VOID(cudaSetDevice(0), "Couldn't select idle CUDA device");
+    CU_CHECK_VOID(cudaDeviceReset(), "Couldn't release idle CUDA context");
+  }
+
   template<class T>
   ptr_t make_ptr() {
     void *p;
