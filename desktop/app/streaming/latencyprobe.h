@@ -78,7 +78,10 @@ public:
         if ((marker >> 16) != 0xc35a) return;
         const int sequence = marker & 0xffff;
         if (!m_Pending) {
-            if (sequence == 0) m_Ready = true;
+            if (sequence == 0 && !m_Ready) {
+                m_Ready = true;
+                m_Condition.notify_all();
+            }
             return;
         }
         if (sequence != m_Event) return;
@@ -108,9 +111,14 @@ private:
             wait(lock, 60000);
             return;
         }
+        // Codec probing and host initialization can outlast a fixed startup
+        // delay. Warm up only after an actual source marker has been rendered.
+        if (!m_Condition.wait_for(lock, std::chrono::seconds(60), [this] { return m_Ready || m_Stop; })) {
+            fail("no_marker"); return;
+        }
+        if (m_Stop) return;
         // Warm up decoder/rendering and let the private app acquire focus.
         if (wait(lock, 10000)) return;
-        if (!m_Ready) { fail("no_marker"); return; }
         // Position for click testing; the app ignores this upper-half move.
         LiSendMousePositionEvent(500, 250, 1000, 1000);
         LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);

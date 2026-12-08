@@ -6,6 +6,10 @@ service. Use it from Torre, where both modified binaries are built. SSH aliases
 `msi` and `galaxybook` must already work noninteractively.
 
 Build the host with `~/.local/bin/heavy cmake --build cmake-build-kwin --target sunshine -j6`.
+For a disposable build without installation, configure `SUNSHINE_ASSETS_DIR` to
+the absolute `build-directory/assets` path, under your chosen scratch
+`CMAKE_INSTALL_PREFIX`. Otherwise missing OpenGL shaders can make NVENC fail
+and silently fall back to software. The probe rejects host encoder fallback.
 Build moonlight-qt with qmake6 and `~/.local/bin/heavy make -j6`; the default binary
 path is `~/.cache/porta/latency-client/app/porta` (build `desktop/moonlight-qt.pro` with qmake6 in `~/.cache/porta/latency-client`). Override `--host-binary` and
 `--client-binary` if necessary. Registering `streaming/latencyprobe.h` in the qmake
@@ -58,7 +62,9 @@ no probe singleton, worker, input, metadata allocation, readback or CSV writing;
 only cached disabled checks remain in the three hooks. A dedicated worker waits
 10 seconds, performs one excluded focus click and sends F8, left-button presses,
 and alternating absolute-pointer positions through the normal common-c input
-APIs. Gaps are seeded random 83–197 ms, independent of frame production, with
+APIs. Warmup begins after the first actual source marker is rendered; slow host
+initialization does not consume it. Source readiness has a separate 60-second
+timeout. Gaps are seeded random 83–197 ms, independent of frame production, with
 only one outstanding event. Timestamping begins immediately before the input API.
 This measures the transport/application response, excluding local SDL/hardware
 device acquisition. Click timing uses button-down, not the release workaround.
@@ -136,3 +142,60 @@ Focused analysis regressions: `python3 tests/integration/linux/test_porta_latenc
 They verify distinct encoded frames sharing a capture origin, invariance to an
 arbitrary host clock epoch shift, isolation of stale host capture timestamps,
 and rejection of wrong markers, codec fallback and truncated trials.
+
+## Picture-quality experiments
+
+The harness checks `porta-hostctl status --json` on the selected host under the
+caller's flock before starting private nodes. An installed host with any real
+client defers the run. Every node disables core dumps and uses a private D-Bus
+configuration with no service activation directories or includes.
+
+`--nvenc-preset 1..7`, `--nvenc-spatial-aq`, and `--nvenc-twopass
+disabled|quarter_res|full_res` vary only the disposable host. Defaults match the
+latency baseline: P1, AQ off, single pass. `--yuv444` requests hardware 4:4:4;
+the analyzer rejects negotiation of 4:2:0 instead. Unsupported profiles never
+count as quality or latency evidence.
+
+`porta_quality_probe.py generate` creates a raw BGRA desktop source with small
+coloured text, a scrolling document, a moving window and a panning photograph.
+It requires Pillow and NumPy; the photograph path is explicit. Pass that file
+as `--quality-source /absolute/source.bgra` for both latency and quality trials.
+The scene is continuous motion at the private compositor cadence. Its separate
+visual frame ID allows exact source reconstruction, independently tested
+against the C scene implementation.
+
+For **separate passive quality trials only**, compile the private client app
+with `DEFINES+=PORTA_QUALITY_PROBE` and pass `--quality-capture
+--control-seconds 22`. Re-run qmake in the **app build subdirectory**, and force
+recompilation of `ffmpeg.cpp` and `eglvid.cpp` if reusing objects: qmake's existing
+subproject makefiles and make's timestamps do not track changed compiler flags.
+The capture and byte recording hooks are absent from a normal production build.
+Captures are full client GL video draws before overlays/swap, not host images.
+The probe forbids captures during an event latency trial because PNG readback
+and encoding perturb frame pacing. Eight PNGs are required for a valid capture.
+
+Run `porta_quality_probe.py analyze --source /absolute/source.bgra --trial
+/absolute/trial-directory` with the same source. It saves same-region source
+and decoded PNG crops, RGB PSNR/SSIM, minimum-channel RGB XPSNR and chroma-edge
+RMSE. Source edges exceed a six-level Cb/Cr neighbour difference; lower RMSE
+means better preservation of coloured text edges. The two probe marker bands
+are excluded. All quality metrics compare each decoded frame with the exact
+source ID rather than assuming clocks or capture times match.
+
+`video-statistics.json` retains steady-state host encode percentiles and received
+compressed payload Mbps after ten seconds of warmup. Payload bitrate excludes
+UDP/FEC/audio overhead. It requires the private client compile flag for the byte
+CSV; normal builds leave bitrate absent. Event latency runs have no PNG capture.
+Use the event runs' network/pacer drops, not the intentionally disruptive quality
+capture runs' counters. The client does not expose a separate late-frame count.
+
+Quality source regressions: `python3 tests/integration/linux/test_porta_quality_probe.py`
+(with Pillow/NumPy installed).
+
+The delayed-start regression uses fake input functions and no window. From the
+repository root, compile `desktop/tests/latencyprobe_startup_test.cpp` with
+`-std=c++17 -pthread -Icommon/moonlight-common-c/src`, the flags from
+`pkg-config --cflags --libs sdl2 libavutil`, and an output path in scratch. Run it
+with core dumps disabled. It takes 23 seconds: no inputs are sent before the
+first marker or during the ten-second warmup. Run builds under heavy between
+probe trials, never during measurements.

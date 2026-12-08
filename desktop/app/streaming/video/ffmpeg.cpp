@@ -2158,6 +2158,17 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     }
 
     m_BwTracker.AddBytes(du->fullLength);
+#ifdef PORTA_QUALITY_PROBE
+    // Private experiment only: elementary-stream bytes, excluding UDP/FEC.
+    static FILE* qualityStats = []() -> FILE* {
+        const QByteArray path = qgetenv("PORTA_QUALITY_STATS");
+        return path.isEmpty() ? nullptr : fopen(path.constData(), "w");
+    }();
+    if (qualityStats) {
+        fprintf(qualityStats, "%llu,%u,%d\n", static_cast<unsigned long long>(LiGetMicroseconds()),
+                du->frameNumber, du->fullLength);
+    }
+#endif
 
     // Flip stats windows roughly every second
     if (LiGetMicroseconds() > m_ActiveWndVideoStats.measurementStartUs + 1000000) {
