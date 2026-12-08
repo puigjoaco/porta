@@ -211,6 +211,8 @@ QImage PortaOverlay::renderCaptureChip(int pixelWidth, qreal scale, int micropho
         case 2:case 6:return cam?QObject::tr("on", "camera"):QObject::tr("on", "microphone");
         case 3:return QObject::tr("unavailable");
         case 7:return QObject::tr("off", "camera");
+        case 8:return QObject::tr("ready", "camera");
+        case 9:return QObject::tr("blocked", "camera");
         case 4:return QObject::tr("%1 does not support it").arg(hostName);
         case 5:return QObject::tr("stopping…");
         default:return cam?QObject::tr("off", "camera"):QObject::tr("off", "microphone");
@@ -250,11 +252,12 @@ QImage PortaOverlay::renderCaptureChip(int pixelWidth, qreal scale, int micropho
             else{p.setBrush(QColor("#59F3F2EF"));p.setPen(Qt::NoPen);p.drawEllipse(QPointF(x+12*s,y+10*s),1.5*s,1.5*s);x+=24*s;}
         }
         const int v=values[i];
-        const QColor tint=v==3?QColor("#FFC21A"):v==0||v==4?QColor("#73F3F2EF"):QColor("#FF7A45");
+        const bool idle=v==0||v==4||v==9;
+        const QColor tint=v==3?QColor("#FFC21A"):idle||v==8?QColor("#73F3F2EF"):QColor("#FF7A45");
         if(v==1||v==5){p.setBrush(Qt::NoBrush);p.setPen(QPen(QColor("#2EFFFFFF"),1.8*s));p.drawEllipse(QRectF(x+1*s,y+3*s,13*s,13*s));p.setPen(QPen(tint,1.8*s));p.drawArc(QRectF(x+1*s,y+3*s,13*s,13*s),qRound((30-spinnerDegrees)*16),260*16);}
-        else p.drawImage(QRectF(x,y+2*s,16*s,16*s),tintedIcon(QStringLiteral(":/res/porta/v3/icons/")+(i?"cam":"mic")+((v==0||v==4)?"off.svg":".svg"),qCeil(16*s),tint));
+        else p.drawImage(QRectF(x,y+2*s,16*s,16*s),tintedIcon(QStringLiteral(":/res/porta/v3/icons/")+(i?"cam":"mic")+(idle?"off.svg":".svg"),qCeil(16*s),tint));
         x+=22*s;p.setFont(regular);p.setPen(QColor("#F3F2EF"));p.drawText(QRectF(x,y,contentWidth,rowHeight),Qt::AlignLeft|Qt::AlignVCenter,labels[i]);x+=fm.horizontalAdvance(labels[i])+6*s;
-        p.setFont(bold);p.setPen(v==3?QColor("#FFC21A"):v==0||v==4?QColor("#B8F3F2EF"):QColor("#F3F2EF"));
+        p.setFont(bold);p.setPen(v==3?QColor("#FFC21A"):idle||v==8?QColor("#B8F3F2EF"):QColor("#F3F2EF"));
         p.drawText(QRectF(x,y,chip.right()-14*s-x,rowHeight),Qt::AlignLeft|Qt::AlignVCenter,bm.elidedText(states[i],Qt::ElideRight,chip.right()-14*s-x));x+=bm.horizontalAdvance(states[i]);
     }
     y=chip.top()+8*s+statusHeight;

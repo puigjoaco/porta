@@ -163,7 +163,12 @@ public slots:
         for(int width : {1280,420}) {
             const auto generic=PortaOverlay::renderCaptureChip(width,1,0,3,"torre",false);
             const auto blocked=PortaOverlay::renderCaptureChip(width,1,0,7,"torre",false);
+            const auto ready=PortaOverlay::renderCaptureChip(width,1,0,8,"torre",false);
+            const auto userBlocked=PortaOverlay::renderCaptureChip(width,1,0,9,"torre",false);
             if(generic.isNull() || blocked.isNull() || generic==blocked) qFatal("Camera warning raster regression");
+            if(ready.isNull() || userBlocked.isNull() || ready==userBlocked) qFatal("Camera shortcut raster regression");
+            ready.save(capture+"/camera-ready-"+QString::number(width)+".png");
+            userBlocked.save(capture+"/camera-blocked-"+QString::number(width)+".png");
             generic.save(capture+"/camera-off-"+QString::number(width)+".png");
             blocked.save(capture+"/camera-fn-f11-"+QString::number(width)+".png");
 
