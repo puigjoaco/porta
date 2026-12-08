@@ -6,6 +6,7 @@
 #include <bitset>
 #include <fcntl.h>
 #include <filesystem>
+#include <mutex>
 #include <thread>
 
 // lib includes
@@ -86,6 +87,35 @@ namespace cuda {
   using cdf_t = util::safe_ptr<CudaFunctions, cff>;
 
   static cdf_t cdf;
+  static std::mutex context_mutex;  ///< Serialize the last release against new CUDA users.
+  static std::size_t context_users = 0;  ///< Includes probes, frames, capture and detached teardown.
+
+  /** @brief Release the runtime context; called only under the last-user lock. */
+  void reset_runtime();
+
+  context_ref_t::context_ref_t() {
+    std::lock_guard lock(context_mutex);
+    ++context_users;
+  }
+
+  context_ref_t::~context_ref_t() {
+    std::lock_guard lock(context_mutex);
+    if (--context_users == 0 && cdf) {
+      unsigned int flags;
+      int active;
+      // Device 0 is also the device used by the CUDA encode and capture paths.
+      // Do not initialize a context on Intel-only hosts or failed CUDA probes.
+      if (cdf->cuDevicePrimaryCtxGetState(0, &flags, &active) == CUDA_SUCCESS && active) {
+        reset_runtime();
+      }
+    }
+    // Thread state belongs to the thread finishing this user, even when another
+    // thread still owns CUDA resources. EGL objects survive eglReleaseThread().
+    // Leave current rendering contexts alone, and never initialize unused EGL.
+    if (cdf && eglGetCurrentContext && eglReleaseThread && eglGetCurrentContext() == EGL_NO_CONTEXT) {
+      eglReleaseThread();
+    }
+  }
 
   inline static int check(CUresult result, const std::string_view &sv) {
     if (result != CUDA_SUCCESS) {
@@ -130,6 +160,7 @@ namespace cuda {
    */
   class img_t: public platf::img_t {
   public:
+    context_ref_t context_ref;  ///< Outlive textures, including images queued after capture stops.
     tex_t tex;  ///< CUDA texture object used as the conversion source.
   };
 
@@ -139,6 +170,10 @@ namespace cuda {
    * @return 0 on success; nonzero or negative platform status on failure.
    */
   int init() {
+    std::lock_guard lock(context_mutex);
+    if (cdf) {
+      return 0;
+    }
     auto status = cuda_load_functions(&cdf, nullptr);
     if (status) {
       BOOST_LOG(error) << "Couldn't load cuda: "sv << status;
@@ -146,7 +181,10 @@ namespace cuda {
       return -1;
     }
 
-    CU_CHECK(cdf->cuInit(0), "Couldn't initialize cuda");
+    if (check(cdf->cuInit(0), "Couldn't initialize cuda: "sv)) {
+      cdf.reset();
+      return -1;
+    }
 
     return 0;
   }
@@ -156,6 +194,8 @@ namespace cuda {
    */
   class cuda_t: public platf::avcodec_encode_device_t {
   public:
+    context_ref_t context_ref;  ///< Outlive all encode resources and asynchronous teardown.
+
     /**
      * @brief Initialize the CUDA device context used for frame conversion.
      *
@@ -407,6 +447,8 @@ namespace cuda {
    */
   class gl_cuda_vram_t: public platf::avcodec_encode_device_t {
   public:
+    context_ref_t context_ref;  ///< Outlive CUDA/GL interop resources on every teardown thread.
+
     /**
      * @brief Initialize the GL->CUDA encoding device.
      * @param in_width Width of captured frames.
@@ -784,6 +826,8 @@ namespace cuda {
      * @brief NvFBC dynamic-library handle and function table.
      */
     class handle_t {
+      context_ref_t context_ref;  ///< Outlive NvFBC capture and temporary enumeration handles.
+
       enum flag_e {
         SESSION_HANDLE,
         SESSION_CAPTURE,

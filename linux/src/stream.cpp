@@ -496,6 +496,9 @@ namespace stream {
    * @brief Runtime state for one audio/video streaming session.
    */
   struct session_t {
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+    std::shared_ptr<cuda::context_ref_t> cuda_context;  ///< Bridge the launch probe to the last joined stream worker.
+#endif
     std::unique_ptr<camera::receiver_t> camera;  ///< Session-owned reverse camera receiver.
     std::optional<uint32_t> camera_stop_sequence;  ///< Stop boundary before receiver creation.
     std::unique_ptr<microphone::receiver_t> microphone;  ///< Session-owned reverse audio receiver.
@@ -2641,6 +2644,9 @@ namespace stream {
       session.controlEnd.view();
       session.microphone.reset();
       session.camera.reset();
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+      session.cuda_context.reset();
+#endif
 
 #ifdef SUNSHINE_BUILD_KWIN
       kwin::exclusive_t::instance().stream_stopped();
@@ -2726,6 +2732,9 @@ namespace stream {
      */
     std::shared_ptr<session_t> alloc(config_t &config, rtsp_stream::launch_session_t &launch_session) {
       auto session = std::make_shared<session_t>();
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+      session->cuda_context = launch_session.cuda_context.exchange({});
+#endif
 
       auto mail = std::make_shared<safe::mail_raw_t>();
 

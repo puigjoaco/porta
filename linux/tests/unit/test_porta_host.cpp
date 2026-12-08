@@ -7,6 +7,9 @@
 #include <src/network.h>
 #include <src/platform/common.h>
 #include <src/utility.h>
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+  #include <src/platform/linux/cuda.h>
+#endif
 
 #ifdef SUNSHINE_BUILD_PORTA
   #include <boost/property_tree/ptree.hpp>
@@ -231,14 +234,23 @@ TEST_F(PortaOutgoingLockTest, RetainedPendingLaunchReleasesRoleOnTimeoutRevocati
     launch->id = 1200 + action;
     launch->client_cert = "fixture-cert";
     launch->incoming = porta::reserve_incoming_session(response, "gamesession");
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+    launch->cuda_context.store(std::make_shared<cuda::context_ref_t>());
+#endif
     ASSERT_TRUE(launch->incoming);
     rtsp_stream::launch_session_raise(launch);
     auto rejected = std::make_shared<rtsp_stream::launch_session_t>();
     rejected->id = 1300 + action;
     rejected->incoming = porta::reserve_incoming_session(response, "resume");
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+    rejected->cuda_context.store(std::make_shared<cuda::context_ref_t>());
+#endif
     rtsp_stream::launch_session_raise(rejected);
     EXPECT_TRUE(rejected->revoked);
     EXPECT_FALSE(rejected->incoming);
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+    EXPECT_FALSE(rejected->cuda_context.load());
+#endif
     const auto path = directory / "porta-incoming.lock";
     const int fd = open(path.c_str(), O_RDWR | O_CLOEXEC);
     ASSERT_GE(fd, 0);
@@ -256,6 +268,9 @@ TEST_F(PortaOutgoingLockTest, RetainedPendingLaunchReleasesRoleOnTimeoutRevocati
     }
     EXPECT_TRUE(launch->revoked);
     EXPECT_FALSE(launch->incoming);
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+    EXPECT_FALSE(launch->cuda_context.load());
+#endif
     EXPECT_EQ(flock(fd, LOCK_EX | LOCK_NB), 0);  // Socket still retains launch.
   }
 }

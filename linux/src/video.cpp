@@ -43,6 +43,9 @@ extern "C" {
 #if defined(__linux__) && defined(SUNSHINE_BUILD_DRM)
   #include "platform/linux/misc.h"
 #endif
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+  #include "platform/linux/cuda.h"
+#endif
 
 #ifdef _WIN32
 extern "C" {
@@ -3498,6 +3501,9 @@ namespace video {
   }
 
   int probe_encoders(bool client_launch) {
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+    cuda::context_ref_t context_ref;
+#endif
     if (!allow_encoder_probing()) {
       // Error already logged
       return -1;
@@ -3822,6 +3828,9 @@ namespace video {
    */
   util::Either<avcodec_buffer_t, int> cuda_init_avcodec_hardware_input_buffer(platf::avcodec_encode_device_t *encode_device) {
     avcodec_buffer_t hw_device_buf;
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+    auto context_ref = std::make_unique<cuda::context_ref_t>();
+#endif
 
     auto status = av_hwdevice_ctx_create(&hw_device_buf, AV_HWDEVICE_TYPE_CUDA, nullptr, nullptr, 1 /* AV_CUDA_USE_PRIMARY_CONTEXT */);
     if (status < 0) {
@@ -3829,6 +3838,15 @@ namespace video {
       BOOST_LOG(error) << "Failed to create a CUDA device: "sv << av_make_error_string(string, AV_ERROR_MAX_STRING_SIZE, status);
       return -1;
     }
+
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+    // FFmpeg references can outlive their encode device, including failed setup.
+    auto device_ctx = reinterpret_cast<AVHWDeviceContext *>(hw_device_buf->data);
+    device_ctx->user_opaque = context_ref.release();
+    device_ctx->free = [](AVHWDeviceContext *ctx) {
+      delete static_cast<cuda::context_ref_t *>(ctx->user_opaque);
+    };
+#endif
 
     return hw_device_buf;
   }
