@@ -102,6 +102,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     // Only 2 touches are supported
     private final TouchContext[] touchContextMap = new TouchContext[2];
     private long threeFingerDownTime = 0;
+    private int dragPointerId = -1;
 
     private static final int REFERENCE_HORIZ_RES = 1280;
     private static final int REFERENCE_VERT_RES = 720;
@@ -2547,6 +2548,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 int eventX = (int)(event.getX(actionIndex) + xOffset);
                 int eventY = (int)(event.getY(actionIndex) + yOffset);
 
+                // An active left drag owns every finger until the last one lifts.
+                // Handle it before two/three-finger gestures or context index remapping.
+                if (handleActiveTouchDrag(event, xOffset, yOffset)) {
+                    return true;
+                }
+
                 // Special handling for 3 finger gesture
                 if (event.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN &&
                         event.getPointerCount() == 3) {
@@ -2748,7 +2755,66 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     public void stageComplete(String stage) {
     }
 
+    private boolean handleActiveTouchDrag(MotionEvent event, float xOffset, float yOffset) {
+        TouchContext primary = touchContextMap[0];
+        if (!primary.isDragging()) {
+            dragPointerId = -1;
+            return false;
+        }
+
+        if (dragPointerId == -1) {
+            dragPointerId = event.getPointerId(0);
+            for (int i = 1; i < touchContextMap.length; i++) {
+                touchContextMap[i].cancelTouch();
+            }
+        }
+        int pointerIndex = event.findPointerIndex(dragPointerId);
+        if (event.getActionMasked() == MotionEvent.ACTION_CANCEL || pointerIndex < 0) {
+            cancelTouchContexts();
+            for (TouchContext context : touchContextMap) context.setPointerCount(0);
+            return true;
+        }
+
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_MOVE:
+                for (int i = 0; i < event.getHistorySize(); i++) {
+                    primary.touchMoveEvent((int)(event.getHistoricalX(pointerIndex, i) + xOffset),
+                            (int)(event.getHistoricalY(pointerIndex, i) + yOffset),
+                            event.getHistoricalEventTime(i));
+                }
+                primary.touchMoveEvent((int)(event.getX(pointerIndex) + xOffset),
+                        (int)(event.getY(pointerIndex) + yOffset), event.getEventTime());
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_POINTER_UP:
+                if (event.getPointerCount() == 1) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            (event.getFlags() & MotionEvent.FLAG_CANCELED) != 0) {
+                        primary.cancelTouch();
+                    } else {
+                        primary.touchUpEvent((int)(event.getX(pointerIndex) + xOffset),
+                                (int)(event.getY(pointerIndex) + yOffset), event.getEventTime());
+                    }
+                    for (TouchContext context : touchContextMap) context.setPointerCount(0);
+                    dragPointerId = -1;
+                } else if (event.getActionIndex() == pointerIndex) {
+                    // Pointer ids survive Android's index compaction. Rebase the new
+                    // finger without releasing the button or moving the cursor.
+                    int replacement = pointerIndex == 0 ? 1 : 0;
+                    dragPointerId = event.getPointerId(replacement);
+                    primary.touchDownEvent((int)(event.getX(replacement) + xOffset),
+                            (int)(event.getY(replacement) + yOffset), event.getEventTime(), false);
+                }
+                break;
+            default:
+                // Additional fingers cannot start taps, scrolling, zoom or keyboard gestures.
+                break;
+        }
+        return true;
+    }
+
     private void cancelTouchContexts() {
+        dragPointerId = -1;
         for (TouchContext context : touchContextMap) {
             if (context != null) {
                 context.cancelTouch();

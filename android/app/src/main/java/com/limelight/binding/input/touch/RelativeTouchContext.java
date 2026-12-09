@@ -75,9 +75,9 @@ public class RelativeTouchContext implements TouchContext {
     private final Runnable dragTimerRunnable = new Runnable() {
         @Override
         public void run() {
-            if (cancelled || confirmedMove || pointerCount != 1 || maxPointerCountInGesture != 1) return;
+            if (cancelled || confirmedDrag || confirmedLongPress || confirmedMove || pointerCount != 1 || maxPointerCountInGesture != 1) return;
             cancelMomentum();
-            if (prefConfig.absoluteMouseMode && !doubleTap) {
+            if (!doubleTap) {
                 // A stationary hold is a complete right click, without an earlier left click.
                 confirmedLongPress = true;
                 conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_RIGHT);
@@ -213,7 +213,7 @@ public class RelativeTouchContext implements TouchContext {
         if (isNewFinger) {
             maxPointerCountInGesture = pointerCount;
             originalTouchTime = eventTime;
-            doubleTap = prefConfig.absoluteMouseMode && actionIndex == 0 && pointerCount == 1 &&
+            doubleTap = actionIndex == 0 && pointerCount == 1 &&
                     lastTapTime != 0 && eventTime - lastTapTime <= DOUBLE_TAP_THRESHOLD &&
                     Math.hypot(eventX - lastTapX, eventY - lastTapY) <= TAP_MOVEMENT_THRESHOLD * 2;
             lastTapTime = 0;
@@ -310,7 +310,7 @@ public class RelativeTouchContext implements TouchContext {
         // Enter scrolling mode if we've already left the tap zone
         // and we have 2 fingers on screen. Leave scroll mode if
         // we no longer have 2 fingers on screen
-        confirmedScroll = (actionIndex == 0 && pointerCount == 2 && confirmedMove);
+        confirmedScroll = (actionIndex == 0 && pointerCount == 2 && confirmedMove && !confirmedDrag);
     }
 
     @Override
@@ -356,7 +356,7 @@ public class RelativeTouchContext implements TouchContext {
                 // so their deltas must also be in view pixels. Scaling these to 1280x720
                 // first distorts the axes in portrait and loses slow movement to rounding.
                 // Keep upstream sensitivity for game input and two-finger scrolling.
-                if (pointerCount == 2 || !prefConfig.absoluteMouseMode) {
+                if ((pointerCount == 2 && !confirmedDrag) || !prefConfig.absoluteMouseMode) {
                     deltaX = (int) Math.round((double) Math.abs(deltaX) * xFactor);
                     deltaY = (int) Math.round((double) Math.abs(deltaY) * yFactor);
 
@@ -368,7 +368,7 @@ public class RelativeTouchContext implements TouchContext {
                     }
                 }
 
-                if (pointerCount == 2) {
+                if (pointerCount == 2 && !confirmedDrag) {
                     if (confirmedScroll) {
                         conn.sendMouseHighResScroll((short)(deltaY * SCROLL_SPEED_FACTOR));
                     }
@@ -436,20 +436,21 @@ public class RelativeTouchContext implements TouchContext {
     }
 
     @Override
+    public boolean isDragging() {
+        return confirmedDrag && !cancelled;
+    }
+
+    @Override
     public void setPointerCount(int pointerCount) {
         // Game broadcasts new-finger counts to every context before accepting the touch.
         // End a polling click from any prior gesture before that finger can move the cursor.
         if (pointerCount > this.pointerCount) {
             releasePendingTap();
         }
-        if (pointerCount > 1) {
+        if (pointerCount > 1 && !confirmedDrag) {
             lastTapTime = 0;
             doubleTap = false;
             cancelDragTimer();
-            if (confirmedDrag) {
-                conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
-                confirmedDrag = false;
-            }
         }
         this.pointerCount = pointerCount;
         // Called for every context on any new finger, including the secondary one.

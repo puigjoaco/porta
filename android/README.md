@@ -125,7 +125,10 @@ and camera capture stop on pause, and playback is muted until resume.
 The default Trackpad + Remote desktop mouse mode uses a stationary 600 ms hold
 for a right click at the cursor. Tap, then touch again within 300 ms and hold
 for 100 ms (or move beyond the 20 px tap tolerance) to drag with the left button;
-lifting releases it. Two-finger right clicks, scrolling and normal pointer
+lifting the last finger releases it. Extra fingers are ignored during a drag;
+lifting the controlling finger hands the drag to another finger without moving
+the cursor. Two-finger right clicks, scrolling and normal pointer
 momentum remain available. Direct touch has the same hold/right-click and
 second-tap/drag behavior at the finger position; its existing direct drag on
-movement is retained. Game mouse mode retains its single-hold left drag.
+movement is retained. Game mouse mode uses the same hold/right-click and second-tap/drag gestures,
+with its existing relative mouse sensitivity.

@@ -23,6 +23,7 @@ public class AbsoluteTouchContext implements TouchContext {
     private boolean pendingRightRelease;
     private boolean doubleTap;
     private boolean lastWasTap;
+    private boolean dragFingerSwitched;
 
     private final Runnable longPressRunnable = new Runnable() {
         @Override
@@ -98,7 +99,10 @@ public class AbsoluteTouchContext implements TouchContext {
     public boolean touchDownEvent(int eventX, int eventY, long eventTime, boolean isNewFinger)
     {
         if (!isNewFinger) {
-            // We don't handle finger transitions for absolute mode
+            // Continue from the cursor's current position when another finger takes over.
+            lastTouchLocationX = eventX;
+            lastTouchLocationY = eventY;
+            dragFingerSwitched = true;
             return true;
         }
 
@@ -111,7 +115,7 @@ public class AbsoluteTouchContext implements TouchContext {
                 !distanceExceeds(eventX - lastTouchUpX, eventY - lastTouchUpY, DOUBLE_TAP_DISTANCE_THRESHOLD);
         lastWasTap = false;
         lastTouchDownTime = eventTime;
-        cancelled = confirmedTap = confirmedLongPress = false;
+        cancelled = confirmedTap = confirmedLongPress = dragFingerSwitched = false;
 
         if (actionIndex == 0) {
             // Start the timers
@@ -240,7 +244,13 @@ public class AbsoluteTouchContext implements TouchContext {
             // Ignore motion within the deadzone period after touch down
             if (confirmedTap || distanceExceeds(eventX - lastTouchDownX, eventY - lastTouchDownY, TOUCH_DOWN_DEAD_ZONE_DISTANCE_THRESHOLD)) {
                 tapConfirmed();
-                updatePosition(eventX, eventY);
+                if (dragFingerSwitched) {
+                    conn.sendTouchAsMouseMove((short)(eventX - lastTouchLocationX),
+                            (short)(eventY - lastTouchLocationY),
+                            (short)targetView.getWidth(), (short)targetView.getHeight());
+                } else {
+                    updatePosition(eventX, eventY);
+                }
             }
         }
         else if (actionIndex == 1) {
@@ -279,8 +289,13 @@ public class AbsoluteTouchContext implements TouchContext {
     }
 
     @Override
+    public boolean isDragging() {
+        return confirmedTap && !pendingTapRelease && !cancelled;
+    }
+
+    @Override
     public void setPointerCount(int pointerCount) {
-        if (actionIndex == 0 && pointerCount > 1) {
+        if (actionIndex == 0 && pointerCount > 1 && !isDragging()) {
             cancelTouch();
         }
     }

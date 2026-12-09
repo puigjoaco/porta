@@ -222,15 +222,16 @@ public class RelativeTouchContextTest {
         verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
     }
 
-    @Test public void gameModeHoldDragDoesNotGlideAndReleasesButtonOnce() {
+    @Test public void gameModeHoldRightClicksWithoutGlidingOrLeftDrag() {
         RelativeTouchContext context = context(1440, 3120, false);
         ArgumentCaptor<Runnable> timer = ArgumentCaptor.forClass(Runnable.class);
         verify(handlers.constructed().get(0)).postDelayed(timer.capture(), eq(600L));
         timer.getValue().run();
         flick(context);
         context.cancelTouch();
-        verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
-        verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
+        verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_RIGHT);
+        verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_RIGHT);
+        verify(connection, never()).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
         verify(handlers.constructed().get(0), never()).postDelayed(any(), eq(16L));
     }
 
