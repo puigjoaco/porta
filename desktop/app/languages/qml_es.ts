@@ -1629,6 +1629,18 @@
         <translation>apagada</translation>
     </message>
     <message>
+        <location filename="../streaming/video/portaoverlay.cpp" line="208"/>
+        <source>ready</source>
+        <comment>camera</comment>
+        <translation>lista</translation>
+    </message>
+    <message>
+        <location filename="../streaming/video/portaoverlay.cpp" line="209"/>
+        <source>blocked</source>
+        <comment>camera</comment>
+        <translation>bloqueada</translation>
+    </message>
+    <message>
         <location filename="../streaming/video/portaoverlay.cpp" line="196"/>
         <source>off</source>
         <comment>microphone</comment>
