@@ -10,6 +10,11 @@
 #include <QDir>
 #include <vector>
 
+// Full-frame readback is compiled only into the private quality-test binary.
+#ifdef PORTA_QUALITY_PROBE
+#include "qualityprobe.h"
+#endif
+
 #include <Limelight.h>
 #include <unistd.h>
 
@@ -841,6 +846,10 @@ void EGLRenderer::renderFrame(AVFrame* frame)
     m_glBindVertexArrayOES(m_VideoVAO);
     glDrawArrays(GL_TRIANGLES, 0, 6);
     m_glBindVertexArrayOES(0);
+
+#ifdef PORTA_QUALITY_PROBE
+    PortaQualityProbe::capture(dst.x, dst.y, dst.w, dst.h);
+#endif
 
     uint32_t probeMarker = 0;
     uint64_t probeReadStart = 0, probeReadEnd = 0;

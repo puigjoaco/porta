@@ -311,8 +311,8 @@
     <message>
         <location filename="../gui/AdvancedSettingsView.qml" line="604"/>
         <location filename="../gui/AdvancedSettingsView.qml" line="612"/>
-        <source>4:4:4 color</source>
-        <translation>Color 4:4:4</translation>
+        <source>Prefer 4:4:4 color</source>
+        <translation>Preferir color 4:4:4</translation>
     </message>
     <message>
         <location filename="../gui/AdvancedSettingsView.qml" line="617"/>

@@ -1095,9 +1095,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
 
         auto hevcDA = getDecoderAvailability(testWindow,
                                              m_Preferences->videoDecoderSelection,
-                                             m_Preferences->enableYUV444 ?
-                                                 (m_Preferences->enableHdr ? VIDEO_FORMAT_H265_REXT10_444 : VIDEO_FORMAT_H265_REXT8_444) :
-                                                 (m_Preferences->enableHdr ? VIDEO_FORMAT_H265_MAIN10 : VIDEO_FORMAT_H265),
+                                             m_Preferences->enableHdr ? VIDEO_FORMAT_H265_MAIN10 : VIDEO_FORMAT_H265,
                                              m_StreamConfig.width,
                                              m_StreamConfig.height,
                                              m_StreamConfig.fps);
@@ -1108,7 +1106,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
             // Check if we have 10-bit AV1 support
             auto av1DA = getDecoderAvailability(testWindow,
                                                 m_Preferences->videoDecoderSelection,
-                                                m_Preferences->enableYUV444 ? VIDEO_FORMAT_AV1_HIGH10_444 : VIDEO_FORMAT_AV1_MAIN10,
+                                                VIDEO_FORMAT_AV1_MAIN10,
                                                 m_StreamConfig.width,
                                                 m_StreamConfig.height,
                                                 m_StreamConfig.fps);
@@ -1121,7 +1119,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
                 SDL_assert(!(m_SupportedVideoFormats & VIDEO_FORMAT_MASK_10BIT));
                 hevcDA = getDecoderAvailability(testWindow,
                                                 m_Preferences->videoDecoderSelection,
-                                                m_Preferences->enableYUV444 ? VIDEO_FORMAT_H265_REXT8_444 : VIDEO_FORMAT_H265,
+                                                VIDEO_FORMAT_H265,
                                                 m_StreamConfig.width,
                                                 m_StreamConfig.height,
                                                 m_StreamConfig.fps);
@@ -1141,9 +1139,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
         // Host negotiation retains HEVC and H.264 as fallbacks.
         if (getDecoderAvailability(testWindow,
                                    m_Preferences->videoDecoderSelection,
-                                   m_Preferences->enableYUV444 ?
-                                       (m_Preferences->enableHdr ? VIDEO_FORMAT_AV1_HIGH10_444 : VIDEO_FORMAT_AV1_HIGH8_444) :
-                                       (m_Preferences->enableHdr ? VIDEO_FORMAT_AV1_MAIN10 : VIDEO_FORMAT_AV1_MAIN8),
+                                   m_Preferences->enableHdr ? VIDEO_FORMAT_AV1_MAIN10 : VIDEO_FORMAT_AV1_MAIN8,
                                    m_StreamConfig.width, m_StreamConfig.height,
                                    m_StreamConfig.fps) != DecoderAvailability::Hardware) {
             m_SupportedVideoFormats.deprioritizeByMask(VIDEO_FORMAT_MASK_AV1);
@@ -1191,12 +1187,17 @@ bool Session::initialize(QQuickWindow* qtWindow)
         m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_YUV444);
     }
     else {
-        // Deprioritize YUV 4:2:0 codecs if the user wants YUV 4:4:4
-        //
-        // NB: Since this happens first before deprioritizing HDR, we will
-        // pick a YUV 4:4:4 profile instead of a 10-bit profile if they
-        // aren't both available together for any codec.
-        m_SupportedVideoFormats.deprioritizeByMask(~VIDEO_FORMAT_MASK_YUV444);
+        // Only offer host-supported 4:4:4 profiles with a working hardware
+        // decoder. Keep 4:2:0's codec order from the probes above, so opting in
+        // cannot change the fallback codec or introduce software decoding.
+        m_SupportedVideoFormats.preferYuv444(m_Computer->serverCodecModeSupport,
+            m_Preferences->videoCodecConfig == StreamingPreferences::VCC_AUTO,
+            [this, testWindow](int format) {
+                return m_Preferences->videoDecoderSelection == StreamingPreferences::VDS_FORCE_SOFTWARE ||
+                       getDecoderAvailability(testWindow, StreamingPreferences::VDS_FORCE_HARDWARE,
+                                              format, m_StreamConfig.width, m_StreamConfig.height,
+                                              m_StreamConfig.fps) == DecoderAvailability::Hardware;
+            });
     }
 
     // Mask off 10-bit codecs if HDR is not enabled
@@ -1448,43 +1449,6 @@ bool Session::validateLaunch(SDL_Window* testWindow)
             !(m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport) & VIDEO_FORMAT_MASK_10BIT)) {
             emitLaunchWarning(tr("Your host PC and client PC don't support the same HDR video codecs."));
             m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_10BIT);
-        }
-    }
-
-    if (m_Preferences->enableYUV444) {
-        if (!(m_Computer->serverCodecModeSupport & SCM_MASK_YUV444)) {
-            emitLaunchWarning(tr("Your host PC doesn't support YUV 4:4:4 streaming."));
-            m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_YUV444);
-        }
-        else {
-            m_SupportedVideoFormats.removeByMask(~m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport));
-
-            if (!m_SupportedVideoFormats.isEmpty() &&
-                !(m_SupportedVideoFormats.front() & VIDEO_FORMAT_MASK_YUV444)) {
-                emitLaunchWarning(tr("Your host PC doesn't support YUV 4:4:4 streaming for selected video codec."));
-            }
-            else if (m_Preferences->videoDecoderSelection != StreamingPreferences::VDS_FORCE_SOFTWARE) {
-                while (!m_SupportedVideoFormats.isEmpty() &&
-                       (m_SupportedVideoFormats.front() & VIDEO_FORMAT_MASK_YUV444) &&
-                       getDecoderAvailability(testWindow,
-                                              m_Preferences->videoDecoderSelection,
-                                              m_SupportedVideoFormats.front(),
-                                              m_StreamConfig.width,
-                                              m_StreamConfig.height,
-                                              m_StreamConfig.fps) != DecoderAvailability::Hardware) {
-                    if (m_Preferences->videoDecoderSelection == StreamingPreferences::VDS_FORCE_HARDWARE) {
-                        m_SupportedVideoFormats.removeFirst();
-                    }
-                    else {
-                        emitLaunchWarning(tr("Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance."));
-                        break;
-                    }
-                }
-                if (!m_SupportedVideoFormats.isEmpty() &&
-                    !(m_SupportedVideoFormats.front() & VIDEO_FORMAT_MASK_YUV444)) {
-                    emitLaunchWarning(tr("This PC's GPU doesn't support YUV 4:4:4 decoding for selected video codec."));
-                }
-            }
         }
     }
 
@@ -2094,22 +2058,14 @@ bool Session::startConnectionAsync()
         }
     }
 
-    // If the user has chosen YUV444 without adjusting the bitrate but the host doesn't
-    // support YUV444 streaming, use the default non-444 bitrate for the stream instead.
-    // This should provide equivalent image quality for YUV420 as the stream would have
-    // had if the host supported YUV444 (though obviously with 4:2:0 subsampling).
-    // If the user has adjusted the bitrate from default, we'll assume they really wanted
-    // that value and not second guess them.
+    // Use the automatic 4:2:0 recommendation after a chroma fallback.
+    // Explicit bitrates survive even if they equal a previous default.
     if (m_Preferences->enableYUV444 &&
         !(m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_YUV444) &&
-        m_StreamConfig.bitrate == StreamingPreferences::getDefaultBitrate(m_StreamConfig.width,
-                                                                          m_StreamConfig.height,
-                                                                          m_StreamConfig.fps,
-                                                                          true)) {
-        m_StreamConfig.bitrate = StreamingPreferences::getDefaultBitrate(m_StreamConfig.width,
-                                                                         m_StreamConfig.height,
-                                                                         m_StreamConfig.fps,
-                                                                         false);
+        m_Preferences->autoAdjustBitrate) {
+        m_StreamConfig.bitrate = StreamingPreferences::recommendedBitrate(
+            m_StreamConfig.width, m_StreamConfig.height, m_StreamConfig.fps,
+            m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_YUV444);
     }
 
     if (m_InterruptRequested) {

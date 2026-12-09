@@ -46,6 +46,8 @@ static unsigned sequence;
 static uint64_t received;
 static double pointer_y;
 
+#include "porta_quality_scene.h"
+
 /** @brief Read the host's monotonic clock; never compared with a client epoch. */
 static uint64_t now_ns(void) {
   struct timespec t;
@@ -121,6 +123,7 @@ static void draw(void) {
     return;
   }
   allocate(b);
+  quality_draw(b->pixels);
   uint32_t marker = 0xc35a0000 | sequence;
   for (int y = height / 2 - 64; y < height / 2 + 64; ++y) {
     for (int bit = 0; bit < 32; ++bit) {
@@ -402,6 +405,8 @@ static const struct wl_registry_listener registry_listener = {global, removed};
 int main(void) {
   setvbuf(stdout, NULL, _IOLBF, 0);
   puts("SCENE version=2 marker_only=1");
+  quality_init();
+  if (quality_source) puts("QUALITY_SCENE version=1 motion=continuous");
   const char *runtime = getenv("XDG_RUNTIME_DIR");
   if (!runtime || !strstr(runtime, "/porta-probe-")) {
     return 2;
@@ -425,5 +430,6 @@ int main(void) {
   wl_surface_commit(surface);
   while (running && wl_display_dispatch(display) >= 0) {}
   wl_display_disconnect(display);
+  free(quality_source);
   return 0;
 }

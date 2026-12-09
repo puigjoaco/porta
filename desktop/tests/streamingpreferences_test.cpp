@@ -24,9 +24,16 @@ int main(int argc, char** argv)
     settings.setValue("height", 2572);
     settings.setValue("fps", 999);
     settings.setValue("defaultver", 2);
+    settings.setValue("yuv444", false);
     settings.setValue("startuphost", "legacy-host");
     settings.sync();
     auto prefs = StreamingPreferences::get();
+    assert(prefs->enableYUV444); // Saved old default migrates once.
+    settings.sync();
+    assert(settings.value("defaultver").toInt() == 3);
+    assert(settings.value("yuv444").toBool());
+    prefs->reload();
+    assert(prefs->enableYUV444); // Migration is durable without save().
     assert(prefs->startupHost.isEmpty());
     settings.sync();
     assert(!settings.contains("startuphost"));
@@ -58,6 +65,30 @@ int main(int argc, char** argv)
     settings.sync(); prefs->reload(); settings.sync();
     assert(prefs->startupHost.isEmpty()); // A new installation remains off.
     assert(settings.value("startuphostOptIn").toInt() == 1);
+    prefs->enableYUV444 = false;
+    prefs->save(); prefs->reload();
+    assert(!prefs->enableYUV444); // A later opt-out survives reload/save.
+    settings.setValue("defaultver", 2);
+    settings.setValue("yuv444", true);
+    settings.sync(); prefs->reload();
+    assert(prefs->enableYUV444); // Existing opt-in is retained, too.
+    settings.setValue("defaultver", 2);
+    settings.setValue("yuv444", false);
+    settings.setValue("autoadjustbitrate", false);
+    settings.setValue("bitrate", 150000);
+    settings.sync(); prefs->reload();
+    assert(prefs->enableYUV444 && !prefs->autoAdjustBitrate && prefs->bitrateKbps == 150000);
+    settings.remove("autoadjustbitrate");
+    settings.remove("bitrate");
+    settings.remove("yuv444");
+    settings.remove("defaultver");
+    settings.sync(); prefs->reload();
+    assert(prefs->enableYUV444); // Fresh install.
+    for (const bool chroma : {false, true}) {
+        assert(StreamingPreferences::recommendedBitrate(2880, 1800, 120, chroma) == 80000);
+        assert(StreamingPreferences::recommendedBitrate(1920, 1080, 60, chroma) == 20000);
+        assert(StreamingPreferences::recommendedBitrate(1920, 1080, 120, chroma) == 30000);
+    }
     assert(prefs->microphone && prefs->camera);
     prefs->microphone = false;
     prefs->camera = false;
@@ -68,6 +99,7 @@ int main(int argc, char** argv)
     prefs->resetToDefaults();
     assert(prefs->microphone && prefs->camera);
     assert(prefs->cameraDevice.isEmpty());
+    assert(prefs->enableYUV444);
     const auto native = StreamingPreferences::nativeResolution();
     assert(prefs->width == native.width() && prefs->height == native.height());
     assert(prefs->fps == StreamingPreferences::nativeRefreshRate());
