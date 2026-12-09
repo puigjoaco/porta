@@ -10,6 +10,7 @@ Logs stay under ~/.cache/porta/camera-pipewire-smoke/.
 """
 import json
 import os
+import resource
 from pathlib import Path
 import subprocess
 import sys
@@ -50,7 +51,7 @@ wireplumber.profiles = {
                    XDG_CACHE_HOME=str(root / "cache"), PORTA_CAMERA_PRIVATE_ROOT=str(root))
 
         def command(*args, warning=None):
-            result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=15)
+            result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=150 if "--recover-remote" in args else 50 if "--generic-backoff" in args else 15)
             if result.returncode:
                 raise RuntimeError(f"{args[0]} failed ({result.returncode}): {result.stdout}{result.stderr}")
             if warning is not None:
@@ -127,6 +128,59 @@ context.objects = [
             print("Private nodes:", names, flush=True)
             command("/usr/bin/python3", mock, "--mode", "allow")
             if with_camera:
+                # Exercise the real host gate and shared transport observation
+                # against this private camera. The client waits at each release
+                # checkpoint while we independently inspect producer consumers.
+                with (scratch / "automatic-demand.log").open("w+") as capture_log:
+                    capture = subprocess.Popen([binary, "--automatic-demand"], env=env,
+                                               stdout=capture_log, stderr=subprocess.STDOUT)
+                    processes.append(capture)
+                    for checkpoint in range(9):
+                        for _ in range(200):
+                            capture_log.seek(0)
+                            output = capture_log.read()
+                            if f"RELEASED {checkpoint} " in output: break
+                            if capture.poll() is not None: raise RuntimeError(output)
+                            time.sleep(0.05)
+                        else: raise RuntimeError(f"Automatic camera release {checkpoint} timed out: {output}")
+                        if checkpoint < 3:
+                            stats = json.loads(command("/usr/bin/python3", mock, "--stats"))
+                            assert stats["authorized"] == 0, stats
+                        time.sleep(1)  # WirePlumber's idle suspend delay.
+                        snapshot = json.loads(command("pw-dump"))
+                        source = next(node for node in snapshot if node.get("info", {}).get("props", {}).get("node.name") == "samsung_camera_test")
+                        source_id = source["id"]
+                        consumers = [link for link in snapshot if link.get("type") == "PipeWire:Interface:Link" and
+                                     link.get("info", {}).get("output-node-id") == source_id]
+                        streams = [node for node in snapshot if node.get("info", {}).get("props", {}).get("media.class") == "Stream/Input/Video"]
+                        assert not consumers and not streams, (consumers, streams)
+                        assert source["info"]["state"] in ("suspended", "idle"), source["info"]["state"]
+                        print(f"Released {checkpoint}: zero consumers, zero capture streams, producer {source['info']['state']}; no frame dequeues possible", flush=True)
+                        (root / f"release-ack-{checkpoint}").touch()
+                    assert capture.wait(timeout=15) == 0
+                    capture_log.seek(0)
+                    print(capture_log.read(), end="", flush=True)
+                with (scratch / "default-camera.log").open("w+") as capture_log:
+                    capture = subprocess.Popen([binary, "--recover-default"], env=env,
+                                               stdout=capture_log, stderr=subprocess.STDOUT)
+                    processes.append(capture)
+                    for _ in range(100):
+                        capture_log.seek(0)
+                        if "Recovery active 1" in capture_log.read(): break
+                        if capture.poll() is not None: raise RuntimeError("Default camera capture exited early")
+                        time.sleep(0.05)
+                    else: raise RuntimeError("Default camera not active")
+                    command("pw-cli", "create-node", "spa-node-factory", '{ factory.name = videotestsrc node.name = usb_camera_test node.description = "USB hotplug camera" media.class = Video/Source media.role = Camera node.driver = true object.linger = true node.param.Props = { live = true patternType = 2 } }')
+                    command("pw-metadata", "-n", "default", "0", "default.video.source", '{"name":"usb_camera_test"}', "Spa:String:JSON")
+                    status = capture.wait(timeout=10)
+                    capture_log.seek(0)
+                    output = capture_log.read()
+                    assert status == 0 and "Recovery active 2" in output, output
+                    command("pw-metadata", "-n", "default", "0", "default.video.source", '{"name":"samsung_camera_test"}', "Spa:String:JSON")
+                    # Leave the idle synthetic USB source until private-server
+                    # teardown: affected videotestsrc versions abort on destroy.
+                    # The explicit default above keeps subsequent tests on Samsung.
+                    print("Private camera: newly plugged default picked up during the same session", flush=True)
                 print(command(binary), end="", flush=True)
                 print(command(binary, "--interrupt-loop"), end="", flush=True)
                 print(command(binary, "--fail-send", warning="camera transport send failed"), end="", flush=True)
@@ -157,8 +211,8 @@ context.objects = [
                 assert not any(node.get("info", {}).get("props", {}).get("media.class") == "Stream/Input/Video"
                                for node in nodes), "Capture stream leaked after stop"
                 print("Capture nodes removed after stop and send failure", flush=True)
-                # Remove only the synthetic node from this private server while it
-                # is forwarding. Registry removal must terminate capture promptly.
+                # Hide the synthetic source from this private client's registry
+                # while forwarding. Registry removal must terminate capture promptly.
                 source_id = next(node["id"] for node in nodes
                                  if node.get("info", {}).get("props", {}).get("node.name") == "samsung_camera_test")
                 with (scratch / "unplug.log").open("w+") as capture_log:
@@ -170,11 +224,23 @@ context.objects = [
                         if capture.poll() is not None: raise RuntimeError("Capture exited before synthetic unplug")
                         time.sleep(0.1)
                     else: raise RuntimeError("Capture not ready for synthetic unplug")
-                    command("pw-cli", "destroy", str(source_id))
+                    snapshot = json.loads(command("pw-dump"))
+                    client_id = next(node["id"] for node in snapshot
+                                     if node.get("type") == "PipeWire:Interface:Client" and
+                                     str(node.get("info", {}).get("props", {}).get("application.process.id")) == str(capture.pid))
+                    # Remove the source from this client's registry by revoking
+                    # its private-node read permission. This delivers the same
+                    # global_remove as unplug, without videotestsrc's faulty clear.
+                    command("pw-cli", "permissions", str(client_id), str(source_id), "0")
                     assert capture.wait(timeout=5) == 0
                     capture_log.seek(0)
                     print(capture_log.read(), end="", flush=True)
             else:
+                command("/usr/bin/python3", mock, "--mode", "allow")
+                print(command(binary, "--generic-backoff"), end="", flush=True)
+                stats = json.loads(command("/usr/bin/python3", mock, "--stats"))
+                assert stats["authorized"] == 2, stats
+                command("/usr/bin/python3", mock, "--mode", "allow")
                 print(command(binary, "--empty", warning="no matching camera became available through the portal before timeout"), end="", flush=True)
                 print(command(binary, "--cancel-enumeration"), end="", flush=True)
                 print(command(binary, "--retry-stop"), end="", flush=True)
@@ -191,13 +257,18 @@ context.objects = [
                     output = capture_log.read()
                     assert status == 0, output
                     print(output, end="", flush=True)
-                    assert "Camera waiting for device recovery" in output, output
+                    assert "Cámara apagada" in output, output
                     assert "automatic capture recovery" in output, output
                     print("Private portal: camera worker recovers after device becomes available, same session", flush=True)
         finally:
             for process in reversed(processes):
                 if process.poll() is None:
-                    process.terminate()
+                    if process.args[0] == "pipewire":
+                        # SPA videotestsrc may abort in clear(); this server owns
+                        # only disposable synthetic nodes, so bypass that teardown.
+                        process.kill()
+                    else:
+                        process.terminate()
             for process in reversed(processes):
                 try:
                     process.wait(timeout=5)
@@ -208,6 +279,9 @@ context.objects = [
                 log.close()
 
 if __name__ == "__main__":
+    # videotestsrc can abort during private-server teardown on some SPA versions.
+    # Never create desktop crash reports or dumps for a disposable fake source.
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     if len(sys.argv) == 2:
         # A private D-Bus keeps WirePlumber away from the desktop's portal services.
         binary = str(Path(sys.argv[1]).resolve(strict=True))

@@ -50,6 +50,21 @@ int main(void) {
     assert(findAttribute(head, "x-porta-video.staticIdle") == NULL);
     freeAttributeList(head);
 
+    // Automatic camera bootstrap is offered back only with both capabilities.
+    CameraProtocolVersion = CaptureDemandProtocolVersion = CameraAutoDemandVersion = 1;
+    head = attributes(CAPABILITY_DIRECT_SUBMIT, 1);
+    assert(findAttribute(head, "x-ss-camera.version") != NULL);
+    assert(findAttribute(head, "x-ss-camera.autoDemand") != NULL);
+    freeAttributeList(head);
+    CameraAutoDemandVersion = 0;
+    head = attributes(CAPABILITY_DIRECT_SUBMIT, 1);
+    assert(findAttribute(head, "x-ss-camera.autoDemand") == NULL);
+    freeAttributeList(head);
+    CameraAutoDemandVersion = 1;
+    head = attributes(CAPABILITY_DIRECT_SUBMIT, 0);
+    assert(findAttribute(head, "x-ss-camera.autoDemand") == NULL);
+    freeAttributeList(head);
+
     // The capability bit must not collide with the slice count byte.
     assert((CAPABILITY_PORTA_STATIC_IDLE & CAPABILITY_SLICES_PER_FRAME(0xFF)) == 0);
 

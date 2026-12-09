@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Focused analysis regressions: frame identity, clock isolation, bad evidence."""
+import argparse
 import contextlib
 import csv
 import io
@@ -10,6 +11,20 @@ import tempfile
 import unittest
 
 import porta_latency_probe as probe
+
+
+class ClientDefaultsTest(unittest.TestCase):
+    def test_defaults_do_not_force_codec_chroma_bitrate_or_decoder(self):
+        args = argparse.Namespace(client_binary="porta", width=2880, height=1800, fps=120,
+                                  codec="hevc", yuv444=True, bitrate=80000, client_defaults=True)
+        command = probe.client_stream_command(args, "fixture")
+        for flag in ("--video-codec", "--yuv444", "--no-yuv444", "--bitrate", "--video-decoder"):
+            self.assertNotIn(flag, command)
+        args.client_defaults = False
+        explicit = probe.client_stream_command(args, "fixture")
+        self.assertIn("--yuv444", explicit)
+        self.assertEqual(explicit[explicit.index("--video-codec") + 1], "HEVC")
+        self.assertEqual(explicit[explicit.index("--bitrate") + 1], "80000")
 
 
 class AnalysisTest(unittest.TestCase):
@@ -74,6 +89,13 @@ class AnalysisTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "codec unavailable"):
             self.summarize()
 
+    def test_requested_444_fallback_is_rejected(self):
+        params = dict(width=1280, height=720, fps=120, codec="hevc", yuv444=True)
+        log = (self.path / "client/client.log").read_text()
+        with self.assertRaisesRegex(AssertionError, "codec unavailable"):
+            probe.negotiated_format(log, params)
+        self.assertEqual(probe.negotiated_format(log.replace("0x100", "0x400"), params), "0x400")
+
     def test_incomplete_trial_is_rejected(self):
         path = self.path / "parameters.json"
         data = json.loads(path.read_text())
@@ -81,6 +103,26 @@ class AnalysisTest(unittest.TestCase):
         path.write_text(json.dumps(data))
         with self.assertRaisesRegex(AssertionError, "Incomplete event trial"):
             self.summarize()
+
+    def test_host_software_fallback_is_rejected(self):
+        path = self.path / "host/host.log"
+        path.write_text("Creating encoder [h264_nvenc]\nCreating encoder [libx265]\n")
+        with self.assertRaisesRegex(AssertionError, "final encoder was libx265"):
+            probe.validate_encoder(self.path, dict(encoder="nvenc", codec="hevc"))
+        path.write_text("Creating encoder [h264_nvenc]\nCreating encoder [hevc_nvenc]\n")
+        probe.validate_encoder(self.path, dict(encoder="nvenc", codec="hevc"))
+
+    def test_encode_and_payload_statistics_exclude_warmup(self):
+        (self.path / "host/trace.log").write_text(
+            "HOST_LATENCY stage=encode origin_ns=1 now_ns=1 frame=1\n"
+            "HOST_LATENCY stage=encoded origin_ns=1 now_ns=999999 frame=1\n"
+            "HOST_LATENCY stage=encode origin_ns=1 now_ns=11000000001 frame=2\n"
+            "HOST_LATENCY stage=encoded origin_ns=1 now_ns=11001000001 frame=2\n")
+        (self.path / "client/video-bytes.csv").write_text("1,1,999999\n11000001,2,123\n12000001,3,125000\n")
+        data = probe.video_statistics(self.path)
+        self.assertEqual(data["host_encode_ms"], dict(n=1, p50=1, p95=1, p99=1, mean=1))
+        self.assertEqual(data["real_mbps"], 1)
+        self.assertEqual(data["measured_seconds"], 1)
 
     def test_stale_host_origin_cannot_invalidate_or_distort_e2e(self):
         path = self.path / "host/trace.log"

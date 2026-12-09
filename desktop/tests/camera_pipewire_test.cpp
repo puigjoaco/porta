@@ -9,6 +9,10 @@ extern "C" {
 }
 #include <QCoreApplication>
 #include <QFileInfo>
+#include <QFile>
+#include <mutex>
+#include "../../linux/src/capture_demand.h"
+#include "../moonlight-common-c/moonlight-common-c/src/CaptureDemandProtocol.h"
 #include <cassert>
 #include <iostream>
 #include <thread>
@@ -37,6 +41,141 @@ int main(int argc, char** argv)
     CameraEncoder encoder;
     assert(encoder.isValid());
     std::atomic<bool> stopping{false};
+    if (app.arguments().contains("--automatic-demand")) {
+        using namespace std::chrono_literals;
+        std::mutex control;
+        capture_demand::gate_t host{3s};
+        CAPTURE_DEMAND_STATE transport;
+        captureDemandReset(&transport);
+        host.negotiate();
+        auto now = capture_demand::clock::now();
+        std::atomic<unsigned> frames{0}, stops{0}, idrs{0};
+        std::atomic<bool> first{true};
+        std::atomic<CameraCapture::Status> state{CameraCapture::Status::Starting};
+        auto demand = [&](bool wanted) {
+            std::lock_guard lock(control);
+            host.consumers(wanted, now += 4s);
+            auto message = host.take(now += 4s);
+            assert(message && *message == wanted);
+            captureDemandApply(&transport, CAPTURE_DEMAND_CAMERA, *message);
+        };
+        demand(false);
+        const QString flag = root + "/galaxybook-camera-blocked";
+        CameraCapture capture([&](const unsigned char* chunk, int length) {
+            std::lock_guard lock(control);
+            assert(validCameraChunk(chunk, length));
+            if (captureDemandCamera(&transport, chunk) == CAPTURE_DEMAND_DROP) return 0;
+            host.data(chunk[1] & CAMERA_FLAG_STOP, now);
+            if (chunk[1] & CAMERA_FLAG_STOP) { ++stops; return 0; }
+            if (readLe(chunk+12, 2) == 0 && first.exchange(false)) {
+                assert(chunk[1] & CAMERA_FLAG_KEYFRAME);
+                ++idrs;
+            }
+            if (readLe(chunk+12, 2)+1 == readLe(chunk+14, 2)) ++frames;
+            return 0;
+        }, {}, [&] {
+            std::lock_guard lock(control);
+            return captureDemandCameraWanted(&transport, true);
+        }, flag);
+        capture.statusChanged = [&](CameraCapture::Status status) { state = status; };
+        auto until = [&](auto predicate) {
+            for (int i=0; i<400 && !predicate(); ++i) std::this_thread::sleep_for(25ms);
+            assert(predicate());
+        };
+        unsigned checkpoint = 0;
+        auto released = [&] {
+            std::this_thread::sleep_for(250ms);
+            const auto count = frames.load();
+            std::cout << "RELEASED " << checkpoint << " frames=" << count << std::endl;
+            const QString ack = root + "/release-ack-" + QString::number(checkpoint++);
+            until([&] { assert(frames == count); return QFileInfo::exists(ack); });
+        };
+        auto resumed = [&] {
+            const auto count = frames.load();
+            until([&] { return state == CameraCapture::Status::Active && frames >= count+3; });
+            assert(!first);
+        };
+        { QFile file(flag); assert(file.open(QIODevice::WriteOnly)); }
+        capture.begin({}, true); // Saved camera off is an initial user block.
+        until([&] { return state == CameraCapture::Status::SystemBlocked; });
+        released(); // Fn+F11 without demand: reported, no portal or retries.
+        demand(true);
+        until([&] { return state == CameraCapture::Status::SystemBlocked; });
+        released(); // Host demand cannot override Fn+F11.
+        demand(false);
+        until([&] { return state == CameraCapture::Status::SystemBlocked; });
+        released(); // Demand leaving keeps Fn+F11 reported and released.
+        assert(QFile::remove(flag));
+        until([&] { return state == CameraCapture::Status::UserBlocked; });
+        { QFile file(flag); assert(file.open(QIODevice::WriteOnly)); }
+        until([&] { return state == CameraCapture::Status::SystemBlocked; });
+        assert(QFile::remove(flag));
+        until([&] { return state == CameraCapture::Status::UserBlocked; });
+        capture.setBlocked(false);
+        until([&] { return state == CameraCapture::Status::Paused; });
+        for (int cycle=0; cycle<3; ++cycle) {
+            first = true;
+            demand(true);
+            resumed();
+            const auto stop = stops.load();
+            demand(false);
+            until([&] { return state == CameraCapture::Status::Paused && stops > stop; });
+            released();
+        }
+        first = true;
+        demand(true);
+        resumed();
+        auto stop = stops.load();
+        capture.setBlocked(true);
+        until([&] { return state == CameraCapture::Status::UserBlocked && stops > stop; });
+        // Demand changes cannot override a user block.
+        demand(false);
+        demand(true);
+        released();
+        assert(state == CameraCapture::Status::UserBlocked);
+        first = true;
+        capture.setBlocked(false);
+        resumed();
+        stop = stops.load();
+        { QFile file(flag); assert(file.open(QIODevice::WriteOnly)); }
+        until([&] { return state == CameraCapture::Status::SystemBlocked && stops > stop; });
+        capture.setBlocked(false); // Porta cannot clear Fn+F11.
+        demand(false);
+        demand(true);
+        released();
+        assert(state == CameraCapture::Status::SystemBlocked);
+        first = true;
+        assert(QFile::remove(flag));
+        resumed();
+        // Fn+F11 removal while no host demand must remain released.
+        stop = stops.load();
+        { QFile file(flag); assert(file.open(QIODevice::WriteOnly)); }
+        until([&] { return state == CameraCapture::Status::SystemBlocked && stops > stop; });
+        demand(false);
+        assert(QFile::remove(flag));
+        until([&] { return state == CameraCapture::Status::Paused; });
+        released();
+        first = true;
+        demand(true);
+        resumed();
+        capture.stop();
+        assert(idrs == 7);
+        std::cout << "Automatic camera: demand cycles, user block, Fn+F11 priority/removal and first IDRs passed; IDRs=" << idrs << std::endl;
+        return 0;
+    }
+    if (app.arguments().contains("--generic-backoff")) {
+        std::atomic<unsigned> unavailable{0};
+        CameraCapture capture([](const unsigned char* p, int) { assert(p[1] & CAMERA_FLAG_STOP); return 0; });
+        capture.statusChanged = [&](CameraCapture::Status status) {
+            if(status == CameraCapture::Status::Unavailable) ++unavailable;
+        };
+        capture.begin({});
+        std::this_thread::sleep_for(std::chrono::seconds(36));
+        capture.stop();
+        assert(unavailable == 1);
+        std::cout << "Generic camera: one unavailable transition across >=30 s retry backoff" << std::endl;
+        return 0;
+    }
     if (app.arguments().contains("--cancel-enumeration")) {
         std::thread cancellation([&] {
             std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -75,10 +214,11 @@ int main(int argc, char** argv)
         std::cout << "Private portal: " << app.arguments().last().toStdString() << " sends no frames; cancellation bounded, no fallback\n";
         return 0;
     }
-    if (app.arguments().contains("--recover-device") || app.arguments().contains("--recover-remote") || app.arguments().contains("--worker-fail-send")) {
+    if (app.arguments().contains("--recover-device") || app.arguments().contains("--recover-remote") || app.arguments().contains("--recover-default") || app.arguments().contains("--worker-fail-send")) {
         const bool sendFailure = app.arguments().contains("--worker-fail-send");
-        const unsigned targetActive = app.arguments().contains("--recover-remote") ? 2 : 1;
+        const unsigned targetActive = (app.arguments().contains("--recover-remote") || app.arguments().contains("--recover-default")) ? 2 : 1;
         std::atomic<unsigned> active{0}, frames{0};
+        std::atomic<bool> unavailable{false};
         CameraCapture capture([&](const unsigned char* packet, int) {
             if (packet[1] & CAMERA_FLAG_STOP) return 0;
             if (sendFailure) return -1;
@@ -89,14 +229,17 @@ int main(int argc, char** argv)
             if (on) {
                 ++active;
                 std::cout << "Recovery active " << active.load() << std::endl;
-            } else assert(sendFailure);
+            } else { unavailable = true; assert(sendFailure || app.arguments().contains("--recover-device") || app.arguments().contains("--recover-remote") || app.arguments().contains("--recover-default")); }
         };
-        capture.begin("description:Samsung Intel Camera");
+        capture.begin(app.arguments().contains("--recover-default") ? QString() : QStringLiteral("description:Samsung Intel Camera"));
         if (sendFailure) {
-            assert(capture.wait(3000));
+            for (int i=0; i<120 && !unavailable; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            assert(unavailable);
+            capture.requestStop();
+            assert(capture.wait(1000));
             assert(active == 0);
         } else {
-            for (int i = 0; i < 750 && active < targetActive; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            for (int i = 0; i < (targetActive == 2 ? 6000 : 750) && active < targetActive; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
             assert(active == targetActive && frames > 0);
             capture.requestStop();
             assert(capture.wait(1000));
@@ -125,7 +268,7 @@ int main(int argc, char** argv)
         capture.stateChanged = [&](bool on) { assert(on); ++active; };
         for (; cycles < 2; ++cycles) {
             frames = 0;
-            capture.begin("description:Samsung Intel Camera");
+            capture.begin(app.arguments().contains("--recover-default") ? QString() : QStringLiteral("description:Samsung Intel Camera"));
             for (int i = 0; i < 100 && frames < 3; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
             capture.requestStop();
             assert(capture.wait(3000));

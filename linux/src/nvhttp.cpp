@@ -40,6 +40,9 @@
 #include "platform/common.h"
 #include "process.h"
 #include "rtsp.h"
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+  #include "platform/linux/cuda.h"
+#endif
 #include "system_tray.h"
 #include "utility.h"
 #include "uuid.h"
@@ -1523,6 +1526,9 @@ namespace nvhttp {
 
     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     auto launch_session = make_launch_session(host_audio, args, client_cert);
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+    auto cuda_context = std::make_shared<cuda::context_ref_t>();
+#endif
 
     if (rtsp_stream::session_count() == 0) {
       // The display should be restored in case something fails as there are no other sessions.
@@ -1582,6 +1588,9 @@ namespace nvhttp {
 
 #ifdef SUNSHINE_BUILD_PORTA
     launch_session->incoming = std::move(incoming);
+#endif
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+    launch_session->cuda_context.store(std::move(cuda_context));
 #endif
     rtsp_stream::launch_session_raise(launch_session);
 
@@ -1654,6 +1663,9 @@ namespace nvhttp {
       host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     }
     const auto launch_session = make_launch_session(host_audio, args, client_cert);
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+    auto cuda_context = std::make_shared<cuda::context_ref_t>();
+#endif
 
     if (no_active_sessions) {
       // We want to prepare display only if there are no active sessions at
@@ -1699,6 +1711,9 @@ namespace nvhttp {
 
 #ifdef SUNSHINE_BUILD_PORTA
     launch_session->incoming = std::move(incoming);
+#endif
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+    launch_session->cuda_context.store(std::move(cuda_context));
 #endif
     rtsp_stream::launch_session_raise(launch_session);
   }

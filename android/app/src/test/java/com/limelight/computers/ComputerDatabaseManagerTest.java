@@ -105,7 +105,7 @@ public class ComputerDatabaseManagerTest {
         db.updateComputer(c);
         ComputerDetails manual = host();
         manual.manualAddress = new ComputerDetails.AddressTuple("torre", 47989);
-        manual.localAddress = new ComputerDetails.AddressTuple("100.97.8.59", 47989);
+        manual.localAddress = new ComputerDetails.AddressTuple("100.64.10.1", 47989);
         db.updateComputer(manual);
         db.updateComputer(host());
         db.close();

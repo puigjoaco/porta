@@ -269,8 +269,8 @@ static void postCaptureState(bool camera, int state)
 void Session::captureStateChanged(bool camera, int state)
 {
     (camera ? m_CameraState : m_MicrophoneState) = state;
-    if (state == CaptureStarting) (camera ? m_CameraEnabled : m_MicrophoneEnabled) = true;
-    if (state == CaptureUnavailable) (camera ? m_CameraEnabled : m_MicrophoneEnabled) = false;
+    if (!camera && state == CaptureStarting) m_MicrophoneEnabled = true;
+    if (!camera && state == CaptureUnavailable) m_MicrophoneEnabled = false;
     if (m_CaptureChipUntil == 0) m_CaptureChipShownAt = SDL_GetTicks();
     m_CaptureChipUntil = SDL_GetTicks() + 5000;
     renderCaptureChip();
@@ -302,14 +302,22 @@ void Session::renderCaptureChip()
         else m_OverlayManager.updateOverlayImage(Overlay::OverlayNotice, QImage());
         return;
     }
+    // A camera-off notice lasts 5 s even while a muted microphone keeps the chip up.
+    // Without the mute the whole chip already expires (and fades) on its own.
+    const bool cameraOff=m_CameraState==CaptureUnavailable || m_CameraState==CaptureSystemBlocked;
+    const qint32 cameraRemaining=m_CaptureChipUntil?qint32(m_CaptureChipUntil-now):0;
+    const bool cameraNotice=cameraOff && m_MicrophoneState==CaptureMuted && cameraRemaining>0;
+    const int cameraShown=cameraOff && m_MicrophoneState==CaptureMuted && !cameraNotice ? CaptureOff : m_CameraState;
     m_OverlayManager.updateOverlayImage(Overlay::OverlayNotice,
         PortaOverlay::renderCaptureChip(m_OverlayPixelWidth, m_OverlayScalePermille / 1000.0,
-                                        m_MicrophoneState, m_CameraState,
+                                        m_MicrophoneState, cameraShown,
                                         m_Computer ? m_Computer->name : QString(), true,
                                         frame.opacity,frame.spinnerDegrees));
     // Timer messages, never video-frame callbacks, drive raster updates. Stable
     // chips sleep until expiry; busy spinners and fades tick at about 30 Hz.
-    if(frame.nextTick) m_CaptureChipTimer=SDL_AddTimer(frame.nextTick,captureChipTimerCallback,reinterpret_cast<void*>(m_CaptureChipGeneration));
+    unsigned nextTick=frame.nextTick;
+    if(cameraNotice && (!nextTick || unsigned(cameraRemaining)<nextTick)) nextTick=unsigned(cameraRemaining);
+    if(nextTick) m_CaptureChipTimer=SDL_AddTimer(nextTick,captureChipTimerCallback,reinterpret_cast<void*>(m_CaptureChipGeneration));
 }
 
 void Session::toggleMicrophone()
@@ -332,16 +340,12 @@ void Session::toggleMicrophone()
 void Session::toggleCamera()
 {
 #if defined(Q_OS_LINUX) && defined(HAVE_FFMPEG)
-    if (m_CameraEnabled) {
-        m_CameraEnabled = false;
-        m_Camera.requestStop();
-        captureStateChanged(true, CaptureStopping);
-    }
-    else if (!LiSupportsCamera()) captureStateChanged(true, CaptureUnsupported);
-    else if (!m_Camera.isRunning()) {
-        m_CameraEnabled = true;
-        captureStateChanged(true, CaptureStarting);
-        m_Camera.begin(m_Preferences->cameraDevice);
+    // Fn+F11 wins: the shortcut only reminds why the camera stays off.
+    if (m_Camera.systemBlocked()) { captureStateChanged(true, CaptureSystemBlocked); return; }
+    if (!LiSupportsCamera()) captureStateChanged(true, CaptureUnsupported);
+    else {
+        m_CameraEnabled = !m_CameraEnabled;
+        m_Camera.setBlocked(!m_CameraEnabled);
     }
 #endif
 }
@@ -869,7 +873,7 @@ Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *prefere
 #ifdef Q_OS_LINUX
       m_Microphone(LiSendMicrophoneFrame, LiTakeMicrophoneResetRequest),
 #ifdef HAVE_FFMPEG
-      m_Camera(LiSendCameraChunk, LiTakeCameraKeyframeRequest),
+      m_Camera(LiSendCameraChunk, LiTakeCameraKeyframeRequest, LiIsCameraCaptureWanted),
 #endif
 #endif
       m_OpusDecoder(nullptr),
@@ -1091,9 +1095,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
 
         auto hevcDA = getDecoderAvailability(testWindow,
                                              m_Preferences->videoDecoderSelection,
-                                             m_Preferences->enableYUV444 ?
-                                                 (m_Preferences->enableHdr ? VIDEO_FORMAT_H265_REXT10_444 : VIDEO_FORMAT_H265_REXT8_444) :
-                                                 (m_Preferences->enableHdr ? VIDEO_FORMAT_H265_MAIN10 : VIDEO_FORMAT_H265),
+                                             m_Preferences->enableHdr ? VIDEO_FORMAT_H265_MAIN10 : VIDEO_FORMAT_H265,
                                              m_StreamConfig.width,
                                              m_StreamConfig.height,
                                              m_StreamConfig.fps);
@@ -1104,7 +1106,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
             // Check if we have 10-bit AV1 support
             auto av1DA = getDecoderAvailability(testWindow,
                                                 m_Preferences->videoDecoderSelection,
-                                                m_Preferences->enableYUV444 ? VIDEO_FORMAT_AV1_HIGH10_444 : VIDEO_FORMAT_AV1_MAIN10,
+                                                VIDEO_FORMAT_AV1_MAIN10,
                                                 m_StreamConfig.width,
                                                 m_StreamConfig.height,
                                                 m_StreamConfig.fps);
@@ -1117,7 +1119,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
                 SDL_assert(!(m_SupportedVideoFormats & VIDEO_FORMAT_MASK_10BIT));
                 hevcDA = getDecoderAvailability(testWindow,
                                                 m_Preferences->videoDecoderSelection,
-                                                m_Preferences->enableYUV444 ? VIDEO_FORMAT_H265_REXT8_444 : VIDEO_FORMAT_H265,
+                                                VIDEO_FORMAT_H265,
                                                 m_StreamConfig.width,
                                                 m_StreamConfig.height,
                                                 m_StreamConfig.fps);
@@ -1137,9 +1139,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
         // Host negotiation retains HEVC and H.264 as fallbacks.
         if (getDecoderAvailability(testWindow,
                                    m_Preferences->videoDecoderSelection,
-                                   m_Preferences->enableYUV444 ?
-                                       (m_Preferences->enableHdr ? VIDEO_FORMAT_AV1_HIGH10_444 : VIDEO_FORMAT_AV1_HIGH8_444) :
-                                       (m_Preferences->enableHdr ? VIDEO_FORMAT_AV1_MAIN10 : VIDEO_FORMAT_AV1_MAIN8),
+                                   m_Preferences->enableHdr ? VIDEO_FORMAT_AV1_MAIN10 : VIDEO_FORMAT_AV1_MAIN8,
                                    m_StreamConfig.width, m_StreamConfig.height,
                                    m_StreamConfig.fps) != DecoderAvailability::Hardware) {
             m_SupportedVideoFormats.deprioritizeByMask(VIDEO_FORMAT_MASK_AV1);
@@ -1187,12 +1187,17 @@ bool Session::initialize(QQuickWindow* qtWindow)
         m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_YUV444);
     }
     else {
-        // Deprioritize YUV 4:2:0 codecs if the user wants YUV 4:4:4
-        //
-        // NB: Since this happens first before deprioritizing HDR, we will
-        // pick a YUV 4:4:4 profile instead of a 10-bit profile if they
-        // aren't both available together for any codec.
-        m_SupportedVideoFormats.deprioritizeByMask(~VIDEO_FORMAT_MASK_YUV444);
+        // Only offer host-supported 4:4:4 profiles with a working hardware
+        // decoder. Keep 4:2:0's codec order from the probes above, so opting in
+        // cannot change the fallback codec or introduce software decoding.
+        m_SupportedVideoFormats.preferYuv444(m_Computer->serverCodecModeSupport,
+            m_Preferences->videoCodecConfig == StreamingPreferences::VCC_AUTO,
+            [this, testWindow](int format) {
+                return m_Preferences->videoDecoderSelection == StreamingPreferences::VDS_FORCE_SOFTWARE ||
+                       getDecoderAvailability(testWindow, StreamingPreferences::VDS_FORCE_HARDWARE,
+                                              format, m_StreamConfig.width, m_StreamConfig.height,
+                                              m_StreamConfig.fps) == DecoderAvailability::Hardware;
+            });
     }
 
     // Mask off 10-bit codecs if HDR is not enabled
@@ -1444,43 +1449,6 @@ bool Session::validateLaunch(SDL_Window* testWindow)
             !(m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport) & VIDEO_FORMAT_MASK_10BIT)) {
             emitLaunchWarning(tr("Your host PC and client PC don't support the same HDR video codecs."));
             m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_10BIT);
-        }
-    }
-
-    if (m_Preferences->enableYUV444) {
-        if (!(m_Computer->serverCodecModeSupport & SCM_MASK_YUV444)) {
-            emitLaunchWarning(tr("Your host PC doesn't support YUV 4:4:4 streaming."));
-            m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_YUV444);
-        }
-        else {
-            m_SupportedVideoFormats.removeByMask(~m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport));
-
-            if (!m_SupportedVideoFormats.isEmpty() &&
-                !(m_SupportedVideoFormats.front() & VIDEO_FORMAT_MASK_YUV444)) {
-                emitLaunchWarning(tr("Your host PC doesn't support YUV 4:4:4 streaming for selected video codec."));
-            }
-            else if (m_Preferences->videoDecoderSelection != StreamingPreferences::VDS_FORCE_SOFTWARE) {
-                while (!m_SupportedVideoFormats.isEmpty() &&
-                       (m_SupportedVideoFormats.front() & VIDEO_FORMAT_MASK_YUV444) &&
-                       getDecoderAvailability(testWindow,
-                                              m_Preferences->videoDecoderSelection,
-                                              m_SupportedVideoFormats.front(),
-                                              m_StreamConfig.width,
-                                              m_StreamConfig.height,
-                                              m_StreamConfig.fps) != DecoderAvailability::Hardware) {
-                    if (m_Preferences->videoDecoderSelection == StreamingPreferences::VDS_FORCE_HARDWARE) {
-                        m_SupportedVideoFormats.removeFirst();
-                    }
-                    else {
-                        emitLaunchWarning(tr("Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance."));
-                        break;
-                    }
-                }
-                if (!m_SupportedVideoFormats.isEmpty() &&
-                    !(m_SupportedVideoFormats.front() & VIDEO_FORMAT_MASK_YUV444)) {
-                    emitLaunchWarning(tr("This PC's GPU doesn't support YUV 4:4:4 decoding for selected video codec."));
-                }
-            }
         }
     }
 
@@ -2090,22 +2058,14 @@ bool Session::startConnectionAsync()
         }
     }
 
-    // If the user has chosen YUV444 without adjusting the bitrate but the host doesn't
-    // support YUV444 streaming, use the default non-444 bitrate for the stream instead.
-    // This should provide equivalent image quality for YUV420 as the stream would have
-    // had if the host supported YUV444 (though obviously with 4:2:0 subsampling).
-    // If the user has adjusted the bitrate from default, we'll assume they really wanted
-    // that value and not second guess them.
+    // Use the automatic 4:2:0 recommendation after a chroma fallback.
+    // Explicit bitrates survive even if they equal a previous default.
     if (m_Preferences->enableYUV444 &&
         !(m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_YUV444) &&
-        m_StreamConfig.bitrate == StreamingPreferences::getDefaultBitrate(m_StreamConfig.width,
-                                                                          m_StreamConfig.height,
-                                                                          m_StreamConfig.fps,
-                                                                          true)) {
-        m_StreamConfig.bitrate = StreamingPreferences::getDefaultBitrate(m_StreamConfig.width,
-                                                                         m_StreamConfig.height,
-                                                                         m_StreamConfig.fps,
-                                                                         false);
+        m_Preferences->autoAdjustBitrate) {
+        m_StreamConfig.bitrate = StreamingPreferences::recommendedBitrate(
+            m_StreamConfig.width, m_StreamConfig.height, m_StreamConfig.fps,
+            m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_YUV444);
     }
 
     if (m_InterruptRequested) {
@@ -2134,12 +2094,25 @@ bool Session::startConnectionAsync()
         else postCaptureState(false, CaptureUnsupported);
     }
 #ifdef HAVE_FFMPEG
-    m_Camera.stateChanged = [](bool active) { postCaptureState(true, active ? CaptureActive : CaptureUnavailable); };
+    m_Camera.statusChanged = [](CameraCapture::Status status) {
+        int state = CaptureOff;
+        switch (status) {
+        case CameraCapture::Status::Starting: state = CaptureStarting; break;
+        case CameraCapture::Status::Active: state = CaptureActive; break;
+        case CameraCapture::Status::Unavailable: state = CaptureUnavailable; break;
+        case CameraCapture::Status::SystemBlocked: state = CaptureSystemBlocked; break;
+        case CameraCapture::Status::UserBlocked: state = CaptureBlocked; break;
+        case CameraCapture::Status::Paused: state = CaptureReady; break;
+        }
+        postCaptureState(true, state);
+    };
     connect(&m_Camera, &QThread::finished, &m_Camera, [] { postCaptureState(true, CaptureOff); }, Qt::DirectConnection);
-    if (!m_InterruptRequested && m_Preferences->camera) {
+    if (!m_InterruptRequested) {
         if (LiSupportsCamera()) {
-            postCaptureState(true, CaptureStarting);
-            m_Camera.begin(m_Preferences->cameraDevice);
+            // Preserve a saved user off as the initial block, while policy
+            // supervision stays alive for the session shortcut to unblock it.
+            m_CameraEnabled = m_Preferences->camera;
+            m_Camera.begin(m_Preferences->cameraDevice, !m_CameraEnabled);
         }
         else postCaptureState(true, CaptureUnsupported);
     }
@@ -2538,7 +2511,7 @@ void Session::exec()
                 const int state = int(uintptr_t(event.user.data2));
                 if ((state == CaptureActive || state == CaptureMuted) && !(camera ? m_CameraEnabled : m_MicrophoneEnabled)) break;
                 // A finished notification must not hide the preceding failure.
-                if (state != CaptureOff || (camera ? m_CameraState : m_MicrophoneState) != CaptureUnavailable)
+                if (camera || state != CaptureOff || m_MicrophoneState != CaptureUnavailable)
                     captureStateChanged(camera, state);
                 break;
             }

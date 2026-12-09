@@ -153,37 +153,37 @@ private slots:
     void vpnPreservesLanAndDropsClientStun()
     {
         QSettings settings;
-        settings.setValue("uuid", "msi");
+        settings.setValue("uuid", "laptop");
         settings.setValue("localaddress", "192.168.7.172");
         settings.setValue("remoteaddress", "203.0.113.2");
         NvComputer host(settings);
         Network network;
-        network.replies["100.98.123.37"] = info("msi", "100.98.123.37");
+        network.replies["100.64.10.2"] = info("laptop", "100.64.10.2");
         bool changed = false;
-        QVERIFY(host.pollAddress(NvAddress("100.98.123.37", DEFAULT_HTTP_PORT), &network, changed));
+        QVERIFY(host.pollAddress(NvAddress("100.64.10.2", DEFAULT_HTTP_PORT), &network, changed));
         QCOMPARE(host.localAddress.address(), QString("192.168.7.172"));
         QVERIFY(host.remoteAddress.isNull());
-        QCOMPARE(host.activeAddress.address(), QString("100.98.123.37"));
+        QCOMPARE(host.activeAddress.address(), QString("100.64.10.2"));
     }
     void wrongIdentityDoesNotOfflineReachableHost()
     {
         QSettings settings;
-        settings.clear(); settings.setValue("uuid", "msi");
+        settings.clear(); settings.setValue("uuid", "laptop");
         settings.setValue("remoteaddress", "203.0.113.2");
-        settings.setValue("manualaddress", "100.98.123.37");
+        settings.setValue("manualaddress", "100.64.10.2");
         NvComputer host(settings);
         Network network;
         network.replies["203.0.113.2"] = info("torre", "192.168.4.27");
-        network.replies["100.98.123.37"] = info("msi", "100.98.123.37");
+        network.replies["100.64.10.2"] = info("laptop", "100.64.10.2");
         bool changed = false;
         QVERIFY(host.pollAddresses(&network, changed));
         QVERIFY(changed); QCOMPARE(host.state, NvComputer::CS_ONLINE);
-        QCOMPARE(host.uuid, QString("msi")); QVERIFY(host.remoteAddress.isNull());
-        QCOMPARE(host.activeAddress.address(), QString("100.98.123.37"));
+        QCOMPARE(host.uuid, QString("laptop")); QVERIFY(host.remoteAddress.isNull());
+        QCOMPARE(host.activeAddress.address(), QString("100.64.10.2"));
         QVERIFY(!host.uniqueAddresses().contains(NvAddress("203.0.113.2", DEFAULT_HTTP_PORT)));
         network.contacted.clear();
         QVERIFY(host.pollAddresses(&network, changed));
-        QCOMPARE(network.contacted, QStringList{"100.98.123.37"});
+        QCOMPARE(network.contacted, QStringList{"100.64.10.2"});
         // A paired record must discard the wrong UUID before attempting TLS
         // with the other PC's certificate.
         host.remoteAddress = NvAddress("203.0.113.2", DEFAULT_HTTP_PORT);
@@ -205,7 +205,7 @@ private slots:
         bool changed = false;
         QVERIFY(host.pollAddress(host.advertisedRemoteAddress, &network, changed));
         QCOMPARE(host.remoteAddress.address(), QString("203.0.113.2"));
-        NvComputer wrong(http, info("msi", "192.168.7.172"));
+        NvComputer wrong(http, info("laptop", "192.168.7.172"));
         QVERIFY(!host.update(wrong)); QCOMPARE(host.uuid, QString("torre"));
     }
     void probeAdvertisementPreservesLan()
@@ -231,7 +231,7 @@ private slots:
         // touching the healthy LAN connection or repeatedly polling the NAT.
         host.remoteAddress = {};
         host.lastProbedRemoteAddress = {};
-        network.replies["203.0.113.2"] = info("msi", "192.168.7.172");
+        network.replies["203.0.113.2"] = info("laptop", "192.168.7.172");
         QVERIFY(host.pollAddresses(&network, changed));
         host.probeRemoteAddress(&network, changed);
         QCOMPARE(host.state, NvComputer::CS_ONLINE);
@@ -371,8 +371,8 @@ private slots:
         QVERIFY(wrong.listen(QHostAddress::LocalHost));
         QVERIFY(right.listen(QHostAddress::LocalHost));
         serveHttp(wrong, info("torre", "192.168.4.27"));
-        serveHttp(right, info("msi", "100.98.123.37"));
-        QSettings settings; settings.clear(); settings.setValue("uuid", "msi");
+        serveHttp(right, info("laptop", "100.64.10.2"));
+        QSettings settings; settings.clear(); settings.setValue("uuid", "laptop");
         settings.setValue("remoteaddress", "127.0.0.1"); settings.setValue("remoteport", wrong.serverPort());
         settings.setValue("manualaddress", "127.0.0.1"); settings.setValue("manualport", right.serverPort());
         NvComputer host(settings);
@@ -417,7 +417,7 @@ private slots:
         settings.setValue("localaddress", lan);
         settings.setValue("manualaddress", "fixture.magicdns");
         NvComputer host(settings);
-        host.activeAddress = NvAddress("100.97.8.59", DEFAULT_HTTP_PORT);
+        host.activeAddress = NvAddress("100.64.10.1", DEFAULT_HTTP_PORT);
         Network network;
         network.replies[lan] = info("torre", lan.toUtf8().constData());
         bool changed = false;

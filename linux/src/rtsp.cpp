@@ -603,6 +603,9 @@ namespace rtsp_stream {
       // If a launch event is still pending, don't overwrite it.
       if (launch_event.view(0s)) {
         launch_session->revoked = true;
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+        launch_session->cuda_context.store({});
+#endif
 #ifdef SUNSHINE_BUILD_PORTA
         launch_session->incoming.reset(); // A process may retain this rejected launch too.
 #endif
@@ -631,6 +634,9 @@ namespace rtsp_stream {
       auto discarded = launch_event.pop(0s);
       if (discarded) {
         discarded->revoked = true;
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+        discarded->cuda_context.store({});
+#endif
 #ifdef SUNSHINE_BUILD_PORTA
         discarded->incoming.reset();
 #endif
@@ -651,6 +657,9 @@ namespace rtsp_stream {
         if (launch_session->id != launch_session_id) {
           BOOST_LOG(error) << "Attempted to clear unexpected session: "sv << launch_session_id << " vs "sv << launch_session->id;
         } else {
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+          launch_session->cuda_context.store({});
+#endif
           raised_timer.cancel();
           launch_event.pop();
         }
@@ -691,6 +700,9 @@ namespace rtsp_stream {
         for (const auto &entry : _launches) {
           if (const auto launch = entry.lock()) {
             launch->revoked = true;
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+            launch->cuda_context.store({});
+#endif
 #ifdef SUNSHINE_BUILD_PORTA
             launch->incoming.reset();
 #endif
@@ -752,6 +764,9 @@ namespace rtsp_stream {
         for (const auto &entry : _launches) {
           if (const auto launch = entry.lock(); launch && launch->client_cert == cert) {
             launch->revoked = true;
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+            launch->cuda_context.store({});
+#endif
 #ifdef SUNSHINE_BUILD_PORTA
             launch->incoming.reset();
 #endif
@@ -1077,6 +1092,7 @@ namespace rtsp_stream {
 
     if (camera::available()) {
       ss << "a=x-ss-camera.version:1" << std::endl;
+      ss << "a=x-ss-camera.autoDemand:1" << std::endl;
     }
 
     if (microphone::available()) {
@@ -1319,6 +1335,9 @@ namespace rtsp_stream {
     config.monitor.static_idle = args.contains("x-porta-video.staticIdle"sv) &&
                                  args.at("x-porta-video.staticIdle"sv) == "1"sv;
     config.capture_demand = args.contains("x-ss-capture.demand"sv) && args.at("x-ss-capture.demand"sv) == "1"sv;
+    config.camera_auto_demand = config.capture_demand &&
+                                args.contains("x-ss-camera.version"sv) && args.at("x-ss-camera.version"sv) == "1"sv &&
+                                args.contains("x-ss-camera.autoDemand"sv) && args.at("x-ss-camera.autoDemand"sv) == "1"sv;
     config.monitor.virtual_display_scale = session.virtual_display_scale;
 
     std::int64_t configuredBitrateKbps;

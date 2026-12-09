@@ -61,9 +61,14 @@ namespace camera {
     /** @brief Worker owns decoder, all pipes and all device I/O. */
     class receiver_impl final: public receiver_t {
     public:
-      explicit receiver_impl(std::string test_device = {}, bool demand = false):
+      explicit receiver_impl(std::string test_device = {}, bool demand = false, bool automatic = false):
+          automatic(automatic),
           test_device(std::move(test_device)),
           worker([this] {
+            if (this->automatic) {
+              std::lock_guard lock(mutex);
+              gate.negotiate();
+            }
             run();
           }) {
         if (demand) {
@@ -91,7 +96,7 @@ namespace camera {
         std::lock_guard lock(mutex);
         // Never pause before apps can discover the device: with exclusive caps it
         // only appears once a writer streams (decoder or placeholder). Resume is never held.
-        return monitored ? gate.take(microphone::clock::now(), published) : std::nullopt;
+        return (monitored || automatic) ? gate.take(microphone::clock::now(), published) : std::nullopt;
       }
 
       /**
@@ -284,11 +289,11 @@ namespace camera {
         return true;
       }
 
-      /** @brief Fail open when reader events stop: resume the client until they return. */
+      /** @brief Legacy senders fail open on monitor loss; automatic cameras release until observations return. */
       void lost() {
         std::lock_guard lock(mutex);
         if (monitored) {
-          gate.consumers(true, microphone::clock::now());
+          gate.consumers(!automatic, microphone::clock::now());
         }
       }
 
@@ -328,7 +333,8 @@ namespace camera {
               retry = microphone::clock::now() + std::chrono::seconds(1);
               if (!warned) {
                 warned = true;
-                BOOST_LOG(info) << "Phone camera demand unavailable; camera streams continuously";
+                BOOST_LOG(info) << (automatic ? "Camera demand unavailable; automatic camera stays released" :
+                                                "Phone camera demand unavailable; camera streams continuously");
               }
             }
           }
@@ -414,7 +420,7 @@ namespace camera {
             bool keep = false;
             if (idle) {
               std::lock_guard lock(mutex);
-              keep = monitored && gate.is_armed();
+              keep = (monitored || automatic) && gate.is_armed();
             }
             if (keep && !standby) {
               // Paused by demand (or stalled while armed): stay discoverable.
@@ -431,7 +437,8 @@ namespace camera {
             continue;
           }
           if (f->stop) {
-            stop();
+            if (automatic) hold();
+            else stop();
             need_idr = true;
             continue;
           }
@@ -474,6 +481,7 @@ namespace camera {
       capture_demand::gate_t gate {demand_hangover};  ///< Pause/resume decisions, under mutex.
       bool monitored = false;  ///< Reader events were subscribed at least once, under mutex.
       bool published = false;  ///< Apps can discover the device (CAPTURE caps), under mutex.
+      bool automatic = false;  ///< Negotiated demand without receiving a first frame; immutable.
       std::string test_device;  ///< Explicit test-only factory path, empty in production.
       std::thread worker;  ///< Joined before session resources disappear.
       std::thread watcher;  ///< Reader monitor, only with negotiated demand.
@@ -556,12 +564,12 @@ namespace camera {
     refresh_paths("/run/porta-camera", "/sys/class/video4linux", "/dev", "/usr/bin/ffmpeg", 0);
   }
 
-  std::unique_ptr<receiver_t> create(bool demand) {
+  std::unique_ptr<receiver_t> create(bool demand, bool automatic) {
     if (claimed.exchange(true)) {
       return nullptr;
     }
     try {
-      return std::make_unique<receiver_impl>(std::string {}, demand);
+      return std::make_unique<receiver_impl>(std::string {}, demand, automatic);
     } catch (...) {
       claimed = false;
       throw;
@@ -597,7 +605,7 @@ namespace camera {
     return {false, "unsupported_platform"};
   }
 
-  std::unique_ptr<receiver_t> create(bool) {
+  std::unique_ptr<receiver_t> create(bool, bool) {
     return nullptr;
   }
 }  // namespace camera

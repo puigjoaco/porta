@@ -102,3 +102,25 @@ TEST(CaptureDemand, PauseWaitsUntilTheDeviceIsDiscoverableButResumeNeverWaits) {
   gate.consumers(true, t + 2s);
   EXPECT_EQ(gate.take(t + 2s, false), true);
 }
+
+TEST(CaptureDemand, AutomaticCameraNegotiationWaitsForConsumersAndSurvivesEveryStop) {
+  gate_t gate {3s};
+  auto t = capture_demand::clock::now();
+  gate.negotiate();
+  EXPECT_FALSE(gate.take(t));  // No observation yet, never open the client blindly.
+  gate.consumers(false, t);
+  EXPECT_EQ(gate.take(t), false);  // No client frame needed to pause.
+  for (int cycle = 0; cycle < 5; ++cycle) {
+    gate.data(true, t);  // Released PipeWire stream answers with STOP.
+    EXPECT_TRUE(gate.is_armed());
+    gate.consumers(true, t += 4s);
+    EXPECT_EQ(gate.take(t), true);
+    gate.data(false, t);  // IDR from a restarted client.
+    gate.data(true, t);  // User/system block during active demand.
+    EXPECT_TRUE(gate.is_armed());
+    EXPECT_FALSE(gate.take(t));  // No demand change caused by user block.
+    gate.consumers(false, t += 1s);
+    EXPECT_EQ(gate.take(t += 3s), false);
+    EXPECT_TRUE(gate.is_paused());
+  }
+}

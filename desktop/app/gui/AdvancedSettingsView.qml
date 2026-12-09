@@ -736,7 +736,7 @@ Flickable {
             }
 
             SettingsRow {
-                label: qsTr("4:4:4 color")
+                label: qsTr("Prefer 4:4:4 color")
                 PortaSwitch {
                     checked: StreamingPreferences.enableYUV444
                     onToggled: {
@@ -744,7 +744,7 @@ Flickable {
                         settingsPage.applyRecommendedBitrate()
                         settingsPage.save()
                     }
-                    Accessible.name: qsTr("4:4:4 color")
+                    Accessible.name: qsTr("Prefer 4:4:4 color")
                 }
             }
 

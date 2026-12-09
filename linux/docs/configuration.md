@@ -2593,21 +2593,21 @@ changes; hosts without this extension ignore the extra query parameter.
         <td colspan="2">
             Enable two-pass mode in NVENC encoder.
             This allows to detect more motion vectors, better distribute bitrate across the frame and more strictly
-            adhere to bitrate limits. Disabling it is not recommended since this can lead to occasional bitrate
-            overshoot and subsequent packet loss.
+            adhere to bitrate limits, at the cost of encoding latency. Single pass is the default for low-latency
+            desktop streaming.
             @note{This option only applies when using NVENC [encoder](#encoder).}
         </td>
     </tr>
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            quarter_res
+            disabled
             @endcode</td>
     </tr>
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            nvenc_twopass = quarter_res
+            nvenc_twopass = disabled
             @endcode</td>
     </tr>
     <tr>

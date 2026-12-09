@@ -311,8 +311,8 @@
     <message>
         <location filename="../gui/AdvancedSettingsView.qml" line="604"/>
         <location filename="../gui/AdvancedSettingsView.qml" line="612"/>
-        <source>4:4:4 color</source>
-        <translation>Color 4:4:4</translation>
+        <source>Prefer 4:4:4 color</source>
+        <translation>Preferir color 4:4:4</translation>
     </message>
     <message>
         <location filename="../gui/AdvancedSettingsView.qml" line="617"/>
@@ -1627,6 +1627,18 @@
         <source>off</source>
         <comment>camera</comment>
         <translation>apagada</translation>
+    </message>
+    <message>
+        <location filename="../streaming/video/portaoverlay.cpp" line="208"/>
+        <source>ready</source>
+        <comment>camera</comment>
+        <translation>lista</translation>
+    </message>
+    <message>
+        <location filename="../streaming/video/portaoverlay.cpp" line="209"/>
+        <source>blocked</source>
+        <comment>camera</comment>
+        <translation>bloqueada</translation>
     </message>
     <message>
         <location filename="../streaming/video/portaoverlay.cpp" line="196"/>

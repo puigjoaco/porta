@@ -31,6 +31,28 @@ TEST(ConfigDefaults, PersistentPathsMatchBuildFlavor) {
 #endif
 }
 
+TEST(ConfigDefaults, NvencUsesBaselineLowLatencySettings) {
+  const nvenc::nvenc_config defaults;
+  EXPECT_EQ(defaults.quality_preset, 1);
+  EXPECT_FALSE(defaults.adaptive_quantization);
+  EXPECT_EQ(defaults.two_pass, nvenc::nvenc_two_pass::disabled);
+}
+
+TEST(ConfigDefaults, NvencExplicitMultipassAndQualityRemainConfigurable) {
+  const auto original = config::video;
+  config::apply_config_for_test("nvenc_preset = 5\nnvenc_spatial_aq = enabled\nnvenc_twopass = quarter_res\n");
+  EXPECT_EQ(config::video.nv.quality_preset, 5);
+  EXPECT_TRUE(config::video.nv.adaptive_quantization);
+  EXPECT_EQ(config::video.nv.two_pass, nvenc::nvenc_two_pass::quarter_resolution);
+  config::apply_config_for_test("nvenc_twopass = full_res\n");
+  EXPECT_EQ(config::video.nv.two_pass, nvenc::nvenc_two_pass::full_resolution);
+  config::apply_config_for_test("nvenc_twopass = disabled\n");
+  EXPECT_EQ(config::video.nv.two_pass, nvenc::nvenc_two_pass::disabled);
+  config::apply_config_for_test("nvenc_twopass = invalid\n");
+  EXPECT_EQ(config::video.nv.two_pass, nvenc::nvenc_two_pass::disabled);
+  config::video = original;
+}
+
 /**
  * @brief Parameterized coverage for FFmpeg's symbolic NVENC preset names.
  */

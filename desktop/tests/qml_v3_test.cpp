@@ -161,6 +161,17 @@ public slots:
         const auto faded=PortaOverlay::renderCaptureChip(1280,1,1,1,"Peer",true,0.25,0);
         if(frame0==frame90 || frame0==faded) qFatal("Capture spinner/fade raster regression");
         for(int width : {1280,420}) {
+            const auto generic=PortaOverlay::renderCaptureChip(width,1,0,3,"torre",false);
+            const auto blocked=PortaOverlay::renderCaptureChip(width,1,0,7,"torre",false);
+            const auto ready=PortaOverlay::renderCaptureChip(width,1,0,8,"torre",false);
+            const auto userBlocked=PortaOverlay::renderCaptureChip(width,1,0,9,"torre",false);
+            if(generic.isNull() || blocked.isNull() || generic==blocked) qFatal("Camera warning raster regression");
+            if(ready.isNull() || userBlocked.isNull() || ready==userBlocked) qFatal("Camera shortcut raster regression");
+            ready.save(capture+"/camera-ready-"+QString::number(width)+".png");
+            userBlocked.save(capture+"/camera-blocked-"+QString::number(width)+".png");
+            generic.save(capture+"/camera-off-"+QString::number(width)+".png");
+            blocked.save(capture+"/camera-fn-f11-"+QString::number(width)+".png");
+
             QImage canvas(width,width==1280?800:880,QImage::Format_ARGB32_Premultiplied);canvas.fill(QColor("#10121A"));
             QPainter painter(&canvas);int y=100;
             const int states[][2]={{1,1},{2,2},{0,2},{2,3},{4,4},{6,2}};

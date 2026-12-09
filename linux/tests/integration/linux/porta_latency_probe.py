@@ -6,11 +6,13 @@ PINs travel only through pipes; pairing output is discarded. No service control.
 """
 import argparse
 import csv
+import errno
 import json
 import os
 from pathlib import Path
 import random
 import re
+import resource
 import select
 import shlex
 import shutil
@@ -135,12 +137,19 @@ def host_inner(args, destination):
         processes.start("pipewire", ["pipewire"])
         processes.start("policy", ["wireplumber", "--profile", "policy"])
         compositor(processes, 1280, 720, intel=args.encoder == "vaapi")
-        processes.start("scene", [args.scene_binary])
+        scene_env = os.environ.copy()
+        if args.quality_source:
+            scene_env["PORTA_QUALITY_SOURCE"] = args.quality_source
+        processes.start("scene", [args.scene_binary], env=scene_env)
         state = Path(os.environ["XDG_CONFIG_HOME"]) / "porta/host"
         state.mkdir(parents=True)
         apps = state / "apps.json"
         apps.write_text(json.dumps({"env": {}, "apps": [{"name": "Probe", "cmd": "", "auto-detach": True}]}))
         config = state / "host.conf"
+        nvenc_options = "" if args.nvenc_defaults else (
+            f"nvenc_preset = {args.nvenc_preset}\n"
+            f"nvenc_twopass = {args.nvenc_twopass}\n"
+            f"nvenc_spatial_aq = {'enabled' if args.nvenc_spatial_aq else 'disabled'}\n")
         config.write_text(f"""port = {args.port}
 bind_address = {args.address}
 address_family = ipv4
@@ -159,10 +168,7 @@ pkey = {state / 'key.pem'}
 cert = {state / 'cert.pem'}
 log_path = {destination / 'trace.log'}
 min_log_level = info
-nvenc_preset = 1
-nvenc_twopass = disabled
-nvenc_spatial_aq = disabled
-hevc_mode = 2
+{nvenc_options}hevc_mode = 2
 av1_mode = {2 if args.encoder == 'nvenc' or args.av1_host else 1}
 gamepad = disabled
 native_pen_touch = disabled
@@ -184,6 +190,18 @@ native_pen_touch = disabled
         return 0
     finally:
         processes.close()
+
+
+def client_stream_command(args, target):
+    """Build the invocation, optionally leaving codec/chroma/quality automatic."""
+    command = [args.client_binary, "stream", target, "Probe", "--resolution", f"{args.width}x{args.height}",
+               "--fps", str(args.fps), "--display-mode", "fullscreen", "--no-vsync", "--no-frame-pacing",
+               "--no-keep-awake", "--no-performance-overlay", "--no-hdr", "--quit-after"]
+    if not args.client_defaults:
+        command += ["--bitrate", str(args.bitrate), "--video-codec",
+                    {"h264": "H.264", "hevc": "HEVC", "av1": "AV1"}[args.codec],
+                    "--video-decoder", "hardware", "--yuv444" if args.yuv444 else "--no-yuv444"]
+    return command
 
 
 def client_inner(args, destination):
@@ -212,6 +230,9 @@ def client_inner(args, destination):
         assert pairing.returncode == 0, "Private pairing failed (output discarded to protect PIN)"
         print("PAIRED private_test_state_only", flush=True)
         env = os.environ.copy()
+        env["PORTA_QUALITY_STATS"] = str(destination / "video-bytes.csv")
+        if args.quality_capture:
+            env["PORTA_QUALITY_CAPTURE"] = str(destination)
         if not args.control_seconds or args.control_readback:
             env.update(PORTA_LATENCY_PROBE=str(destination / "events.csv"), PORTA_LATENCY_PROBE_EVENTS=str(args.events))
             if args.control_seconds:
@@ -222,10 +243,9 @@ def client_inner(args, destination):
         assert shutil.which("bwrap"), "The private client needs bubblewrap for input-device isolation"
         isolation = ["bwrap", "--die-with-parent", "--dev-bind", "/", "/", "--dev", "/dev",
                      "--dev-bind", "/dev/dri", "/dev/dri", "--"]
-        client = processes.start("client", isolation + [args.client_binary, "stream", target, "Probe", "--resolution", f"{args.width}x{args.height}",
-                   "--fps", str(args.fps), "--bitrate", str(args.bitrate), "--video-codec", {"h264": "H.264", "hevc": "HEVC", "av1": "AV1"}[args.codec],
-                   "--video-decoder", "hardware", "--display-mode", "fullscreen", "--no-vsync", "--no-frame-pacing",
-                   "--no-keep-awake", "--no-performance-overlay", "--no-hdr", "--no-yuv444", "--quit-after"], env=env)
+        stream_command = client_stream_command(args, target)
+        (destination / "client-command.json").write_text(json.dumps(stream_command, indent=2) + "\n")
+        client = processes.start("client", isolation + stream_command, env=env)
         deadline = time.monotonic()+20
         while client.poll() is None and time.monotonic()<deadline:
             text = (destination / "client.log").read_text()
@@ -257,17 +277,45 @@ def node(args):
     """Wrap a node in a temporary runtime and private DBus session/process group."""
     destination = Path(args.output).resolve()
     destination.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # The owner record lets a supervisor stop this exact node after SSH loss.
+    (destination.parent / "node-owner.json").write_text(json.dumps({
+        "pid": os.getpid(), "output": str(destination), "script": str(Path(__file__).resolve())}) + "\n")
+    pin = sys.stdin.readline()
+    assert re.fullmatch(r"\d{4}\n", pin), "Missing private pairing pipe"
     with tempfile.TemporaryDirectory(prefix="porta-probe-") as temporary:
         directory = Path(temporary)
         child_args = [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]]
         child_args[child_args.index("--node")] = "--inner"
         session_log = (destination / "session.log").open("w")
-        child = subprocess.Popen(["dbus-run-session", "--", *child_args], env=private_env(directory),
-                                 cwd=temporary, start_new_session=True, stderr=session_log)
+        # No service activation in disposable desktop sessions. Standard session
+        # configs can start real KDE helpers that notify the user's desktop.
+        bus_config = directory / "dbus.conf"
+        bus_config.write_text('<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen>'
+                              '<auth>EXTERNAL</auth><policy context="default">'
+                              '<allow send_destination="*"/><allow receive_sender="*"/>'
+                              '<allow own="*"/></policy></busconfig>')
+        child = subprocess.Popen(["dbus-run-session", "--config-file=" + str(bus_config), "--", *child_args], env=private_env(directory),
+                                 cwd=temporary, start_new_session=True, stderr=session_log, stdin=subprocess.PIPE, text=True)
         print(f"SESSION machine={socket.gethostname()} pid={child.pid} cwd={temporary}", flush=True)
+        child.stdin.write(pin)
+        child.stdin.flush()
         try:
-            return child.wait(timeout=120 + args.events * .4)
+            lifetime = 120 + args.events * .4
+            end = time.monotonic() + lifetime
+            wall_end = time.time() + lifetime
+            while child.poll() is None:
+                if time.monotonic() >= end or time.time() >= wall_end:
+                    raise TimeoutError("Private node lifetime exceeded")
+                if select.select([sys.stdin], [], [], .2)[0]:
+                    # Explicit stop or EOF: never leave a detached SSH trial.
+                    sys.stdin.readline()
+                    return 143
+            return child.returncode
         finally:
+            # A supervisor and systemd may deliver the same stop concurrently.
+            # Finish owned group cleanup despite a repeated termination signal.
+            for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+                signal.signal(sig, signal.SIG_IGN)
             try:
                 os.killpg(child.pid, signal.SIGTERM)
             except ProcessLookupError:
@@ -288,6 +336,32 @@ def node(args):
             print(f"GROUP_CLEAN machine={socket.gethostname()} pgid={child.pid}", flush=True)
 
 
+def request_stop(processes):
+    """Ask every live node to stop before waiting on any of them.
+
+    A real stream must not wait behind the other machine's SSH and copy timeouts.
+    """
+    for process in processes:
+        if process is not None and process.poll() is None:
+            try:
+                process.stdin.write("stop\n")
+                process.stdin.flush()
+            except (BrokenPipeError, ValueError):
+                pass
+
+
+def copy_local_runtime(base, destination):
+    """Copy evidence, then remove this role and its now-empty token directory."""
+    if (base / "artifacts").exists():
+        shutil.copytree(base / "artifacts", destination, dirs_exist_ok=True)
+    shutil.rmtree(base)
+    try:
+        base.parent.rmdir()
+    except OSError as error:
+        if error.errno != errno.ENOTEMPTY:
+            raise
+
+
 def percentiles(values):
     """Nearest-rank percentiles, milliseconds; never interpolate sparse tails."""
     import math
@@ -296,19 +370,60 @@ def percentiles(values):
             for p, q in (("p50", .5), ("p95", .95), ("p99", .99))}}
 
 
+def validate_encoder(destination, parameters):
+    """A codec match cannot distinguish NVENC from silent software fallback."""
+    text = (destination / "host/host.log").read_text(errors="replace")
+    encoders = re.findall(r"Creating encoder \[([^\]]+)\]", text)
+    expected = {"nvenc": {"h264": "h264_nvenc", "hevc": "hevc_nvenc", "av1": "av1_nvenc"},
+                "vaapi": {"h264": "h264_vaapi", "hevc": "hevc_vaapi", "av1": "av1_vaapi"}}
+    assert encoders and encoders[-1] == expected[parameters["encoder"]][parameters["codec"]], \
+        f"Requested host encoder unavailable; final encoder was {encoders[-1] if encoders else 'missing'}"
+
+
+def video_statistics(destination):
+    """Steady-state encode durations and measured elementary-stream bitrate."""
+    frames = {}
+    text = (destination / "host/trace.log").read_text(errors="replace")
+    for stage, timestamp, frame in re.findall(r"HOST_LATENCY stage=(encode|encoded) origin_ns=\d+ now_ns=(\d+) frame=(\d+)", text):
+        frames.setdefault(int(frame), {})[stage] = int(timestamp)
+    start = min((f["encode"] for f in frames.values() if "encode" in f), default=0) + 10_000_000_000
+    durations = [(f["encoded"] - f["encode"]) / 1e6 for f in frames.values()
+                 if f.get("encode", 0) >= start and "encoded" in f]
+    output = {"host_encode_ms": percentiles(durations), "bitrate_endpoint": "received compressed video payload, excludes UDP/FEC/audio"}
+    output["host_encode_ms"]["mean"] = sum(durations) / len(durations) if durations else None
+    path = destination / "client/video-bytes.csv"
+    if path.exists():
+        with path.open() as file:
+            rows = [tuple(map(int, row)) for row in csv.reader(file)]
+        if rows:
+            steady = [r for r in rows if r[0] >= rows[0][0] + 10_000_000]
+            seconds = (steady[-1][0] - steady[0][0]) / 1e6 if len(steady) > 1 else 0
+            output.update(real_mbps=sum(r[2] for r in steady[1:]) * 8 / seconds / 1e6 if seconds else None,
+                          measured_seconds=seconds, received_video_frames=len(steady))
+    (destination / "video-statistics.json").write_text(json.dumps(output, indent=2) + "\n")
+    return output
+
+
+def negotiated_format(client_log, parameters):
+    formats = re.findall(r"Video stream is (\d+)x(\d+)x(\d+) \(format (0x[\da-fA-F]+)\)", client_log)
+    assert formats, "No negotiated stream format"
+    width, height, fps, video_format = formats[-1]
+    assert (int(width), int(height), int(fps)) == (parameters["width"], parameters["height"], parameters["fps"]), "Negotiated mode differs from requested mode"
+    expected = {"h264": 1, "hevc": 0x100, "av1": 0x1000}[parameters["codec"]]
+    if parameters.get("yuv444"):
+        expected = {"h264": 4, "hevc": 0x400, "av1": 0x4000}[parameters["codec"]]
+    assert int(video_format, 16) == expected, f"Requested codec unavailable; negotiated {video_format}"
+    assert "Renderer 'EGL/GLES' with 'VAAPI' backend chosen" in client_log, "Not the required hardware VAAPI→EGL path"
+    return video_format
+
+
 def summarize(destination):
     """Join by event and video-frame identity, never by cross-machine time."""
     with (destination / "client/events.csv").open() as file:
         rows = list(csv.DictReader(file))
     parameters = json.loads((destination / "parameters.json").read_text())
     client_log = (destination / "client/client.log").read_text()
-    formats = re.findall(r"Video stream is (\d+)x(\d+)x(\d+) \(format (0x[\da-fA-F]+)\)", client_log)
-    assert formats, "No negotiated stream format"
-    width, height, fps, video_format = formats[-1]
-    assert (int(width), int(height), int(fps)) == (parameters["width"], parameters["height"], parameters["fps"]), "Negotiated mode differs from requested mode"
-    expected = {"h264": 1, "hevc": 0x100, "av1": 0x1000}[parameters["codec"]]
-    assert int(video_format, 16) == expected, f"Requested codec unavailable; negotiated {video_format}"
-    assert "Renderer 'EGL/GLES' with 'VAAPI' backend chosen" in client_log, "Not the required hardware VAAPI→EGL path"
+    video_format = negotiated_format(client_log, parameters)
     assert rows and all(r["status"] == "ok" for r in rows), "Missing marker or probe timeout; not a valid run"
     assert len(rows) == parameters["events"], "Incomplete event trial"
     assert [int(r["event"]) for r in rows] == list(range(1, len(rows)+1)), "Missing or duplicate client event IDs"
@@ -414,6 +529,7 @@ def summarize(destination):
 
 
 def main():
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="torre")
     parser.add_argument("--client", default="galaxybook")
@@ -425,6 +541,15 @@ def main():
     parser.add_argument("--client-binary", default=str(Path.home() / ".cache/porta/latency-client/app/porta"))
     parser.add_argument("--scene-binary", default=str(SCRATCH / "scene/porta-latency-scene"))
     parser.add_argument("--codec", choices=("av1", "hevc", "h264"), default="hevc")
+    parser.add_argument("--nvenc-preset", type=int, choices=range(1, 8), default=1)
+    parser.add_argument("--nvenc-twopass", choices=("disabled", "quarter_res", "full_res"), default="disabled")
+    parser.add_argument("--nvenc-spatial-aq", action="store_true")
+    parser.add_argument("--nvenc-defaults", action="store_true", help="Omit NVENC overrides to verify compiled defaults")
+    parser.add_argument("--yuv444", action="store_true")
+    parser.add_argument("--client-defaults", action="store_true",
+                        help="Use client codec, chroma, decoder and automatic bitrate defaults; codec/yuv444 specify expected results only")
+    parser.add_argument("--quality-source", help="Test-only raw BGRA desktop texture (host-local)")
+    parser.add_argument("--quality-capture", action="store_true", help="Dump client video frames; use only in separate passive trials")
     parser.add_argument("--fps", type=int, choices=(60, 120), default=120)
     parser.add_argument("--bitrate", type=int, default=80000)
     parser.add_argument("--width", type=int, default=2880)
@@ -438,6 +563,8 @@ def main():
     args = parser.parse_args()
     if not args.address or not 1024 < args.port <= 65514 or args.port == 47989 or not 0 < args.events < 65536:
         parser.error("Require --address, a private non-default base port (1025..65514), and 1..65535 events")
+    if args.quality_capture and not args.control_seconds:
+        parser.error("Quality captures perturb rendering; require a separate --control-seconds run")
     if not args.inner:
         def interrupted(signum, frame):
             raise SystemExit(128 + signum)
@@ -452,11 +579,19 @@ def main():
 
 def pair(args):
     """Deploy task-owned binaries, run a pair and always stop both nodes."""
+    # Keep experiments out of the user's real host sessions. This check runs
+    # inside the caller's flock, immediately before any private node is started.
+    local_host = args.host in ("torre", "localhost", socket.gethostname())
+    status_args = ["env", f"XDG_RUNTIME_DIR=/run/user/{os.getuid()}", "porta-hostctl", "status", "--json"]
+    status_command = status_args if local_host else ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", args.host, shlex.join(status_args)]
+    status = json.loads(command(status_command))
+    assert status.get("clients") == [], "Installed host has a real client; defer this experiment"
     destination = Path(args.output).resolve()
     destination.mkdir(parents=True, exist_ok=False, mode=0o700)
     scene = Path(args.scene_binary)
     source = HERE / "porta_latency_scene.c"
-    if not scene.exists() or scene.stat().st_mtime < source.stat().st_mtime:
+    scene_sources = (source, HERE / "porta_quality_scene.h")
+    if not scene.exists() or scene.stat().st_mtime < max(p.stat().st_mtime for p in scene_sources):
         scene.parent.mkdir(parents=True, exist_ok=True)
         protocol = "/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml"
         subprocess.run(["wayland-scanner", "client-header", protocol, str(scene.parent / "xdg-shell.h")], check=True)
@@ -474,17 +609,37 @@ def pair(args):
             base = SCRATCH / token / role
             binary = Path(args.host_binary if role == "host" else args.client_binary)
             if local:
-                base.mkdir(parents=True, mode=0o700)
+                (base / "artifacts").mkdir(parents=True, mode=0o700)
             else:
-                command(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", machine, shlex.join(["mkdir", "-p", "--", str(base)])])
+                command(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", machine, shlex.join(["mkdir", "-p", "--", str(base / "artifacts")])])
+                nodes.append((role, machine, local, base, None))
                 files = [str(binary), str(__file__)] + ([str(scene)] if role == "host" else [])
                 subprocess.run(["scp", "-q", *files, f"{machine}:{base}/"], check=True, timeout=60)
+            if local:
+                nodes.append((role, machine, local, base, None))
+            (destination / "runtime-ownership.json").write_text(json.dumps([
+                {"role": r, "machine": m, "local": l, "base": str(b), "launcher_pid": p.pid if p else None}
+                for r, m, l, b, p in nodes], indent=2) + "\n")
             node_script = str(Path(__file__).resolve()) if local else str(base / Path(__file__).name)
             node_binary = str(binary) if local else str(base / binary.name)
             node_args = ["python3", node_script, "--node", role, "--address", args.address, "--port", str(args.port),
                          "--encoder", args.encoder, "--codec", args.codec, "--fps", str(args.fps), "--bitrate", str(args.bitrate),
                          "--width", str(args.width), "--height", str(args.height), "--events", str(args.events),
                          "--output", str(base / "artifacts"), "--" + role + "-binary", node_binary]
+            node_args.extend(["--nvenc-preset", str(args.nvenc_preset), "--nvenc-twopass", args.nvenc_twopass])
+            if args.nvenc_spatial_aq:
+                node_args.append("--nvenc-spatial-aq")
+            if args.nvenc_defaults:
+                node_args.append("--nvenc-defaults")
+            if args.yuv444:
+                node_args.append("--yuv444")
+            if args.client_defaults:
+                node_args.append("--client-defaults")
+            if args.quality_source and role == "host":
+                assert local, "Quality source must be local to the test host"
+                node_args.extend(["--quality-source", args.quality_source])
+            if args.quality_capture and role == "client":
+                node_args.append("--quality-capture")
             if role == "host":
                 node_args.extend(["--scene-binary", str(scene) if local else str(base / scene.name)])
             if args.av1_host:
@@ -493,11 +648,15 @@ def pair(args):
                 node_args.extend(["--control-seconds", str(args.control_seconds)])
             if args.control_readback:
                 node_args.append("--control-readback")
-            invocation = node_args if local else ["ssh", "-o", "BatchMode=yes", machine, shlex.join(node_args)]
+            invocation = node_args if local else ["ssh", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=3",
+                "-o", "ServerAliveCountMax=2", machine, shlex.join(["timeout", "--signal=TERM", "--kill-after=15s", "420s", *node_args])]
             process = subprocess.Popen(invocation, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1, start_new_session=True)
             process.stdin.write(pin + "\n")
             process.stdin.flush()
-            nodes.append((role, machine, local, base, process))
+            nodes[-1] = (role, machine, local, base, process)
+            (destination / "runtime-ownership.json").write_text(json.dumps([
+                {"role": r, "machine": m, "local": l, "base": str(b), "launcher_pid": p.pid if p else None}
+                for r, m, l, b, p in nodes], indent=2) + "\n")
             if role == "host":
                 end = time.monotonic() + 90
                 pending = ""
@@ -516,31 +675,71 @@ def pair(args):
                 assert process.wait(timeout=10) == 0, "Client node failed"
         return_code = 0
     finally:
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)
+        cleanup_errors = []
+        request_stop(process for _, _, _, _, process in nodes)
         for role, machine, local, base, process in reversed(nodes):
-            if process.poll() is None:
-                try:
-                    process.stdin.write("stop\n")
-                    process.stdin.flush()
-                except BrokenPipeError:
-                    pass
-                try:
-                    output, _ = process.communicate(timeout=30)
-                    print(output, end="", flush=True)
-                except subprocess.TimeoutExpired:
-                    process.terminate()
-                    process.wait(timeout=10)
-            if local:
-                shutil.copytree(base / "artifacts", destination / role, dirs_exist_ok=True)
-                shutil.rmtree(base)
-            else:
-                subprocess.run(["scp", "-q", "-r", f"{machine}:{base}/artifacts", str(destination / role)], timeout=60, check=True)
-                command(["ssh", machine, shlex.join(["rm", "-rf", "--", str(base)])])
+            try:
+                if process is not None and process.poll() is None:
+                    try:
+                        output, _ = process.communicate(timeout=15)
+                        print(output, end="", flush=True)
+                    except subprocess.TimeoutExpired:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait(timeout=3)
+                if local:
+                    copy_local_runtime(base, destination / role)
+                else:
+                    # A disconnected launcher may have left its remote node alive.
+                    # Verify its exact output path before signalling that PID only.
+                    stop_code = ("import json,os,pathlib,signal,time\n"
+                        "b=pathlib.Path(" + repr(str(base)) + ")\n"
+                        "f=b/'node-owner.json'; d=json.loads(f.read_text()) if f.exists() else {}\n"
+                        "p=d.get('pid',0); c=pathlib.Path('/proc')/str(p)/'cmdline'\n"
+                        "def owned():\n"
+                        " try: return p>1 and str(b/'artifacts').encode() in c.read_bytes().split(bytes([0]))\n"
+                        " except FileNotFoundError: return False\n"
+                        "if owned(): os.kill(p,signal.SIGTERM)\n"
+                        "end=time.monotonic()+15\n"
+                        "while owned() and time.monotonic()<end: time.sleep(.1)\n"
+                        "assert not owned(), 'Remote node did not finish cleanup'\n")
+                    command(["ssh", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes", machine,
+                             shlex.join(["python3", "-c", stop_code])])
+                    subprocess.run(["scp", "-q", "-o", "ConnectTimeout=8", "-r", f"{machine}:{base}/artifacts",
+                                    str(destination / role)], timeout=60, check=True)
+                    command(["ssh", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes", machine,
+                             shlex.join(["python3", "-c", "import pathlib,shutil; b=pathlib.Path(" + repr(str(base)) + "); "
+                                 "shutil.rmtree(b); "
+                                 "b.parent.rmdir() if not any(b.parent.iterdir()) else None"])])
+                print(f"RUNTIME_CLEAN machine={machine} base={base}", flush=True)
+            except Exception as error:
+                # Keep ownership evidence and continue cleaning the other node.
+                cleanup_errors.append({"role": role, "machine": machine, "local": local, "base": str(base), "error": str(error)})
+                print(f"CLEANUP_PENDING machine={machine} base={base} error={error}", flush=True)
+        (destination / "cleanup-pending.json").write_text(json.dumps(cleanup_errors, indent=2) + "\n")
+        if cleanup_errors:
+            raise RuntimeError("Runtime cleanup incomplete; see cleanup-pending.json")
+    final_status = json.loads(command(status_command))
+    assert final_status.get("clients") == [], "Real client started on the installed host; discard this experiment"
     if args.control_seconds:
+        validate_encoder(destination, vars(args))
+        video_statistics(destination)
+        negotiated_format((destination / "client/client.log").read_text(), vars(args))
+        if args.quality_capture:
+            assert len(list((destination / "client").glob("quality-*.png"))) == 8, \
+                "Missing quality captures; build the client app with DEFINES+=PORTA_QUALITY_PROBE"
         summary = json.loads((destination / "client/last-session.log").read_text())
         assert summary.get("backend") == "VAAPI" and summary.get("renderer") == "EGL/GLES", "Overhead control did not use VAAPI→EGL"
         (destination / "summary.json").write_text(json.dumps(summary, indent=2)+"\n")
         print(json.dumps(summary), flush=True)
     else:
+        validate_encoder(destination, vars(args))
+        video_statistics(destination)
         summarize(destination)
     return return_code
 

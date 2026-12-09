@@ -17,6 +17,12 @@ namespace porta {
 }
 #endif
 
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+namespace cuda {
+  class context_ref_t;
+}
+#endif
+
 namespace rtsp_stream {
   constexpr auto RTSP_SETUP_PORT = 21;  ///< GameStream base-port offset used for the RTSP setup listener.
 
@@ -24,6 +30,9 @@ namespace rtsp_stream {
    * @brief RTSP launch session state shared with stream setup.
    */
   struct launch_session_t {
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+    std::atomic<std::shared_ptr<cuda::context_ref_t>> cuda_context;  ///< Keep client probing warm until stream setup takes ownership.
+#endif
 #ifdef SUNSHINE_BUILD_PORTA
     std::shared_ptr<porta::incoming_session> incoming;  ///< Incoming role through pending setup; protected by the launch mutex.
 #endif

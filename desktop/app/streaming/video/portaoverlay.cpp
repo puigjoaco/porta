@@ -210,6 +210,9 @@ QImage PortaOverlay::renderCaptureChip(int pixelWidth, qreal scale, int micropho
         case 1:return QObject::tr("starting…");
         case 2:case 6:return cam?QObject::tr("on", "camera"):QObject::tr("on", "microphone");
         case 3:return QObject::tr("unavailable");
+        case 7:return QObject::tr("off", "camera");
+        case 8:return QObject::tr("ready", "camera");
+        case 9:return QObject::tr("blocked", "camera");
         case 4:return QObject::tr("%1 does not support it").arg(hostName);
         case 5:return QObject::tr("stopping…");
         default:return cam?QObject::tr("off", "camera"):QObject::tr("off", "microphone");
@@ -223,11 +226,18 @@ QImage PortaOverlay::renderCaptureChip(int pixelWidth, qreal scale, int micropho
     const qreal maxContent=qMax(40*s,pixelWidth-52*s);
     const bool stacked=widths[0]+widths[1]+24*s>maxContent;
     const bool muted=microphone==6;
-    const QString warning=QObject::tr("Your microphone is muted on this computer");
+    const bool cameraOff=camera==3 || camera==7;
+    QString warning;
+    if(muted) warning=QObject::tr("Your microphone is muted on this computer");
+    if(cameraOff) {
+        if(!warning.isEmpty()) warning+='\n';
+        warning+=camera==7?QStringLiteral("Cámara apagada (Fn+F11)"):QStringLiteral("Cámara apagada");
+    }
+    const bool warned=muted || cameraOff;
     const qreal contentWidth=qMin(maxContent,qMax(stacked?qMax(widths[0],widths[1]):widths[0]+widths[1]+24*s,
-        qMax(muted?22*s+fm.horizontalAdvance(warning):0,shortcuts?(narrow?290:510)*s:0)));
+        qMax(warned?22*s+fm.horizontalAdvance(cameraOff?QStringLiteral("Cámara apagada (Fn+F11)"):warning):0,shortcuts?(narrow?290:510)*s:0)));
     const qreal rowHeight=20*s, statusHeight=stacked?rowHeight*2+4*s:rowHeight;
-    const qreal warningHeight=muted?(narrow?54:34)*s:0;
+    const qreal warningHeight=warned?(narrow?54:34)*s+(muted&&cameraOff?22*s:0):0;
     const qreal shortcutHeight=shortcuts?(narrow?52:34)*s:0;
     const QRectF chip((pixelWidth-contentWidth-28*s)/2,14*s,contentWidth+28*s,statusHeight+16*s+warningHeight+shortcutHeight);
     QImage result(pixelWidth,qCeil(chip.bottom()+34*s),QImage::Format_ARGB32_Premultiplied);result.fill(Qt::transparent);
@@ -242,16 +252,17 @@ QImage PortaOverlay::renderCaptureChip(int pixelWidth, qreal scale, int micropho
             else{p.setBrush(QColor("#59F3F2EF"));p.setPen(Qt::NoPen);p.drawEllipse(QPointF(x+12*s,y+10*s),1.5*s,1.5*s);x+=24*s;}
         }
         const int v=values[i];
-        const QColor tint=v==3?QColor("#FFC21A"):v==0||v==4?QColor("#73F3F2EF"):QColor("#FF7A45");
+        const bool idle=v==0||v==4||v==9;
+        const QColor tint=v==3?QColor("#FFC21A"):idle||v==8?QColor("#73F3F2EF"):QColor("#FF7A45");
         if(v==1||v==5){p.setBrush(Qt::NoBrush);p.setPen(QPen(QColor("#2EFFFFFF"),1.8*s));p.drawEllipse(QRectF(x+1*s,y+3*s,13*s,13*s));p.setPen(QPen(tint,1.8*s));p.drawArc(QRectF(x+1*s,y+3*s,13*s,13*s),qRound((30-spinnerDegrees)*16),260*16);}
-        else p.drawImage(QRectF(x,y+2*s,16*s,16*s),tintedIcon(QStringLiteral(":/res/porta/v3/icons/")+(i?"cam":"mic")+((v==0||v==4)?"off.svg":".svg"),qCeil(16*s),tint));
+        else p.drawImage(QRectF(x,y+2*s,16*s,16*s),tintedIcon(QStringLiteral(":/res/porta/v3/icons/")+(i?"cam":"mic")+(idle?"off.svg":".svg"),qCeil(16*s),tint));
         x+=22*s;p.setFont(regular);p.setPen(QColor("#F3F2EF"));p.drawText(QRectF(x,y,contentWidth,rowHeight),Qt::AlignLeft|Qt::AlignVCenter,labels[i]);x+=fm.horizontalAdvance(labels[i])+6*s;
-        p.setFont(bold);p.setPen(v==3?QColor("#FFC21A"):v==0||v==4?QColor("#B8F3F2EF"):QColor("#F3F2EF"));
+        p.setFont(bold);p.setPen(v==3?QColor("#FFC21A"):idle||v==8?QColor("#B8F3F2EF"):QColor("#F3F2EF"));
         p.drawText(QRectF(x,y,chip.right()-14*s-x,rowHeight),Qt::AlignLeft|Qt::AlignVCenter,bm.elidedText(states[i],Qt::ElideRight,chip.right()-14*s-x));x+=bm.horizontalAdvance(states[i]);
     }
     y=chip.top()+8*s+statusHeight;
     auto divider=[&]{y+=7*s;p.setPen(QPen(QColor("#1AFFFFFF"),s));p.drawLine(QPointF(chip.left()+14*s,y),QPointF(chip.right()-14*s,y));y+=7*s;};
-    if(muted){divider();p.drawImage(QRectF(chip.left()+14*s,y+2*s,16*s,16*s),tintedIcon(":/res/porta/v3/icons/micoff.svg",qCeil(16*s),QColor("#FFC21A")));p.setFont(regular);p.setPen(QColor("#FFC21A"));p.drawText(QRectF(chip.left()+36*s,y,contentWidth-22*s,warningHeight-14*s),Qt::TextWordWrap|Qt::AlignVCenter,warning);y+=warningHeight-14*s;}
+    if(warned){divider();p.drawImage(QRectF(chip.left()+14*s,y+2*s,16*s,16*s),tintedIcon(cameraOff?":/res/porta/v3/icons/camoff.svg":":/res/porta/v3/icons/micoff.svg",qCeil(16*s),QColor("#FFC21A")));p.setFont(regular);p.setPen(QColor("#FFC21A"));p.drawText(QRectF(chip.left()+36*s,y,contentWidth-22*s,warningHeight-14*s),Qt::TextWordWrap|Qt::AlignVCenter,warning);y+=warningHeight-14*s;}
     if(shortcuts){
         divider();
         const auto font=interFont(11*s,500);p.setFont(font);const QFontMetricsF metrics(font);
