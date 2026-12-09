@@ -67,6 +67,29 @@ public:
         this->append(std::move(deprioritizedList));
     }
 
+    // Retain the existing 4:2:0 order as the fallback. Only eligible 4:4:4
+    // profiles may precede it; automatic codec selection prefers HEVC 4:4:4.
+    template<class CanDecode>
+    void preferYuv444(int serverCodecModes, bool preferHevc, CanDecode canDecode)
+    {
+        const int hostFormats = maskByServerCodecModes(serverCodecModes);
+        for (int i = 0; i < size();) {
+            const int format = value(i);
+            if ((format & VIDEO_FORMAT_MASK_YUV444) &&
+                (!(format & hostFormats) || !canDecode(format))) {
+                removeAt(i);
+            }
+            else {
+                ++i;
+            }
+        }
+        if (preferHevc) {
+            deprioritizeByMask(VIDEO_FORMAT_MASK_YUV444 & ~VIDEO_FORMAT_MASK_H265);
+        }
+        // HDR priority is applied afterwards by the caller.
+        deprioritizeByMask(~VIDEO_FORMAT_MASK_YUV444);
+    }
+
     int maskByServerCodecModes(int serverCodecModes)
     {
         int mask = 0;

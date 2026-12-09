@@ -192,6 +192,18 @@ native_pen_touch = disabled
         processes.close()
 
 
+def client_stream_command(args, target):
+    """Build the invocation, optionally leaving codec/chroma/quality automatic."""
+    command = [args.client_binary, "stream", target, "Probe", "--resolution", f"{args.width}x{args.height}",
+               "--fps", str(args.fps), "--display-mode", "fullscreen", "--no-vsync", "--no-frame-pacing",
+               "--no-keep-awake", "--no-performance-overlay", "--no-hdr", "--quit-after"]
+    if not args.client_defaults:
+        command += ["--bitrate", str(args.bitrate), "--video-codec",
+                    {"h264": "H.264", "hevc": "HEVC", "av1": "AV1"}[args.codec],
+                    "--video-decoder", "hardware", "--yuv444" if args.yuv444 else "--no-yuv444"]
+    return command
+
+
 def client_inner(args, destination):
     """Pair and stream through the real hardware decoder/EGL renderer privately."""
     pin = sys.stdin.readline().strip()
@@ -231,10 +243,9 @@ def client_inner(args, destination):
         assert shutil.which("bwrap"), "The private client needs bubblewrap for input-device isolation"
         isolation = ["bwrap", "--die-with-parent", "--dev-bind", "/", "/", "--dev", "/dev",
                      "--dev-bind", "/dev/dri", "/dev/dri", "--"]
-        client = processes.start("client", isolation + [args.client_binary, "stream", target, "Probe", "--resolution", f"{args.width}x{args.height}",
-                   "--fps", str(args.fps), "--bitrate", str(args.bitrate), "--video-codec", {"h264": "H.264", "hevc": "HEVC", "av1": "AV1"}[args.codec],
-                   "--video-decoder", "hardware", "--display-mode", "fullscreen", "--no-vsync", "--no-frame-pacing",
-                   "--no-keep-awake", "--no-performance-overlay", "--no-hdr", "--yuv444" if args.yuv444 else "--no-yuv444", "--quit-after"], env=env)
+        stream_command = client_stream_command(args, target)
+        (destination / "client-command.json").write_text(json.dumps(stream_command, indent=2) + "\n")
+        client = processes.start("client", isolation + stream_command, env=env)
         deadline = time.monotonic()+20
         while client.poll() is None and time.monotonic()<deadline:
             text = (destination / "client.log").read_text()
@@ -535,6 +546,8 @@ def main():
     parser.add_argument("--nvenc-spatial-aq", action="store_true")
     parser.add_argument("--nvenc-defaults", action="store_true", help="Omit NVENC overrides to verify compiled defaults")
     parser.add_argument("--yuv444", action="store_true")
+    parser.add_argument("--client-defaults", action="store_true",
+                        help="Use client codec, chroma, decoder and automatic bitrate defaults; codec/yuv444 specify expected results only")
     parser.add_argument("--quality-source", help="Test-only raw BGRA desktop texture (host-local)")
     parser.add_argument("--quality-capture", action="store_true", help="Dump client video frames; use only in separate passive trials")
     parser.add_argument("--fps", type=int, choices=(60, 120), default=120)
@@ -620,6 +633,8 @@ def pair(args):
                 node_args.append("--nvenc-defaults")
             if args.yuv444:
                 node_args.append("--yuv444")
+            if args.client_defaults:
+                node_args.append("--client-defaults")
             if args.quality_source and role == "host":
                 assert local, "Quality source must be local to the test host"
                 node_args.extend(["--quality-source", args.quality_source])

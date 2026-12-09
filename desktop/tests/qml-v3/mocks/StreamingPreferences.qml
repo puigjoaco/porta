@@ -24,7 +24,7 @@ QtObject {
     property bool detectNetworkBlocking: false
     property bool showPerformanceOverlay: false
     property bool enableHdr: false
-    property bool enableYUV444: false
+    property bool enableYUV444: true
     property bool swapMouseButtons: false
     property bool muteOnFocusLoss: false
     property bool backgroundGamepad: false

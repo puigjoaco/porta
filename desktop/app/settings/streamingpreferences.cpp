@@ -72,7 +72,7 @@
 #define SER_GESTUREROUNDTRIP "gestureroundtrip"
 #define SER_LASTUSED_PREFIX "lastused/"
 
-#define CURRENT_DEFAULT_VER 2
+#define CURRENT_DEFAULT_VER 3
 
 static StreamingPreferences* s_GlobalPrefs;
 
@@ -154,7 +154,8 @@ void StreamingPreferences::reload()
     width = autoResolution ? nativeSize.width() : settings.value(SER_WIDTH, nativeSize.width()).toInt();
     height = autoResolution ? nativeSize.height() : settings.value(SER_HEIGHT, nativeSize.height()).toInt();
     fps = autoFps ? nativeRefreshRate() : settings.value(SER_FPS, nativeRefreshRate()).toInt();
-    enableYUV444 = settings.value(SER_YUV444, false).toBool();
+    // Version 3 promotes the old default once, including saved false values.
+    enableYUV444 = defaultVer < 3 || settings.value(SER_YUV444, true).toBool();
     // "Automatic" quality recalculates the bitrate for the current mode.
     autoAdjustBitrate = settings.value(SER_AUTOADJUSTBITRATE, true).toBool();
     bitrateKbps = autoAdjustBitrate ? recommendedBitrate(width, height, fps, enableYUV444)
@@ -232,6 +233,7 @@ void StreamingPreferences::reload()
 
 
     // Perform default settings updates as required based on last default version
+    const WindowMode previousWindowMode = windowMode;
     if (defaultVer < 1) {
 #ifdef Q_OS_DARWIN
         // Update window mode setting on macOS from full-screen (old default) to borderless windowed (new default)
@@ -244,6 +246,16 @@ void StreamingPreferences::reload()
         if (windowMode == WindowMode::WM_FULLSCREEN && WMUtils::isRunningWayland()) {
             windowMode = WindowMode::WM_FULLSCREEN_DESKTOP;
         }
+    }
+
+    if (defaultVer < 3) {
+        // Make the migration durable without a UI save, so a later opt-out
+        // survives reload(). Persist earlier window-mode migrations as well
+        // before advancing their shared version marker.
+        if (windowMode != previousWindowMode) settings.setValue(SER_WINDOWMODE, static_cast<int>(windowMode));
+        settings.setValue(SER_YUV444, enableYUV444);
+        settings.setValue(SER_DEFAULTVER, CURRENT_DEFAULT_VER);
+        settings.sync();
     }
 
     // Fixup VCC value to the new settings format with codec and HDR separate
@@ -600,7 +612,7 @@ void StreamingPreferences::noteGestureRoundTrip()
     settings.setValue(SER_GESTUREROUNDTRIP, true);
 }
 
-int StreamingPreferences::getDefaultBitrate(int width, int height, int fps, bool yuv444)
+int StreamingPreferences::getDefaultBitrate(int width, int height, int fps, bool /*yuv444*/)
 {
     // Don't scale bitrate linearly beyond 60 FPS. It's definitely not a linear
     // bitrate increase for frame rate once we get to values that high.
@@ -648,10 +660,9 @@ int StreamingPreferences::getDefaultBitrate(int width, int height, int fps, bool
         }
     }
 
-    if (yuv444) {
-        // This is rough estimation based on the fact that 4:4:4 doubles the amount of raw YUV data compared to 4:2:0
-        resolutionFactor *= 2;
-    }
+    // Compressed 4:4:4 does not need twice the bitrate of 4:2:0. Desktop
+    // measurements at 2880x1800@120 found no gain above 80 Mbps. Keep the
+    // same recommendation for both, including when negotiation falls back.
 
     return qRound(resolutionFactor * frameRateFactor) * 1000;
 }

@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Focused analysis regressions: frame identity, clock isolation, bad evidence."""
+import argparse
 import contextlib
 import csv
 import io
@@ -10,6 +11,20 @@ import tempfile
 import unittest
 
 import porta_latency_probe as probe
+
+
+class ClientDefaultsTest(unittest.TestCase):
+    def test_defaults_do_not_force_codec_chroma_bitrate_or_decoder(self):
+        args = argparse.Namespace(client_binary="porta", width=2880, height=1800, fps=120,
+                                  codec="hevc", yuv444=True, bitrate=80000, client_defaults=True)
+        command = probe.client_stream_command(args, "fixture")
+        for flag in ("--video-codec", "--yuv444", "--no-yuv444", "--bitrate", "--video-decoder"):
+            self.assertNotIn(flag, command)
+        args.client_defaults = False
+        explicit = probe.client_stream_command(args, "fixture")
+        self.assertIn("--yuv444", explicit)
+        self.assertEqual(explicit[explicit.index("--video-codec") + 1], "HEVC")
+        self.assertEqual(explicit[explicit.index("--bitrate") + 1], "80000")
 
 
 class AnalysisTest(unittest.TestCase):
