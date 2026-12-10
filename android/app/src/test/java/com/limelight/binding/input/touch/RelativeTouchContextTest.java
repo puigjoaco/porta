@@ -4,6 +4,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
+import android.view.ViewConfiguration;
 
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.input.MouseButtonPacket;
@@ -22,6 +23,7 @@ public class RelativeTouchContextTest {
     private MockedStatic<Looper> looper;
     private MockedConstruction<Handler> handlers;
     private MockedStatic<SystemClock> clock;
+    private MockedStatic<ViewConfiguration> configurations;
     private NvConnection connection;
     private View view;
 
@@ -29,12 +31,18 @@ public class RelativeTouchContextTest {
         looper = mockStatic(Looper.class);
         handlers = mockConstruction(Handler.class);
         clock = mockStatic(SystemClock.class);
+        configurations = mockStatic(ViewConfiguration.class);
+        ViewConfiguration config = mock(ViewConfiguration.class);
+        when(config.getScaledTouchSlop()).thenReturn(8);
+        when(config.getScaledDoubleTapSlop()).thenReturn(100);
+        configurations.when(() -> ViewConfiguration.get(any())).thenReturn(config);
         connection = mock(NvConnection.class);
         view = mock(View.class);
     }
 
     @After public void tearDown() {
         handlers.close();
+        configurations.close();
         clock.close();
         looper.close();
     }
@@ -326,7 +334,8 @@ public class RelativeTouchContextTest {
         touch.touchDownEvent(402, 402, 1150, true);
         Handler handler = handlers.constructed().get(0);
         ArgumentCaptor<Runnable> hold = ArgumentCaptor.forClass(Runnable.class);
-        verify(handler).postDelayed(hold.capture(), eq(100L));
+        verify(handler).postDelayed(hold.capture(), eq(450L));
+        when(SystemClock.uptimeMillis()).thenReturn(450L);
         hold.getValue().run();
         touch.touchMoveEvent(502, 502, 1400);
         verify(connection, times(2)).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);

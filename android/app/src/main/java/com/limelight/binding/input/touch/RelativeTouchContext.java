@@ -4,6 +4,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
+import android.view.ViewConfiguration;
 
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.input.MouseButtonPacket;
@@ -23,6 +24,10 @@ public class RelativeTouchContext implements TouchContext {
     private boolean doubleTap;
     private long lastTapTime;
     private int lastTapX, lastTapY;
+    private long lastLeftReleaseTime;
+    private long dragPressTime;
+    private int pendingDragX, pendingDragY;
+    private boolean pendingDragMoved;
     private boolean confirmedScroll;
     private double distanceMoved;
     private double xFactor, yFactor;
@@ -40,6 +45,9 @@ public class RelativeTouchContext implements TouchContext {
     private long lastMomentumFrame;
     private double momentumRemainderX, momentumRemainderY;
     private byte pendingTapButton;
+    private final int tapMovementThreshold;
+    private final int tapDistanceThreshold;
+    private final int doubleTapDistanceThreshold;
 
     private final Runnable momentumFrame = new Runnable() {
         @Override
@@ -84,8 +92,16 @@ public class RelativeTouchContext implements TouchContext {
                 pendingTapButton = MouseButtonPacket.BUTTON_RIGHT;
                 handler.postDelayed(buttonUpRunnables[pendingTapButton - 1], TAP_RELEASE_DELAY);
             } else {
+                long remaining = dragPressTime - SystemClock.uptimeMillis();
+                if (remaining > 0) {
+                    handler.postDelayed(this, remaining);
+                    return;
+                }
                 confirmedDrag = true;
                 conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
+                if (pendingDragMoved) {
+                    touchMoveEvent(pendingDragX, pendingDragY, SystemClock.uptimeMillis());
+                }
             }
         }
     };
@@ -96,6 +112,7 @@ public class RelativeTouchContext implements TouchContext {
                 @Override
                 public void run() {
                     conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
+                    lastLeftReleaseTime = SystemClock.uptimeMillis();
                     pendingTapButton = 0;
                 }
             },
@@ -129,12 +146,14 @@ public class RelativeTouchContext implements TouchContext {
             }
     };
 
-    private static final int TAP_MOVEMENT_THRESHOLD = 20;
-    private static final int TAP_DISTANCE_THRESHOLD = 25;
     private static final int TAP_TIME_THRESHOLD = 250;
     private static final int DRAG_TIME_THRESHOLD = 600;
     private static final int DOUBLE_TAP_THRESHOLD = 300;
     private static final int DOUBLE_TAP_HOLD_THRESHOLD = 100;
+    // KDE/Qt defaults to a 400 ms double-click interval. Wait 450 ms after
+    // the first release (50 ms margin), then press before replaying motion.
+    // Single taps stay immediate; only a held second tap pays this delay.
+    private static final int DOUBLE_TAP_DRAG_RELEASE_INTERVAL = 450;
     // Keep a full 60 Hz polling interval (16.7 ms), with scheduling margin,
     // without adding the old 100 ms hold to event-driven desktop clicks.
     private static final int TAP_RELEASE_DELAY = 20;
@@ -152,6 +171,12 @@ public class RelativeTouchContext implements TouchContext {
         this.targetView = view;
         this.prefConfig = prefConfig;
         this.handler = new Handler(Looper.getMainLooper());
+        ViewConfiguration config = ViewConfiguration.get(view.getContext());
+        tapMovementThreshold = config.getScaledTouchSlop();
+        // Allow small back-and-forth jitter inside the touch slop before it
+        // counts as intentional movement accumulated over the whole gesture.
+        tapDistanceThreshold = tapMovementThreshold * 3;
+        doubleTapDistanceThreshold = config.getScaledDoubleTapSlop();
     }
 
     @Override
@@ -164,13 +189,13 @@ public class RelativeTouchContext implements TouchContext {
     {
         int xDelta = Math.abs(touchX - originalTouchX);
         int yDelta = Math.abs(touchY - originalTouchY);
-        return xDelta <= TAP_MOVEMENT_THRESHOLD &&
-                yDelta <= TAP_MOVEMENT_THRESHOLD;
+        return xDelta <= tapMovementThreshold &&
+                yDelta <= tapMovementThreshold;
     }
 
     private boolean isTap(long eventTime)
     {
-        if (confirmedDrag || confirmedLongPress || confirmedMove || confirmedScroll) {
+        if (confirmedDrag || confirmedLongPress || confirmedMove || confirmedScroll || pendingDragMoved) {
             return false;
         }
 
@@ -215,7 +240,12 @@ public class RelativeTouchContext implements TouchContext {
             originalTouchTime = eventTime;
             doubleTap = actionIndex == 0 && pointerCount == 1 &&
                     lastTapTime != 0 && eventTime - lastTapTime <= DOUBLE_TAP_THRESHOLD &&
-                    Math.hypot(eventX - lastTapX, eventY - lastTapY) <= TAP_MOVEMENT_THRESHOLD * 2;
+                    Math.hypot(eventX - lastTapX, eventY - lastTapY) <= doubleTapDistanceThreshold;
+            pendingDragX = eventX;
+            pendingDragY = eventY;
+            pendingDragMoved = false;
+            dragPressTime = Math.max(SystemClock.uptimeMillis() + DOUBLE_TAP_HOLD_THRESHOLD,
+                    lastLeftReleaseTime + DOUBLE_TAP_DRAG_RELEASE_INTERVAL);
             lastTapTime = 0;
             cancelled = confirmedDrag = confirmedLongPress = confirmedMove = confirmedScroll = false;
             distanceMoved = 0;
@@ -245,6 +275,7 @@ public class RelativeTouchContext implements TouchContext {
             cancelMomentum();
             // Raise the button after a drag
             conn.sendMouseButtonUp(buttonIndex);
+            lastLeftReleaseTime = SystemClock.uptimeMillis();
             confirmedDrag = false;
         }
         else if (isTap(eventTime))
@@ -277,7 +308,8 @@ public class RelativeTouchContext implements TouchContext {
 
     private void startDragTimer() {
         cancelDragTimer();
-        handler.postDelayed(dragTimerRunnable, doubleTap ? DOUBLE_TAP_HOLD_THRESHOLD : DRAG_TIME_THRESHOLD);
+        handler.postDelayed(dragTimerRunnable, doubleTap ?
+                Math.max(0, dragPressTime - SystemClock.uptimeMillis()) : DRAG_TIME_THRESHOLD);
     }
 
     private void cancelDragTimer() {
@@ -299,7 +331,7 @@ public class RelativeTouchContext implements TouchContext {
 
         // Check if we've exceeded the maximum distance moved
         distanceMoved += Math.hypot(eventX - lastMotionX, eventY - lastMotionY);
-        if (distanceMoved >= TAP_DISTANCE_THRESHOLD) {
+        if (distanceMoved >= tapDistanceThreshold) {
             confirmedMove = true;
             cancelDragTimer();
             return;
@@ -320,11 +352,13 @@ public class RelativeTouchContext implements TouchContext {
             return true;
         }
 
-        if (doubleTap && !confirmedDrag && !isWithinTapBounds(eventX, eventY)) {
-            cancelDragTimer();
-            cancelMomentum();
-            confirmedDrag = true;
-            conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
+        if (doubleTap && !confirmedDrag) {
+            // Leave the remote cursor on the first tap's target until its
+            // double-click window closes. Replay the net displacement after down.
+            pendingDragX = eventX;
+            pendingDragY = eventY;
+            pendingDragMoved |= !isWithinTapBounds(eventX, eventY);
+            return true;
         }
 
         if (actionIndex == 0 && pointerCount == 1 && maxPointerCountInGesture == 1 && !confirmedDrag) {
@@ -417,6 +451,7 @@ public class RelativeTouchContext implements TouchContext {
         // If it was a confirmed drag, we'll need to raise the button now
         if (confirmedDrag) {
             conn.sendMouseButtonUp(getMouseButtonIndex());
+            lastLeftReleaseTime = SystemClock.uptimeMillis();
             confirmedDrag = false;
         }
         releasePendingTap();
@@ -426,6 +461,9 @@ public class RelativeTouchContext implements TouchContext {
         if (pendingTapButton != 0) {
             handler.removeCallbacks(buttonUpRunnables[pendingTapButton - 1]);
             conn.sendMouseButtonUp(pendingTapButton);
+            if (pendingTapButton == MouseButtonPacket.BUTTON_LEFT) {
+                lastLeftReleaseTime = SystemClock.uptimeMillis();
+            }
             pendingTapButton = 0;
         }
     }

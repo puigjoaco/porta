@@ -41,6 +41,7 @@ public class GameTouchDragTest {
         game = Robolectric.buildActivity(Game.class).get();
         connection = mock(NvConnection.class);
         view = mock(StreamView.class);
+        when(view.getContext()).thenReturn(game);
         when(view.getWidth()).thenReturn(1280);
         when(view.getHeight()).thenReturn(720);
         PreferenceConfiguration prefs = new PreferenceConfiguration();
@@ -88,7 +89,7 @@ public class GameTouchDragTest {
         dispatch(MotionEvent.ACTION_UP, 0, new int[]{10, 100, 200});
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20));
         dispatch(MotionEvent.ACTION_DOWN, 0, new int[]{10, 100, 200});
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100));
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(450));
         assertTrue(primary.isDragging());
         verify(connection, times(2)).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
         verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT); // first tap only

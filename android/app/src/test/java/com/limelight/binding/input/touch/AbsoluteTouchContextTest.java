@@ -2,10 +2,14 @@ package com.limelight.binding.input.touch;
 
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.View;
+import android.view.ViewConfiguration;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.input.MouseButtonPacket;
 import org.junit.Test;
+import org.junit.Before;
+import org.junit.After;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.MockedConstruction;
@@ -13,6 +17,23 @@ import org.mockito.MockedStatic;
 import static org.mockito.Mockito.*;
 
 public class AbsoluteTouchContextTest {
+    private MockedStatic<ViewConfiguration> configurations;
+    private MockedStatic<SystemClock> clock;
+
+    @Before public void setup() {
+        configurations = mockStatic(ViewConfiguration.class);
+        ViewConfiguration config = mock(ViewConfiguration.class);
+        when(config.getScaledTouchSlop()).thenReturn(8);
+        when(config.getScaledDoubleTapSlop()).thenReturn(100);
+        configurations.when(() -> ViewConfiguration.get(any())).thenReturn(config);
+        clock = mockStatic(SystemClock.class);
+    }
+
+    @After public void tearDown() {
+        clock.close();
+        configurations.close();
+    }
+
     @Test public void shortTapKeepsRecognitionDeadZoneButReleasesAfter20Milliseconds() {
         try (MockedStatic<Looper> looper = mockStatic(Looper.class);
              MockedConstruction<Handler> handlers = mockConstruction(Handler.class)) {
@@ -58,7 +79,12 @@ public class AbsoluteTouchContextTest {
             touch.touchDownEvent(102, 202, 1010, true);
             verify(handler).removeCallbacks(release.getValue());
             touch.touchMoveEvent(200, 300, 1015);
-            touch.touchUpEvent(200, 300, 1020);
+            verify(connection, times(1)).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
+            ArgumentCaptor<Runnable> drag = ArgumentCaptor.forClass(Runnable.class);
+            verify(handler).postDelayed(drag.capture(), eq(450L));
+            when(SystemClock.uptimeMillis()).thenReturn(450L);
+            drag.getValue().run();
+            touch.touchUpEvent(200, 300, 1460);
             InOrder order = inOrder(connection);
             order.verify(connection).sendTouchAsMousePosition((short)100, (short)200, (short)1920, (short)1080);
             order.verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
