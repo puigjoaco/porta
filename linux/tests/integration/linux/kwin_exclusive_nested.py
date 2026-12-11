@@ -2,6 +2,8 @@
 """Exercise the real guardian inside headless KWin; never inherits desktop sockets.
 
 Usage: ~/.local/bin/heavy python3 tests/integration/linux/kwin_exclusive_nested.py [--effects-only]
+Use --window-fit-only for the phone window regression (including installed Chromium).
+SUNSHINE_TEST_NO_REPLICATION=1 exercises its window-routing fallback.
 All configuration, D-Bus, Wayland, PipeWire, windows and process groups are private.
 """
 import importlib.util
@@ -55,7 +57,8 @@ def outer():
         env.update(WAYLAND_DISPLAY="exclusive-test", QT_QPA_PLATFORM="wayland", QT_QUICK_BACKEND="software",
                    KWIN_WAYLAND_NO_PERMISSION_CHECKS="1", KWIN_COMPOSE="O2", QT_NO_XDG_DESKTOP_PORTAL="1", KDE_DEBUG="1", XDG_CURRENT_DESKTOP="KDE", EXCLUSIVE_TEST_ROOT=directory)
         env["GCOV_PREFIX"] = str(Path(directory) / "gcov")
-        process = subprocess.Popen(private_bus_command(directory) + [sys.executable, str(__file__), "--inner", *(["--effects-only"] if "--effects-only" in sys.argv else [])], env=env, start_new_session=True)
+        flags = [flag for flag in ("--effects-only", "--window-fit-only") if flag in sys.argv]
+        process = subprocess.Popen(private_bus_command(directory) + [sys.executable, str(__file__), "--inner", *flags], env=env, start_new_session=True)
         try:
             status = process.wait(timeout=180)
             print("Nested session exit:", status, flush=True)
@@ -165,6 +168,132 @@ var timer=new QTimer();timer.interval=150;timer.timeout.connect(function(){
         run("qdbus6", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.unloadScript", label)
         return json.loads(line)
 
+    def window_fit():
+        """Verify actual Wayland configure/state acknowledgements through rotation."""
+        if os.environ.get("SUNSHINE_TEST_NO_REPLICATION") == "1":
+            (directory / "porta-kwin-output").unlink()
+        saved_outputs = module.snapshot_outputs(state())
+        start("activities", activity_manager_command())
+        wait(lambda: bus.name_has_owner("org.kde.ActivityManager"), "private activity manager")
+        start("plasmashell", ["plasmashell", "--no-respawn"])
+        wait(lambda: bus.name_has_owner("org.kde.plasmashell"), "private Plasma shell")
+        wait(lambda: plasma()["panels"], "private Plasma panels initialized")
+        run("qdbus6", "org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript",
+            "panels().forEach(function(p){p.height=44;});")
+        plasma_original = wait(lambda: plasma() if len(plasma()["desktops"]) == 2 else None, "private desktops initialized")
+        app = directory / "fit-windows.py"
+        app.write_text('''from pathlib import Path
+from PyQt6.QtCore import QTimer
+from PyQt6.QtWidgets import QApplication, QWidget
+app=QApplication([])
+windows=[]
+for i in range(3):
+ w=QWidget();w.setWindowTitle("phone-fit-"+str(i));w.resize(1100,800);w.show();windows.append(w)
+def late_resize():
+ if Path(''' + repr(str(directory / "late-resize")) + ''').exists():
+  timer.stop();windows[0].resize(1100,800)
+timer=QTimer();timer.timeout.connect(late_resize);timer.start(50)
+app.exec()
+''')
+        start("fit-windows", [sys.executable, str(app)])
+        chrome = shutil.which("google-chrome") or shutil.which("chromium")
+        if chrome:
+            start("fit-chromium", [chrome, "--no-sandbox", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+                                   "--password-store=basic", "--ozone-platform=wayland", "--user-data-dir=" + str(directory / "chrome-fit"),
+                                   "--app=data:text/html,<title>phone-fit-chromium</title>"])
+        print("NESTED_FIT chromium=" + str(bool(chrome)), flush=True)
+        serial = 0
+
+        def sample(change=""):
+            nonlocal serial
+            serial += 1
+            label = "phone-fit-" + str(serial)
+            path = directory / (label + ".js")
+            marker = "PHONE_FIT_" + str(serial) + "="
+            path.write_text('''
+var clients=windows().filter(function(w){return w.caption.indexOf('phone-fit-')===0;});
+''' + change + '''
+var timer=new QTimer();timer.interval=120;timer.timeout.connect(function(){
+ timer.stop();print(''' + json.dumps(marker) + '''+JSON.stringify(clients.map(function(w){
+ return {id:String(w.internalId),output:w.output.name,geometry:rect(w.frameGeometry),
+ maximized:Number(w.maximizeMode),minimized:w.minimized,fullscreen:w.fullScreen,
+ area:rect(workspace.clientArea(KWin.MaximizeArea,w))};})));});timer.start();
+''')
+            path.write_text(module.COMMON_SCRIPT + path.read_text())
+            index = run("qdbus6", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.loadScript", str(path), label)
+            try:
+                run("qdbus6", "org.kde.KWin", "/Scripting/Script" + index, "org.kde.kwin.Script.run")
+                line = wait(lambda: next((line.split(marker, 1)[1] for line in (directory / "kwin.log").read_text().splitlines()
+                                         if marker in line), None), label)
+                return json.loads(line)
+            finally:
+                run("qdbus6", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.unloadScript", label)
+
+        wait(lambda: len(sample()) == (4 if chrome else 3), "fit clients mapped")
+        sample("""
+clients.forEach(function(w,i){
+ workspace.sendClientToScreen(w,workspace.screens[i%2]);
+ w.frameGeometry={x:i%2 ? 1500 : 100,y:100,width:w.caption==='phone-fit-0' ? 600 : 1100,height:800};
+ if(w.caption==='phone-fit-1') w.setMaximize(true,true);
+ if(w.caption==='phone-fit-2') w.minimized=true;
+});
+""")
+        before = sample()
+        print("NESTED_FIT originals=" + json.dumps(before), flush=True)
+        p = guardian()
+        command(p, {"action": "prepare"})
+        snapshot = Path(os.environ["XDG_STATE_HOME"]) / "porta/kwin-exclusive.json"
+        originals = json.loads(snapshot.read_text())["windows"]
+
+        def fitted(name, width, height, label):
+            last = None
+            def check():
+                nonlocal last
+                last = sample()
+                return last and all(w["minimized"] or (w["output"] == name and w["maximized"] == 3 and
+                    w["geometry"]["x"] >= 0 and w["geometry"]["y"] >= 0 and
+                    w["geometry"]["x"] + w["geometry"]["width"] <= width+1 and
+                    w["geometry"]["y"] + w["geometry"]["height"] <= height+1 and
+                    all(abs(w["geometry"][key] - w["area"][key]) < 1 for key in ("x", "y", "width", "height"))) for w in last)
+            try:
+                wait(check, label, timeout=5)
+            finally:
+                print("NESTED_FIT " + label + "=" + json.dumps(last), flush=True)
+
+        first = start("fit-portrait", [str(directory / "owner"), "Porta-fit-1", "1440", "3120"])
+        target = wait(lambda: next((o for o in state() if o["name"] == "Virtual-Porta-fit-1"), None), "portrait output")
+        run("kscreen-doctor", f"output.{target['id']}.scale.2")
+        command(p, {"action": "enter", "output": target["name"]})
+        # A late client restore request arrives after the old three-fit-sample
+        # routing pass finished. A normal-state clamp no longer protects it.
+        time.sleep(.8)
+        print("NESTED_FIT initial=" + json.dumps(sample()), flush=True)
+        (directory / "late-resize").touch()
+        time.sleep(.2)
+        fitted(target["name"], 720, 1560, "connect")
+        run("kscreen-doctor", f"output.{target['id']}.addCustomMode.3120.1440.60000.reduced")
+        target = next(o for o in state() if o["name"] == target["name"])
+        landscape = next(m["id"] for m in target["modes"] if m["size"] == {"width": 3120, "height": 1440})
+        run("kscreen-doctor", f"output.{target['id']}.mode.{landscape}")
+        command(p, {"action": "resize", "output": target["name"]})
+        fitted(target["name"], 1560, 720, "rotation")
+        second = start("fit-recreated", [str(directory / "owner"), "Porta-fit-2", "1440", "3120"])
+        target = wait(lambda: next((o for o in state() if o["name"] == "Virtual-Porta-fit-2"), None), "recreated portrait output")
+        run("kscreen-doctor", f"output.{target['id']}.scale.2")
+        first.stdin.close();first.wait(timeout=5)
+        command(p, {"action": "enter", "output": target["name"]})
+        fitted(target["name"], 720, 1560, "recreated")
+        assert json.loads(snapshot.read_text())["windows"] == originals
+        command(p, {"action": "restore-outputs"})
+        second.stdin.close();second.wait(timeout=5)
+        command(p, {"action": "restore"})
+        after = sample()
+        print("NESTED_FIT restored=" + json.dumps(after), flush=True)
+        assert sorted(after, key=lambda w:w["id"]) == sorted(before, key=lambda w:w["id"]), (before, after)
+        assert module.restored(saved_outputs, state()) and plasma() == plasma_original and not snapshot.exists()
+        p.stdin.close();assert p.wait(timeout=10) == 0
+        print("PASS: normal Qt and Chromium windows maximize on connect, resize and recreation; exact original geometry/state restored", flush=True)
+
     try:
         run("cc", "-o", str(directory / "owner"), str(Path(__file__).with_name("kwin_virtual_owner.c")),
             "-I" + str(BUILD / "generated-src"), str(BUILD / "generated-src/zkde-screencast-unstable-v1.c"), "-lwayland-client")
@@ -175,6 +304,9 @@ var timer=new QTimer();timer.interval=150;timer.timeout.connect(function(){
         assert set(bus.list_activatable_names()) == {"org.freedesktop.DBus"}
         wait(lambda: (Path(os.environ["XDG_RUNTIME_DIR"]) / "exclusive-test").is_socket() and bus.name_has_owner("org.kde.KWin"), "private Wayland socket and KWin D-Bus ready")
         wait(lambda: len(state()) == 2, "two private outputs")
+        if "--window-fit-only" in sys.argv:
+            window_fit()
+            return 0
         # Effects use only the private bus/config and do not require Plasma or
         # a virtual output. Exercise every selected effect this KWin can load;
         # some versions no longer provide backgroundcontrast.
