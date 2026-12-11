@@ -111,3 +111,28 @@ recreating it produces a different signing identity. Do not commit the keystore
 or passwords. Check both APKs with the SDK's `apksigner verify --print-certs`
 and compare their signer SHA-256 digests before installing an update. Release
 signing is separate and is not configured by this development build.
+
+## Background sessions and touch gestures
+
+Home, Recents, another app and screen-off retain the current session. A silent
+connected-device foreground service and partial wake lock keep its transport
+alive until Disconnect/Back, task removal, or a connection failure. There is no
+background timeout. When Android destroys the display surface, only the video
+decoder is stopped and released; packets are drained without decoding. Returning
+creates a fresh decoder and requests an IDR in the existing session. Microphone
+and camera capture stop on pause, and playback is muted until resume.
+
+The default Trackpad + Remote desktop mouse mode waits for Android's double-tap
+timeout after a tap is released before sending a single left click (normally
+300 ms). A second tap within that time and Android's density-scaled double-tap
+slop keeps both clicks pending: releasing it within 250 ms sends a double click;
+holding it for 250 ms or moving beyond Android's touch slop starts a left drag
+without a preceding click. A stationary first touch held for 600 ms sends a
+right click at the cursor. Lifting the last finger releases a drag. Extra fingers
+are ignored during a drag; lifting the controlling finger hands it to another
+finger without moving the cursor. Two-finger right clicks, scrolling and normal
+pointer momentum remain available. Another finger arriving before a pending
+single click is decided flushes that click before starting the new gesture.
+Direct touch uses the same tap decisions at the first tap's position and retains
+its direct drag on movement. Game mouse mode uses the same gestures with its
+existing relative mouse sensitivity.

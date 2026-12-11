@@ -44,6 +44,7 @@ public class GameResizeTest {
         camera = mock(PhoneCamera.class);
         ReflectionHelpers.setField(game, "nativeResolution", true);
         ReflectionHelpers.setField(game, "connected", true);
+        ReflectionHelpers.setField(game, "microphoneForeground", true);
         ReflectionHelpers.setField(game, "conn", conn);
         ReflectionHelpers.setField(game, "prefConfig", prefs);
         ReflectionHelpers.setField(game, "streamView", view);

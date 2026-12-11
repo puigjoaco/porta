@@ -6,6 +6,8 @@ public interface TouchContext {
     boolean touchDownEvent(int eventX, int eventY, long eventTime, boolean isNewFinger);
     boolean touchMoveEvent(int eventX, int eventY, long eventTime);
     void touchUpEvent(int eventX, int eventY, long eventTime);
+    // Discard undecided taps, cancel queued callbacks, and release held buttons.
     void cancelTouch();
     boolean isCancelled();
+    boolean isDragging();
 }

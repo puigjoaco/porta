@@ -4,6 +4,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
+import android.view.ViewConfiguration;
 
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.input.MouseButtonPacket;
@@ -22,6 +23,7 @@ public class RelativeTouchContextTest {
     private MockedStatic<Looper> looper;
     private MockedConstruction<Handler> handlers;
     private MockedStatic<SystemClock> clock;
+    private MockedStatic<ViewConfiguration> configurations;
     private NvConnection connection;
     private View view;
 
@@ -29,12 +31,19 @@ public class RelativeTouchContextTest {
         looper = mockStatic(Looper.class);
         handlers = mockConstruction(Handler.class);
         clock = mockStatic(SystemClock.class);
+        configurations = mockStatic(ViewConfiguration.class);
+        ViewConfiguration config = mock(ViewConfiguration.class);
+        when(config.getScaledTouchSlop()).thenReturn(8);
+        when(config.getScaledDoubleTapSlop()).thenReturn(100);
+        configurations.when(() -> ViewConfiguration.get(any())).thenReturn(config);
+        configurations.when(ViewConfiguration::getDoubleTapTimeout).thenReturn(300);
         connection = mock(NvConnection.class);
         view = mock(View.class);
     }
 
     @After public void tearDown() {
         handlers.close();
+        configurations.close();
         clock.close();
         looper.close();
     }
@@ -91,6 +100,8 @@ public class RelativeTouchContextTest {
     @Test public void stationaryTapClicksAtExistingCursor() {
         RelativeTouchContext context = context(1440, 3120, true);
         context.touchUpEvent(400, 400, 1100);
+        verifyNoInteractions(connection);
+        singleTapTimer().run();
         verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
         verifyNoMoreInteractions(connection);
     }
@@ -100,6 +111,8 @@ public class RelativeTouchContextTest {
         context.touchMoveEvent(405, 405, 1020);
         context.touchMoveEvent(402, 402, 1040);
         context.touchUpEvent(402, 402, 1050);
+        verifyNoInteractions(connection);
+        singleTapTimer().run();
         verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
         verifyNoMoreInteractions(connection);
         verify(handlers.constructed().get(0), never()).postDelayed(any(), eq(16L));
@@ -109,6 +122,8 @@ public class RelativeTouchContextTest {
         for (boolean desktop : new boolean[] {true, false}) {
             RelativeTouchContext touch = context(1920, 1080, desktop);
             touch.touchUpEvent(400, 400, 1050);
+            verifyNoInteractions(connection);
+            singleTapTimer().run();
             ArgumentCaptor<Runnable> release = ArgumentCaptor.forClass(Runnable.class);
             Handler handler = handlers.constructed().get(handlers.constructed().size() - 1);
             verify(handler).postDelayed(release.capture(), eq(20L));
@@ -122,15 +137,17 @@ public class RelativeTouchContextTest {
         }
     }
 
-    @Test public void rapidDoubleTapFinishesFirstClickBeforeSecondDown() {
+    @Test public void rapidDoubleTapSendsBothClicksOnlyAfterSecondRelease() {
         RelativeTouchContext touch = context(1920, 1080, true);
         touch.touchUpEvent(400, 400, 1005);
         touch.setPointerCount(0);
         touch.setPointerCount(1);
         touch.touchDownEvent(400, 400, 1010, true);
+        verifyNoInteractions(connection);
         touch.touchUpEvent(400, 400, 1015);
         ArgumentCaptor<Runnable> release = ArgumentCaptor.forClass(Runnable.class);
-        verify(handlers.constructed().get(0), times(2)).postDelayed(release.capture(), eq(20L));
+        verify(handlers.constructed().get(0)).postDelayed(release.capture(), eq(20L));
+        release.getValue().run();
         release.getValue().run();
         org.mockito.InOrder order = inOrder(connection);
         order.verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
@@ -138,6 +155,13 @@ public class RelativeTouchContextTest {
         order.verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
         order.verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
         verifyNoMoreInteractions(connection);
+    }
+
+    private Runnable singleTapTimer() {
+        ArgumentCaptor<Runnable> timer = ArgumentCaptor.forClass(Runnable.class);
+        verify(handlers.constructed().get(handlers.constructed().size() - 1))
+                .postDelayed(timer.capture(), eq(300L));
+        return timer.getValue();
     }
 
     private void flick(RelativeTouchContext context) {
@@ -212,25 +236,26 @@ public class RelativeTouchContextTest {
         context.touchUpEvent(400, 400, 1010);
         context.setPointerCount(0);
         context.setPointerCount(1);
-        context.touchDownEvent(400, 400, 1020, true);
-        context.touchMoveEvent(450, 400, 1040);
-        context.touchMoveEvent(500, 400, 1060);
-        context.touchUpEvent(500, 400, 1060);
+        context.touchDownEvent(400, 400, 1420, true);
+        context.touchMoveEvent(450, 400, 1440);
+        context.touchMoveEvent(500, 400, 1460);
+        context.touchUpEvent(500, 400, 1460);
         verify(handlers.constructed().get(0)).postDelayed(any(), eq(16L));
         context.cancelTouch();
         context.cancelTouch();
         verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
     }
 
-    @Test public void dragDoesNotGlideAndCancellationReleasesButtonOnce() {
-        RelativeTouchContext context = context(1440, 3120, true);
+    @Test public void gameModeHoldRightClicksWithoutGlidingOrLeftDrag() {
+        RelativeTouchContext context = context(1440, 3120, false);
         ArgumentCaptor<Runnable> timer = ArgumentCaptor.forClass(Runnable.class);
-        verify(handlers.constructed().get(0)).postDelayed(timer.capture(), eq(650L));
+        verify(handlers.constructed().get(0)).postDelayed(timer.capture(), eq(600L));
         timer.getValue().run();
         flick(context);
         context.cancelTouch();
-        verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
-        verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
+        verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_RIGHT);
+        verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_RIGHT);
+        verify(connection, never()).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
         verify(handlers.constructed().get(0), never()).postDelayed(any(), eq(16L));
     }
 
@@ -298,4 +323,69 @@ public class RelativeTouchContextTest {
         verify(connection).sendMouseHighResScroll((short)150);
         verifyNoMoreInteractions(connection);
     }
+    @Test public void desktopHoldClicksRightAt600msAndNeverMovesOrDrags() {
+        RelativeTouchContext touch = context(1440, 3120, true);
+        ArgumentCaptor<Runnable> hold = ArgumentCaptor.forClass(Runnable.class);
+        Handler handler = handlers.constructed().get(0);
+        verify(handler).postDelayed(hold.capture(), eq(600L));
+        touch.touchMoveEvent(405, 405, 1200);
+        hold.getValue().run();
+        verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_RIGHT);
+        verify(connection, never()).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
+        ArgumentCaptor<Runnable> release = ArgumentCaptor.forClass(Runnable.class);
+        verify(handler).postDelayed(release.capture(), eq(20L));
+        release.getValue().run();
+        touch.touchMoveEvent(600, 600, 1700);
+        touch.touchUpEvent(600, 600, 1800);
+        verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_RIGHT);
+        verifyNoMoreInteractions(connection);
+        verify(handler, never()).postDelayed(any(), eq(16L));
+    }
+
+    @Test public void desktopDoubleTapHoldDragsLeftUntilLiftAndNeverGlides() {
+        RelativeTouchContext touch = context(1440, 3120, true);
+        touch.touchUpEvent(400, 400, 1050);
+        touch.setPointerCount(0);
+        touch.setPointerCount(1);
+        touch.touchDownEvent(402, 402, 1150, true);
+        Handler handler = handlers.constructed().get(0);
+        ArgumentCaptor<Runnable> hold = ArgumentCaptor.forClass(Runnable.class);
+        verify(handler).postDelayed(hold.capture(), eq(250L));
+        hold.getValue().run();
+        touch.touchMoveEvent(502, 502, 1400);
+        verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
+        verify(connection, never()).sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
+        touch.touchUpEvent(502, 502, 1450);
+        touch.cancelTouch();
+        verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
+        verify(connection, never()).sendMouseButtonDown(MouseButtonPacket.BUTTON_RIGHT);
+        verify(handler, never()).postDelayed(any(), eq(16L));
+    }
+
+    @Test public void secondFingerCancelsLongHoldAndPreservesTwoFingerRightTap() {
+        RelativeTouchContext primary = context(1440, 3120, true);
+        ArgumentCaptor<Runnable> hold = ArgumentCaptor.forClass(Runnable.class);
+        Handler handler = handlers.constructed().get(0);
+        verify(handler).postDelayed(hold.capture(), eq(600L));
+        primary.setPointerCount(2);
+        verify(handler, atLeastOnce()).removeCallbacks(hold.getValue());
+        hold.getValue().run(); // A stale callback is harmless too.
+        verifyNoInteractions(connection);
+        primary.setPointerCount(1);
+        primary.touchUpEvent(400, 400, 1200);
+        verifyNoInteractions(connection);
+    }
+
+    @Test public void movementBeyondHoldToleranceCancelsRightClick() {
+        RelativeTouchContext touch = context(1440, 3120, true);
+        ArgumentCaptor<Runnable> hold = ArgumentCaptor.forClass(Runnable.class);
+        Handler handler = handlers.constructed().get(0);
+        verify(handler).postDelayed(hold.capture(), eq(600L));
+        touch.touchMoveEvent(425, 400, 1100);
+        hold.getValue().run();
+        touch.touchUpEvent(425, 400, 1800);
+        verify(connection, never()).sendMouseButtonDown(anyByte());
+        verify(handler, atLeastOnce()).removeCallbacks(hold.getValue());
+    }
+
 }
