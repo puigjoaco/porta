@@ -26,6 +26,7 @@ public class AbsoluteTouchContextTest {
         when(config.getScaledTouchSlop()).thenReturn(8);
         when(config.getScaledDoubleTapSlop()).thenReturn(100);
         configurations.when(() -> ViewConfiguration.get(any())).thenReturn(config);
+        configurations.when(ViewConfiguration::getDoubleTapTimeout).thenReturn(300);
         clock = mockStatic(SystemClock.class);
     }
 
@@ -34,7 +35,7 @@ public class AbsoluteTouchContextTest {
         configurations.close();
     }
 
-    @Test public void shortTapKeepsRecognitionDeadZoneButReleasesAfter20Milliseconds() {
+    @Test public void shortTapWaitsForDoubleTapTimeoutThenReleasesAfter20Milliseconds() {
         try (MockedStatic<Looper> looper = mockStatic(Looper.class);
              MockedConstruction<Handler> handlers = mockConstruction(Handler.class)) {
             NvConnection connection = mock(NvConnection.class);
@@ -49,6 +50,10 @@ public class AbsoluteTouchContextTest {
             verify(handler, never()).postDelayed(any(), eq(100L));
             verify(handler).postDelayed(any(), eq(600L));
             touch.touchUpEvent(102, 202, 1020);
+            verifyNoInteractions(connection);
+            ArgumentCaptor<Runnable> decision = ArgumentCaptor.forClass(Runnable.class);
+            verify(handler).postDelayed(decision.capture(), eq(300L));
+            decision.getValue().run();
             ArgumentCaptor<Runnable> release = ArgumentCaptor.forClass(Runnable.class);
             verify(handler).postDelayed(release.capture(), eq(20L));
             verify(connection, never()).sendMouseButtonUp(anyByte());
@@ -62,52 +67,21 @@ public class AbsoluteTouchContextTest {
         }
     }
 
-    @Test public void rapidSecondTapReleasesFirstClickBeforeDraggingWithoutRepositioning() {
-        try (MockedStatic<Looper> looper = mockStatic(Looper.class);
-             MockedConstruction<Handler> handlers = mockConstruction(Handler.class)) {
-            NvConnection connection = mock(NvConnection.class);
-            View view = mock(View.class);
-            when(view.getWidth()).thenReturn(1920);
-            when(view.getHeight()).thenReturn(1080);
-            AbsoluteTouchContext touch = new AbsoluteTouchContext(connection, 0, view);
-            touch.touchDownEvent(100, 200, 1000, true);
-            touch.touchUpEvent(100, 200, 1005);
-            Handler handler = handlers.constructed().get(0);
-            ArgumentCaptor<Runnable> release = ArgumentCaptor.forClass(Runnable.class);
-            verify(handler).postDelayed(release.capture(), eq(20L));
-            clearInvocations(handler);
-            touch.touchDownEvent(102, 202, 1010, true);
-            verify(handler).removeCallbacks(release.getValue());
-            touch.touchMoveEvent(200, 300, 1015);
-            verify(connection, times(1)).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
-            ArgumentCaptor<Runnable> drag = ArgumentCaptor.forClass(Runnable.class);
-            verify(handler).postDelayed(drag.capture(), eq(450L));
-            when(SystemClock.uptimeMillis()).thenReturn(450L);
-            drag.getValue().run();
-            touch.touchUpEvent(200, 300, 1460);
-            InOrder order = inOrder(connection);
-            order.verify(connection).sendTouchAsMousePosition((short)100, (short)200, (short)1920, (short)1080);
-            order.verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
-            order.verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
-            order.verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
-            order.verify(connection).sendTouchAsMousePosition((short)200, (short)300, (short)1920, (short)1080);
-            order.verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
-            verifyNoMoreInteractions(connection);
-        }
-    }
-
-    @Test public void secondFingerCancelsPendingClickAndScrollStillWorks() {
+    @Test public void secondFingerFlushesPendingClickBeforeScroll() {
         try (MockedStatic<Looper> looper = mockStatic(Looper.class);
              MockedConstruction<Handler> handlers = mockConstruction(Handler.class)) {
             NvConnection connection = mock(NvConnection.class);
             AbsoluteTouchContext primary = new AbsoluteTouchContext(connection, 0, mock(View.class));
             primary.touchDownEvent(100, 200, 1000, true);
             primary.touchUpEvent(100, 200, 1005);
-            ArgumentCaptor<Runnable> release = ArgumentCaptor.forClass(Runnable.class);
-            verify(handlers.constructed().get(0)).postDelayed(release.capture(), eq(20L));
+            ArgumentCaptor<Runnable> decision = ArgumentCaptor.forClass(Runnable.class);
+            verify(handlers.constructed().get(0)).postDelayed(decision.capture(), eq(300L));
+            verifyNoInteractions(connection);
             primary.setPointerCount(2);
             primary.cancelTouch();
-            verify(handlers.constructed().get(0), atLeastOnce()).removeCallbacks(release.getValue());
+            verify(handlers.constructed().get(0), atLeastOnce()).removeCallbacks(decision.getValue());
+            decision.getValue().run();
+            verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
             verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
             AbsoluteTouchContext secondary = new AbsoluteTouchContext(connection, 1, mock(View.class));
             secondary.touchDownEvent(100, 200, 1010, true);

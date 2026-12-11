@@ -28,6 +28,8 @@ import static org.robolectric.Shadows.shadowOf;
 @LooperMode(LooperMode.Mode.PAUSED)
 public class DoubleTapDragTest {
     private NvConnection connection;
+    private static final byte LEFT = MouseButtonPacket.BUTTON_LEFT;
+    private static final byte RIGHT = MouseButtonPacket.BUTTON_RIGHT;
 
     private TouchContext context(boolean trackpad) {
         connection = mock(NvConnection.class);
@@ -45,154 +47,204 @@ public class DoubleTapDragTest {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(millis));
     }
 
-    private void firstTap(TouchContext touch) {
+    private void down(TouchContext touch, int x, int y) {
         touch.setPointerCount(1);
-        touch.touchDownEvent(400, 400, SystemClock.uptimeMillis(), true);
-        idle(30);
-        touch.touchUpEvent(400, 400, SystemClock.uptimeMillis());
+        touch.touchDownEvent(x, y, SystemClock.uptimeMillis(), true);
+    }
+
+    private void up(TouchContext touch, int x, int y) {
+        touch.touchUpEvent(x, y, SystemClock.uptimeMillis());
         touch.setPointerCount(0);
-        // The single click is already down, without waiting for another tap.
-        verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
     }
 
-    private void secondDown(TouchContext touch) {
-        touch.setPointerCount(1);
-        // 300 physical pixels (12.7 mm at 600 dpi) from the first tap,
-        // exercising the requested separation as well as the smaller 5 mm case.
-        touch.touchDownEvent(700, 400, SystemClock.uptimeMillis(), true);
+    private void firstTap(TouchContext touch) {
+        down(touch, 400, 400);
+        idle(30);
+        up(touch, 400, 400);
+        verifyNoInteractions(connection);
     }
 
-    @Test public void secondTapAt300PixelsDragsOnlyAfter450msFromFirstRelease() {
+    private void verifyTarget(InOrder order, boolean trackpad) {
+        if (!trackpad) order.verify(connection).sendTouchAsMousePosition(
+                (short)400, (short)400, (short)1440, (short)3120);
+    }
+
+    @Test public void singleTapSendsExactlyOneClickAfterThePlatformTimeout() {
         for (boolean trackpad : new boolean[]{true, false}) {
             TouchContext touch = context(trackpad);
             firstTap(touch);
+            idle(ViewConfiguration.getDoubleTapTimeout() - 1);
+            verifyNoInteractions(connection);
+            idle(1);
+            verify(connection).sendMouseButtonDown(LEFT);
+            verify(connection, never()).sendMouseButtonUp(LEFT);
             idle(20);
-            verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
-            // Already spend 80 ms of the interval before the second finger down.
-            idle(80);
-            secondDown(touch);
-            clearInvocations(connection);
-            idle(369);
+            InOrder order = inOrder(connection);
+            verifyTarget(order, trackpad);
+            order.verify(connection).sendMouseButtonDown(LEFT);
+            order.verify(connection).sendMouseButtonUp(LEFT);
+            idle(1000);
+            verifyNoMoreInteractions(connection);
+        }
+    }
+
+    @Test public void twoReleasedTapsSendTwoClicksOnlyAfterTheSecondRelease() {
+        for (boolean trackpad : new boolean[]{true, false}) {
+            TouchContext touch = context(trackpad);
+            firstTap(touch);
+            idle(100);
+            down(touch, 700, 400); // 12.7 mm apart at 600 dpi, still inside double-tap slop.
+            idle(30);
+            verifyNoInteractions(connection);
+            up(touch, 700, 400);
+            idle(40);
+            InOrder order = inOrder(connection);
+            verifyTarget(order, trackpad);
+            for (int i = 0; i < 2; i++) {
+                order.verify(connection).sendMouseButtonDown(LEFT);
+                order.verify(connection).sendMouseButtonUp(LEFT);
+            }
+            idle(1000);
+            assertFalse(touch.isDragging());
+            verifyNoMoreInteractions(connection);
+        }
+    }
+
+    @Test public void secondHoldConsumesBothTapsAndPressesOnlyOnceUntilLift() {
+        for (boolean trackpad : new boolean[]{true, false}) {
+            TouchContext touch = context(trackpad);
+            firstTap(touch);
+            idle(100);
+            down(touch, 700, 400);
+            idle(249);
             assertFalse(touch.isDragging());
             verifyNoInteractions(connection);
             idle(1);
             assertTrue(touch.isDragging());
-            verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
-            verifyNoMoreInteractions(connection);
-            touch.touchUpEvent(700, 400, SystemClock.uptimeMillis());
-            touch.setPointerCount(0);
-            verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
-        }
-    }
-
-    @Test public void motionWaitsThenReplaysAfterLeftDownFromTheOriginalTarget() {
-        for (boolean trackpad : new boolean[]{true, false}) {
-            TouchContext touch = context(trackpad);
-            firstTap(touch);
-            idle(20);
-            secondDown(touch);
-            clearInvocations(connection);
+            idle(700); // Neither the first-tap deadline nor the right-click timer may fire.
             touch.touchMoveEvent(800, 450, SystemClock.uptimeMillis());
-            idle(100);
-            touch.touchMoveEvent(840, 480, SystemClock.uptimeMillis());
-            idle(349);
-            verifyNoInteractions(connection);
-            idle(1);
+            up(touch, 800, 450);
             InOrder order = inOrder(connection);
-            order.verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
-            if (trackpad) {
-                // A second finger landing elsewhere must not move the cursor;
-                // only movement since that second down is replayed.
-                order.verify(connection).sendTouchAsMouseMove((short)140, (short)80,
-                        (short)1440, (short)3120);
-            } else {
-                order.verify(connection).sendTouchAsMousePosition((short)840, (short)480,
-                        (short)1440, (short)3120);
-            }
+            verifyTarget(order, trackpad);
+            order.verify(connection).sendMouseButtonDown(LEFT);
+            if (trackpad) order.verify(connection).sendTouchAsMouseMove(
+                    (short)100, (short)50, (short)1440, (short)3120);
+            else order.verify(connection).sendTouchAsMousePosition(
+                    (short)800, (short)450, (short)1440, (short)3120);
+            order.verify(connection).sendMouseButtonUp(LEFT);
+            idle(1000);
             verifyNoMoreInteractions(connection);
-            touch.cancelTouch();
-            verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
         }
     }
 
-    @Test public void rapidSecondDownUsesTheActualEarlyReleaseAsItsDeadline() {
+    @Test public void secondMotionStartsDragImmediatelyBeforeSendingTheMotion() {
         for (boolean trackpad : new boolean[]{true, false}) {
             TouchContext touch = context(trackpad);
             firstTap(touch);
-            idle(5); // The polling release has not fired yet.
-            secondDown(touch);
-            verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
-            clearInvocations(connection);
-            idle(449);
-            verifyNoInteractions(connection);
-            idle(1);
-            verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
+            down(touch, 700, 400);
+            touch.touchMoveEvent(800, 450, SystemClock.uptimeMillis());
+            assertTrue(touch.isDragging());
+            InOrder order = inOrder(connection);
+            verifyTarget(order, trackpad);
+            order.verify(connection).sendMouseButtonDown(LEFT);
+            if (trackpad) order.verify(connection).sendTouchAsMouseMove(
+                    (short)100, (short)50, (short)1440, (short)3120);
+            else order.verify(connection).sendTouchAsMousePosition(
+                    (short)800, (short)450, (short)1440, (short)3120);
             touch.cancelTouch();
-            verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
-            idle(50); // The cancelled polling release cannot release the new drag.
+            touch.cancelTouch();
+            order.verify(connection).sendMouseButtonUp(LEFT);
+            idle(1000);
             verifyNoMoreInteractions(connection);
         }
     }
 
-    @Test public void earlyLiftOrCancelDiscardsBufferedDragWithoutAClickOrStuckButton() {
+    @Test public void secondTapNearTheFirstDeadlineStillGetsItsFullDecisionWindow() {
         for (boolean trackpad : new boolean[]{true, false}) {
-            for (boolean cancel : new boolean[]{false, true}) {
+            TouchContext touch = context(trackpad);
+            firstTap(touch);
+            idle(ViewConfiguration.getDoubleTapTimeout() - 1);
+            down(touch, 400, 400);
+            idle(249);
+            verifyNoInteractions(connection);
+            up(touch, 400, 400);
+            idle(1000);
+            verify(connection, times(2)).sendMouseButtonDown(LEFT);
+            verify(connection, times(2)).sendMouseButtonUp(LEFT);
+            verify(connection, never()).sendMouseButtonDown(RIGHT);
+        }
+    }
+
+    @Test public void cancellingEitherUndecidedStageDropsAllTimersAndClicks() {
+        for (boolean trackpad : new boolean[]{true, false}) {
+            for (boolean secondDown : new boolean[]{false, true}) {
                 TouchContext touch = context(trackpad);
                 firstTap(touch);
-                idle(20);
-                secondDown(touch);
-                clearInvocations(connection);
-                touch.touchMoveEvent(800, 500, SystemClock.uptimeMillis());
-                idle(100);
-                if (cancel) touch.cancelTouch();
-                else touch.touchUpEvent(800, 500, SystemClock.uptimeMillis());
-                touch.setPointerCount(0);
-                idle(600);
-                assertFalse(touch.isDragging());
+                if (secondDown) down(touch, 400, 400);
+                touch.cancelTouch();
+                touch.cancelTouch();
+                idle(1000);
                 verifyNoInteractions(connection);
+                // A reset context accepts a fresh ordinary tap.
+                firstTap(touch);
+                idle(ViewConfiguration.getDoubleTapTimeout() + 20);
+                verify(connection).sendMouseButtonDown(LEFT);
+                verify(connection).sendMouseButtonUp(LEFT);
             }
         }
     }
 
-    @Test public void repeatedAbsoluteHoldMeasuresFromTheMostRecentLeftRelease() {
-        TouchContext touch = context(false);
-        firstTap(touch);
-        idle(20);
-        idle(280); // The second down is still within the 300 ms double-tap window.
-        secondDown(touch);
-        idle(170);
-        assertTrue(touch.isDragging());
-        idle(20);
-        touch.touchUpEvent(700, 400, SystemClock.uptimeMillis());
-        touch.setPointerCount(0);
-        idle(10);
-        secondDown(touch);
-        clearInvocations(connection);
-        idle(439);
-        assertFalse(touch.isDragging());
-        verifyNoInteractions(connection);
-        idle(1);
-        verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
-        touch.cancelTouch();
-        verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
-    }
-
-    @Test public void highDensityHoldAllowsSubMillimeterJitterAndStillRightClicksAt600ms() {
+    @Test public void newFingerFlushesTheFirstTapBeforeTheMultiFingerGesture() {
         for (boolean trackpad : new boolean[]{true, false}) {
             TouchContext touch = context(trackpad);
-            touch.setPointerCount(1);
-            touch.touchDownEvent(400, 400, SystemClock.uptimeMillis(), true);
+            firstTap(touch);
+            down(touch, 400, 400);
+            touch.setPointerCount(2);
+            InOrder order = inOrder(connection);
+            verifyTarget(order, trackpad);
+            order.verify(connection).sendMouseButtonDown(LEFT);
+            order.verify(connection).sendMouseButtonUp(LEFT);
+            if (trackpad) {
+                touch.touchMoveEvent(400, 530, SystemClock.uptimeMillis());
+                order.verify(connection).sendMouseHighResScroll(anyShort());
+            }
+            touch.cancelTouch();
+            idle(1000);
+            verifyNoMoreInteractions(connection);
+        }
+    }
+
+    @Test public void aDistantSecondTouchFlushesTheFirstTapAndStartsAnIndependentHold() {
+        for (boolean trackpad : new boolean[]{true, false}) {
+            TouchContext touch = context(trackpad);
+            firstTap(touch);
+            down(touch, 1200, 1200);
+            verify(connection).sendMouseButtonDown(LEFT);
+            verify(connection).sendMouseButtonUp(LEFT);
+            idle(600);
+            verify(connection).sendMouseButtonDown(RIGHT);
+            verify(connection, times(1)).sendMouseButtonDown(LEFT);
+            touch.cancelTouch();
+        }
+    }
+
+    @Test public void highDensitySingleHoldAllowsJitterAndRightClicksAt600ms() {
+        for (boolean trackpad : new boolean[]{true, false}) {
+            TouchContext touch = context(trackpad);
+            down(touch, 400, 400);
             idle(100);
             touch.touchMoveEvent(420, 400, SystemClock.uptimeMillis());
             idle(499);
             verifyNoInteractions(connection);
             idle(1);
-            verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_RIGHT);
-            verify(connection, never()).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
             idle(20);
-            verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_RIGHT);
-            touch.touchUpEvent(420, 400, SystemClock.uptimeMillis());
-            touch.setPointerCount(0);
+            up(touch, 420, 400);
+            InOrder order = inOrder(connection);
+            verifyTarget(order, trackpad);
+            order.verify(connection).sendMouseButtonDown(RIGHT);
+            order.verify(connection).sendMouseButtonUp(RIGHT);
+            idle(1000);
+            verifyNoMoreInteractions(connection);
         }
     }
 }

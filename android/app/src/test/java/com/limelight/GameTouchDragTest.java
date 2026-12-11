@@ -89,10 +89,10 @@ public class GameTouchDragTest {
         dispatch(MotionEvent.ACTION_UP, 0, new int[]{10, 100, 200});
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20));
         dispatch(MotionEvent.ACTION_DOWN, 0, new int[]{10, 100, 200});
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(450));
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(250));
         assertTrue(primary.isDragging());
-        verify(connection, times(2)).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
-        verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT); // first tap only
+        verify(connection).sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
+        verify(connection, never()).sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
         clearInvocations(connection);
     }
 
@@ -176,6 +176,26 @@ public class GameTouchDragTest {
             assertFalse(primary.isDragging());
             verify(connection).sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
             verifyNoMoreInteractions(connection);
+        }
+    }
+
+    @Test public void backgroundAndDisconnectDiscardPendingTapDecisions() {
+        for (boolean trackpad : new boolean[]{true, false}) {
+            for (boolean secondDown : new boolean[]{true, false}) {
+                for (boolean background : new boolean[]{true, false}) {
+                    setup(trackpad, true);
+                    dispatch(MotionEvent.ACTION_DOWN, 0, new int[]{10, 100, 200});
+                    dispatch(MotionEvent.ACTION_UP, 0, new int[]{10, 100, 200});
+                    if (secondDown) dispatch(MotionEvent.ACTION_DOWN, 0, new int[]{10, 100, 200});
+                    verifyNoInteractions(connection);
+                    if (background) game.onPause();
+                    else ReflectionHelpers.callInstanceMethod(game, "stopConnection");
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1000));
+                    verifyNoInteractions(connection);
+                    assertFalse(primary.isDragging());
+                    assertTrue(primary.isCancelled());
+                }
+            }
         }
     }
 

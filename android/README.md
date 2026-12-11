@@ -122,13 +122,17 @@ decoder is stopped and released; packets are drained without decoding. Returning
 creates a fresh decoder and requests an IDR in the existing session. Microphone
 and camera capture stop on pause, and playback is muted until resume.
 
-The default Trackpad + Remote desktop mouse mode uses a stationary 600 ms hold
-for a right click at the cursor. Tap, then touch again within 300 ms and hold
-for 100 ms (or move beyond the 20 px tap tolerance) to drag with the left button;
-lifting the last finger releases it. Extra fingers are ignored during a drag;
-lifting the controlling finger hands the drag to another finger without moving
-the cursor. Two-finger right clicks, scrolling and normal pointer
-momentum remain available. Direct touch has the same hold/right-click and
-second-tap/drag behavior at the finger position; its existing direct drag on
-movement is retained. Game mouse mode uses the same hold/right-click and second-tap/drag gestures,
-with its existing relative mouse sensitivity.
+The default Trackpad + Remote desktop mouse mode waits for Android's double-tap
+timeout after a tap is released before sending a single left click (normally
+300 ms). A second tap within that time and Android's density-scaled double-tap
+slop keeps both clicks pending: releasing it within 250 ms sends a double click;
+holding it for 250 ms or moving beyond Android's touch slop starts a left drag
+without a preceding click. A stationary first touch held for 600 ms sends a
+right click at the cursor. Lifting the last finger releases a drag. Extra fingers
+are ignored during a drag; lifting the controlling finger hands it to another
+finger without moving the cursor. Two-finger right clicks, scrolling and normal
+pointer momentum remain available. Another finger arriving before a pending
+single click is decided flushes that click before starting the new gesture.
+Direct touch uses the same tap decisions at the first tap's position and retains
+its direct drag on movement. Game mouse mode uses the same gestures with its
+existing relative mouse sensitivity.
