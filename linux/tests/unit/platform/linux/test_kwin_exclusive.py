@@ -69,9 +69,101 @@ class ExclusiveTest(unittest.TestCase):
                 guardian.resize(guardian.active_output)
                 prepare.assert_not_called()
                 plasma.assert_not_called()
-                self.assertIn("setMaximize(true,true,before)", script.call_args[0][0])
+                self.assertIn("setMaximize(true,true)", script.call_args[0][0])
                 self.assertIn("pending[String(w.internalId)]", script.call_args[0][0])
             self.assertEqual(path.read_bytes(), before)
+
+    @unittest.skipUnless(shutil.which("node"), "JavaScript replay requires node")
+    def test_phone_fit_waits_for_output_and_maximize_and_bounds_unresponsive_clients(self):
+        """Replay delayed Wayland states, later client sizes, dialogs and hidden windows."""
+        with tempfile.TemporaryDirectory() as directory:
+            guardian = exclusive.Guardian(Path(directory) / "state.json", None)
+            with patch.object(guardian, "script", return_value=True) as script:
+                guardian.fit_windows("Virtual-Porta-test")
+            self.assertTrue(script.call_args.kwargs["keep"])
+            replay = r"""
+const assert=require('node:assert/strict');
+const code=require('node:fs').readFileSync(0,'utf8'), timers=[], queued=[];
+const area={x:0,y:0,width:720,height:1560}, physical={name:'physical'}, target={name:'Virtual-Porta-test',geometry:area};
+const KWin={MaximizeArea:0};
+let tick=0, added, result, available=false;
+function QTimer(){this.timeout={connect:f=>this.callback=f};this.start=()=>timers.push(this);}
+function rect(g){return {...g};}
+function screen(){return available ? target : undefined;}
+function report(value){result=value;}
+function client(id,options={}) {
+ let geometry={x:1600,y:100,width:600,height:800}, queuedMax=false;
+ const w={internalId:id,output:physical,maximizeMode:0,fullScreen:false,normalWindow:true,
+  resizeable:true,maximizable:true,minimized:false,writes:0,normalWrites:0,...options,
+  get frameGeometry(){return {...geometry};},
+  set frameGeometry(g){if(this.maximizeMode!==3)++this.normalWrites;geometry={...g};},
+  setMaximize(v,h){
+   assert.equal(this.output,target,'maximize used the old monitor');
+   assert.equal(v,true);assert.equal(h,true);++this.writes;
+   if(id==='stuck' || queuedMax)return;
+   queuedMax=true;
+   queued.push({at:tick+7,apply:()=>{this.maximizeMode=3;geometry={...area};}});
+  },
+  lateClientSize(){geometry={x:0,y:0,width:1100,height:800};}
+ };
+ return w;
+}
+const clients=[client('small'),client('stuck'),client('hidden',{minimized:true}),
+ client('dragged',{move:true}),client('dialog',{normalWindow:false}),
+ client('partial',{maximizeMode:1}),client('fullscreen',{fullScreen:true}),
+ client('locked',{maximizable:false})];
+function windows(){return clients;}
+const workspace={clientArea:()=>area,windowAdded:{connect:f=>added=f},sendClientToScreen(w,s){
+ ++w.writes;
+ if(!w.routing){w.routing=true;queued.push({at:tick+2,apply:()=>{w.output=s;}});}
+}};
+eval(code);
+assert.equal(result,true,'connect must acknowledge before clients converge');
+assert.equal(clients[0].writes,0,'output does not exist yet');
+available=true;
+for(tick=1;tick<=45;++tick){
+ for(const job of queued.filter(j=>j.at===tick))job.apply();
+ timers[0].callback();
+ if(tick===5)assert.equal(clients[0].maximizeMode,0);
+ if(tick===14)clients[0].lateClientSize();
+}
+assert.equal(clients[0].maximizeMode,3,'small normal window never maximized');
+assert.deepEqual(clients[0].frameGeometry,area,'late client resize escaped the viewport');
+assert.equal(clients[0].normalWrites,0,'normal preferred size was clamped');
+assert.equal(clients[5].maximizeMode,3,'partial maximization was not completed');
+assert.equal(clients[2].writes,0,'hidden client was reconfigured');
+assert.equal(clients[3].writes,0,'user drag was overwritten');
+assert.equal(clients[4].maximizeMode,0,'dialog was maximized');
+assert.equal(clients[4].frameGeometry.x,120,'offscreen dialog was not clamped');
+assert.equal(clients[6].maximizeMode,0,'fullscreen state was changed');
+assert.equal(clients[7].maximizeMode,0,'rule-locked window was maximized');
+assert.equal(clients[7].frameGeometry.x,120,'rule-locked window was not clamped');
+const writes=clients.map(w=>w.writes);
+for(tick=46;tick<=80;++tick)timers[0].callback();
+assert.deepEqual(clients.map(w=>w.writes),writes,'unresponsive client retries were unbounded');
+const fresh=client('new');clients.push(fresh);added(fresh);
+for(tick=81;tick<=96;++tick){for(const job of queued.filter(j=>j.at===tick))job.apply();timers[0].callback();}
+assert.equal(fresh.maximizeMode,3,'new window missed phone fitting');
+"""
+            result = subprocess.run(["node", "-e", replay], input=script.call_args.args[0], capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_phone_fit_starts_after_layout_and_panels(self):
+        with tempfile.TemporaryDirectory() as directory:
+            guardian = exclusive.Guardian(Path(directory) / "state.json", None)
+            guardian.state = recovery_state()
+            physical, target = output(), output("Virtual-Porta-test")
+            target.update(id=2, pos={"x": 0, "y": 0})
+            physical.update(priority=2, replicationSource=2)
+            steps = []
+            with patch.object(exclusive, "outputs", return_value=[physical, target]), \
+                    patch.object(exclusive, "doctor", side_effect=lambda _: steps.append("outputs")), \
+                    patch.object(exclusive, "replication", side_effect=lambda _: steps.append("mirrors")), \
+                    patch.object(guardian, "prepare"), \
+                    patch.object(guardian, "move_plasma", side_effect=lambda *_: steps.append("panels")), \
+                    patch.object(guardian, "fit_windows", side_effect=lambda _: steps.append("windows")):
+                guardian.enter(target["name"])
+            self.assertEqual(steps, ["outputs", "mirrors", "panels", "windows"])
 
     def test_resize_requires_active_owner_without_desktop_access(self):
         with tempfile.TemporaryDirectory() as directory:

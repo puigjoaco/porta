@@ -536,48 +536,6 @@ var timer=new QTimer();timer.interval=50;timer.timeout.connect(rollback);timer.s
         target = next(o for o in live if o["name"] == name and o["enabled"] and owned(o))
         if not resizing:
             self.prepare()
-        # Acknowledged before changing output policy. Keep routing new windows too.
-        result = self.script("var TARGET=" + json.dumps(name) + ";\n" + """
-var pending={}, stable={}, attempts={};
-windows().forEach(function(w){pending[String(w.internalId)]=true;});
-workspace.windowAdded.connect(function(w){pending[String(w.internalId)]=true;});
-function move() {
-    var target = screen(TARGET);
-    if (!target) return;
-    windows().forEach(function(w) {
-        var id=String(w.internalId);
-        if (!pending[id]) return;
-        if (w.move || w.resize) {delete pending[id];return;}
-        var before=rect(w.frameGeometry), viewport=target.geometry;
-        // Chromium can treat a normal-state phone resize as its new preferred
-        // size and then ignore normal restore configures. Maximization fits the
-        // phone without replacing that preferred normal rectangle.
-        if (!w.fullScreen && !Number(w.maximizeMode) && w.resizeable &&
-            (before.width>viewport.width || before.height>viewport.height)) {
-            w.setMaximize(true,true,before);
-        }
-        if (w.output !== target) workspace.sendClientToScreen(w, target);
-        if (!w.fullScreen && !Number(w.maximizeMode) && w.resizeable) {
-            var g=rect(w.frameGeometry), area=target.geometry;
-            var width=Math.min(g.width, area.width), height=Math.min(g.height, area.height);
-            var x=Math.max(area.x, Math.min(g.x, area.x+area.width-width));
-            var y=Math.max(area.y, Math.min(g.y, area.y+area.height-height));
-            if (x!==g.x || y!==g.y || width!==g.width || height!==g.height)
-                w.frameGeometry={x:x, y:y, width:width, height:height};
-        }
-        var actual=w.frameGeometry, bounds=target.geometry;
-        var fits=w.output===target && actual.x>=bounds.x && actual.y>=bounds.y &&
-                 actual.x+actual.width<=bounds.x+bounds.width+1 && actual.y+actual.height<=bounds.y+bounds.height+1;
-        stable[id]=fits ? (stable[id] || 0)+1 : 0;
-        attempts[id]=(attempts[id] || 0)+1;
-        if(stable[id]>=3 || attempts[id]>=30) delete pending[id];
-    });
-}
-var timer = new QTimer(); timer.interval=100; timer.timeout.connect(move); timer.start();
-move(); report(true);
-""", keep=True)
-        if result is not True:
-            raise RuntimeError("Window routing was not acknowledged")
         prefix = f"output.{target['id']}."
         doctor([prefix + "enable", prefix + "position.0,0", prefix + "priority.1"])
         originals = self.state["outputs"]
@@ -614,8 +572,59 @@ move(); report(true);
         target = next(o for o in actual if o["name"] == name)
         if not target["enabled"] or target["priority"] != 1 or target["pos"] != {"x": 0, "y": 0} or any(not o["enabled"] for o in actual if o["name"] in {s["name"] for s in originals}):
             raise RuntimeError("KWin rejected primary/always-enabled policy; restoring originals")
+        self.fit_windows(name)
         print("exclusive: policy=" + self.state["policy"] + "; physical connectors remain enabled", file=sys.stderr)
         self.active_output = name
+
+    def fit_windows(self, name):
+        """Asynchronously maximize visible normal clients after output layout settles."""
+        result = self.script("var TARGET=" + json.dumps(name) + ";\n" + """
+var pending={}, attempts={};
+windows().forEach(function(w){pending[String(w.internalId)]=true;});
+workspace.windowAdded.connect(function(w){pending[String(w.internalId)]=true;});
+function move() {
+    var target = screen(TARGET);
+    if (!target) return;
+    windows().forEach(function(w) {
+        var id=String(w.internalId);
+        if (!pending[id]) return;
+        if (w.minimized || w.move || w.resize) {delete pending[id];return;}
+        // Route first: maximize must use the phone work area, not the old
+        // monitor. Wayland clients acknowledge these changes asynchronously.
+        if (w.output !== target) workspace.sendClientToScreen(w, target);
+        var maximize=w.normalWindow && w.resizeable && w.maximizable && !w.fullScreen;
+        if (w.output === target && maximize && Number(w.maximizeMode)!==3)
+            w.setMaximize(true,true);
+        if (w.output === target && maximize && Number(w.maximizeMode)===3) {
+            // A client can commit an old-size buffer even after acknowledging
+            // maximization. Reissue the actual work area without leaving the
+            // maximized state or changing its saved normal rectangle.
+            var area=workspace.clientArea(KWin.MaximizeArea,w), g=w.frameGeometry;
+            if (Math.abs(g.x-area.x)>=0.5 || Math.abs(g.y-area.y)>=0.5 ||
+                Math.abs(g.width-area.width)>=0.5 || Math.abs(g.height-area.height)>=0.5)
+                w.frameGeometry=rect(area);
+        }
+        // Maximize even a transiently small normal window. Keep its preferred
+        // normal size intact instead of teaching Chromium a phone-sized clamp.
+        if (w.output === target && !maximize && !w.fullScreen && !Number(w.maximizeMode) && w.resizeable) {
+            var g=rect(w.frameGeometry), area=target.geometry;
+            var width=Math.min(g.width, area.width), height=Math.min(g.height, area.height);
+            var x=Math.max(area.x, Math.min(g.x, area.x+area.width-width));
+            var y=Math.max(area.y, Math.min(g.y, area.y+area.height-height));
+            if (x!==g.x || y!==g.y || width!==g.width || height!==g.height)
+                w.frameGeometry={x:x, y:y, width:width, height:height};
+        }
+        attempts[id]=(attempts[id] || 0)+1;
+        // Keep a short settling pass even after the first good buffer: clients
+        // may restore their desktop size later. Never wait on them in enter().
+        if(attempts[id]>=30) delete pending[id];
+    });
+}
+var timer = new QTimer(); timer.interval=100; timer.timeout.connect(move); timer.start();
+move(); report(true);
+""", keep=True)
+        if result is not True:
+            raise RuntimeError("Window routing was not acknowledged")
 
     def move_plasma(self, target, height=None):
         """Move containments, enlarging only snapshotted panels on a virtual output."""
